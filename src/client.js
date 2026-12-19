@@ -13,12 +13,28 @@
 // /state snapshot every 5 s plus a WebSocket push on /ingest that only triggers
 // an early refresh, so the page never depends on the socket being up. Every
 // other call goes out over fetch; the engine owns all meeting files on disk.
+//
+// The look is editorial: a serif for headings, the host's UI font for body
+// copy, theme tokens only, and one pulse on the recording dot. Every style
+// value lives in ./client/design.js so the views below share one vocabulary.
 import { DEFAULT_ENGINE_PORT, ENGINE_HOST } from '../lib/contracts.js'
 import { createEngineApi } from './client/api.js'
-import { LANGS, LANG_TAGS, NAME_LIST_ID, displayText, domKey, fmtTime, stripAnchors } from './client/format.js'
+import {
+  LANGS,
+  LANG_TAGS,
+  NAME_LIST_ID,
+  displayText,
+  domKey,
+  fmtElapsed,
+  fmtTime,
+  meetingDateLabel,
+  meetingFallbackTitle,
+  stripAnchors,
+} from './client/format.js'
 import { DICT, tr } from './client/i18n.js'
 import { initialClientSettings } from './client/initial-settings.js'
 import { createTextView } from './client/text-view.js'
+import { facetsOf, hasLibraryFilter, meetingTitleOf, parseTags, toggleTag } from './client/metadata.js'
 import { CAPTURE_WORKLET_SOURCE } from './client/capture-worklet.js'
 import { noticeExpired, noticeSignature, noticeTtl } from './client/notice-policy.js'
 import { createResampler } from './client/resampler.js'
@@ -31,6 +47,7 @@ import {
   speakerKeyOf,
   speakerRefLabel,
 } from './client/speakers.js'
+import * as design from './client/design.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-meeting-plugin',
@@ -43,51 +60,17 @@ window.__ModuleLoader__.load({
     const NS = 'meeting'
 
     // ── styles and shared helpers ──
-    const buttonStyle = {
-      height: 28,
-      padding: '0 12px',
-      borderRadius: 8,
-      cursor: 'pointer',
-      fontSize: 12.5,
-      border: '1px solid rgba(127,127,127,.3)',
-      background: 'transparent',
-      color: 'inherit',
-    }
-    /** The one 26 px control style used by every select and number field. */
-    const selectStyle = {
-      height: 26,
-      borderRadius: 7,
-      fontSize: 12,
-      colorScheme: 'dark',
-      background: 'rgba(255,255,255,.06)',
-      color: '#f2f3f5',
-      border: '1px solid rgba(255,255,255,.22)',
-    }
-    /** `<option>`s are painted by the OS, so they need the panel colours inline. */
-    const optionStyle = { background: '#1e222c', color: '#f2f3f5' }
-    /** Compact variant for the speaker menu. */
-    const smallButtonStyle = { height: 22, padding: '0 8px', borderRadius: 7, fontSize: 11 }
-    const ACCENT = 'var(--dsw-alias-accent, #4c6fff)'
-    /**
-     * Translation text uses the theme's link blue, pulled toward the primary label
-     * colour so the same value stays readable on a white page and on the dark
-     * palette. Without `color-mix` the semantic link colour is the fallback.
-     */
-    const SUPPORTS_COLOR_MIX =
-      typeof CSS !== 'undefined' &&
-      typeof CSS.supports === 'function' &&
-      CSS.supports('color', 'color-mix(in srgb, red 50%, blue)')
-    const TRANSLATION_COLOR = SUPPORTS_COLOR_MIX
-      ? 'color-mix(in srgb, var(--dsw-alias-link, #4176e6) 80%, var(--dsw-alias-label-primary, #0f1115))'
-      : 'var(--dsw-alias-link, #4176e6)'
-    const { skippedReason, translationLines, renderCaptionText, renderMarkdown } = createTextView({
+    const { T, COLORS, SERIF, type, mono, space, radius, optionStyle, disabledStyle } = design
+    const ACCENT = design.ACCENT
+    const { skippedReason, translationLines, highlightMatches, renderCaptionText, renderMarkdown } = createTextView({
       h,
       LANGS,
       LANG_TAGS,
       domKey,
       stripAnchors,
-      ACCENT,
-      TRANSLATION_COLOR,
+      theme: COLORS,
+      type,
+      serif: SERIF,
     })
 
     /** `React.memo` when the host has it; the test stubs do not. */
@@ -100,6 +83,10 @@ window.__ModuleLoader__.load({
       postControl,
       request: engineRequest,
       getToken: getEngineToken,
+      searchMeetings,
+      patchMeetingInfo,
+      testRecognition,
+      exportMeeting,
     } = createEngineApi()
 
     // ── notices ──
@@ -830,20 +817,70 @@ window.__ModuleLoader__.load({
     }
 
     // ── ui helpers ──
-    // Props in, elements out, at module scope: these were rebuilt as closures on
-    // every render of the page, and they never needed anything but their props.
-    const section = label => h('div', { style: { fontSize: 12, color: '#9aa4b2', margin: '14px 0 6px' } }, label)
-    const field = (label, control) =>
+    // Props in, elements out, at module scope: these are built once per
+    // evaluation of the bundle, never per render, and need nothing but props.
+    const {
+      btnPrimary,
+      btnSecondary,
+      btnGhost,
+      textButton,
+      tabActive,
+      tabIdle,
+      chip,
+      card,
+      label2,
+      hint,
+      sectionTitle,
+    } = design
+
+    /** A serif heading: the masthead title, the minutes title and the dialog title. */
+    const serifTitle = (size, extra = {}) => ({
+      fontFamily: SERIF,
+      fontSize: size,
+      fontWeight: 600,
+      lineHeight: 1.3,
+      color: T.label,
+      ...extra,
+    })
+
+    /** The serif heading of a settings section. */
+    const section = label => h('div', { style: sectionTitle() }, label)
+
+    /** One settings row: a secondary label column, its control and an optional note beneath. */
+    const settingRow = (label, control, options = {}) =>
       h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 } },
-        h('span', { style: { fontSize: 12, color: '#9aa4b2', width: 150 } }, label),
-        control,
+        { key: options.key, style: design.fieldRow() },
+        h('span', { style: label2() }, label),
+        h('div', { style: { minWidth: 0 } }, control, options.hint ? h('div', { style: hint() }, options.hint) : null),
       )
-    const divider = () =>
-      h('span', {
-        style: { width: 1, height: 18, background: 'rgba(127,127,127,.28)', flex: '0 0 auto' },
-      })
+
+    /** A settings toggle: a native checkbox inside its label, so the whole row is clickable. */
+    const toggleRow = (label, checked, onchange, options = {}) =>
+      h(
+        'label',
+        {
+          key: options.key,
+          style: {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: space.sm,
+            fontSize: type.sm,
+            lineHeight: 1.55,
+            cursor: 'pointer',
+            margin: options.margin ?? '0 0 4px',
+          },
+        },
+        h('input', {
+          type: 'checkbox',
+          checked,
+          onChange: event => onchange(event.target.checked),
+          style: { marginTop: 3, accentColor: T.brand },
+        }),
+        h('span', null, label),
+      )
+
+    const divider = () => h('span', { style: { width: 1, height: 18, background: T.border1, flex: '0 0 auto' } })
 
     /**
      * One toolbar/menu button. `size: 'small'` is the speaker-menu variant;
@@ -854,6 +891,8 @@ window.__ModuleLoader__.load({
       // pointer events some engines need for a tooltip, so the reason is carried
       // by `aria-disabled` and the button simply does nothing when activated.
       const blocked = options.disabled === true
+      const rest =
+        options.size === 'small' ? { ...btnGhost(), height: 22, fontSize: type.xs, padding: '0 6px' } : btnGhost()
       return h(
         'button',
         {
@@ -863,31 +902,26 @@ window.__ModuleLoader__.load({
           'aria-disabled': blocked ? 'true' : undefined,
           title: options.reason ?? options.title ?? options.ariaLabel,
           'aria-label': options.ariaLabel,
-          style: {
-            ...buttonStyle,
-            ...(options.size === 'small' ? smallButtonStyle : null),
-            ...(blocked ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
-          },
+          className: 'dshm-btn',
+          style: { ...rest, ...(blocked ? disabledStyle : {}) },
         },
         label,
       )
     }
     const smallButton = (label, onClick, key) => actionButton(label, onClick, { key, size: 'small' })
 
-    /** One tab of the page toolbar (transcript / minutes / history). */
+    /** One page tab: quiet text, an underline for the active one. */
     const pageTabButton = ({ label, value, active, onSelect }) =>
       h(
         'button',
         {
           key: value,
           type: 'button',
+          role: 'tab',
+          'aria-selected': active ? 'true' : 'false',
+          'aria-current': active ? 'page' : undefined,
           onClick: () => onSelect(value),
-          style: {
-            ...buttonStyle,
-            border: `1px solid ${active ? ACCENT : 'rgba(127,127,127,.3)'}`,
-            background: active ? 'rgba(76,111,255,.14)' : 'transparent',
-            fontWeight: active ? 600 : 400,
-          },
+          style: active ? tabActive() : tabIdle(),
         },
         label,
       )
@@ -899,16 +933,11 @@ window.__ModuleLoader__.load({
         {
           key: id,
           type: 'button',
+          role: 'tab',
+          'aria-selected': active ? 'true' : 'false',
+          'aria-current': active ? 'page' : undefined,
           onClick: () => onSelect(id),
-          style: {
-            ...buttonStyle,
-            border: 'none',
-            borderRadius: 0,
-            padding: '5px 10px',
-            borderBottom: `2px solid ${active ? ACCENT : 'transparent'}`,
-            fontWeight: active ? 600 : 400,
-            opacity: active ? 1 : 0.7,
-          },
+          style: active ? { ...tabActive(), marginRight: space.md } : { ...tabIdle(), marginRight: space.md },
         },
         label,
       )
@@ -933,26 +962,31 @@ window.__ModuleLoader__.load({
         ...(commitOnBlur
           ? { defaultValue: value, onBlur: event => onchange(Number(event.target.value)) }
           : { value, onChange: event => onchange(Number(event.target.value)) }),
-        style: { ...selectStyle, width: 78 },
+        style: { ...design.field(), width: 84 },
       })
 
     /** One row of the model list: name, installed state, download button. */
-    const modelRow = ({ t, modelKey, label, size, installed, offline, onDownload }) =>
+    const modelRow = ({ t, modelKey, label, note, size, installed, offline, onDownload }) =>
       h(
         'div',
         {
           style: {
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
-            padding: '7px 0',
-            borderBottom: '1px solid rgba(255,255,255,.08)',
+            gap: space.sm + 2,
+            padding: '8px 0',
+            borderBottom: `1px solid ${T.border1}`,
           },
         },
-        h('span', { style: { flex: 1 } }, label),
+        h(
+          'div',
+          { style: { flex: 1, minWidth: 0 } },
+          h('div', { style: { fontSize: type.sm, lineHeight: 1.5 } }, label),
+          note ? h('div', { style: hint() }, note) : null,
+        ),
         h(
           'span',
-          { style: { fontSize: 12, color: installed ? '#86efac' : '#fbbf24' } },
+          { style: { ...label2(), color: installed ? T.success : T.warn, whiteSpace: 'nowrap' } },
           installed ? t('installed') : t('missing'),
         ),
         installed
@@ -961,7 +995,8 @@ window.__ModuleLoader__.load({
               'button',
               {
                 type: 'button',
-                style: { ...buttonStyle, opacity: offline ? 0.5 : 1 },
+                className: 'dshm-btn',
+                style: { ...btnSecondary(), ...(offline ? disabledStyle : {}) },
                 disabled: offline,
                 title: offline ? t('engineOfflineHint') : undefined,
                 onClick: () => onDownload(modelKey),
@@ -987,7 +1022,8 @@ window.__ModuleLoader__.load({
           value,
           onChange: event => void onPatch({ [settingKey]: event.target.value }),
           title: t(settingKey),
-          style: { ...selectStyle, maxWidth: 160 },
+          'aria-label': t(settingKey),
+          style: { ...design.field(), maxWidth: 220 },
         },
         h('option', { value: 'auto', style: optionStyle }, t('autoModel')),
         (routes || []).map(item =>
@@ -1011,7 +1047,8 @@ window.__ModuleLoader__.load({
           value,
           onChange: event => void onPatch({ [settingKey]: event.target.value }),
           title: t(settingKey),
-          style: { ...selectStyle, maxWidth: 160 },
+          'aria-label': t(settingKey),
+          style: { ...design.field(), maxWidth: 220 },
         },
         EFFORT_LEVELS.map(([level, label]) => h('option', { key: level, value: level, style: optionStyle }, t(label))),
       )
@@ -1024,7 +1061,8 @@ window.__ModuleLoader__.load({
           value: String(value),
           onChange: event => void onPatch({ [settingKey]: Number(event.target.value) }),
           title: t(settingKey),
-          style: { ...selectStyle, maxWidth: 160 },
+          'aria-label': t(settingKey),
+          style: { ...design.field(), maxWidth: 220 },
         },
         CONTEXT_LEVELS.map(n =>
           h(
@@ -1036,37 +1074,55 @@ window.__ModuleLoader__.load({
       )
 
     /** Label, level and a one-line note on the latency/quality tradeoff. */
-    const effortRow = ({ t, label, hint, settingKey, value, onPatch }) =>
-      h(
-        'div',
-        { style: { marginBottom: 10 } },
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('span', { style: { fontSize: 12, color: '#9aa4b2', width: 150 } }, label),
-          effortSelect({ t, value, settingKey, onPatch }),
-        ),
-        h('div', { style: { fontSize: 11, color: '#7f8896', marginLeft: 158, marginTop: 3 } }, hint),
-      )
+    const effortRow = ({ t, label, hint: note, settingKey, value, onPatch }) =>
+      settingRow(label, effortSelect({ t, value, settingKey, onPatch }), { key: settingKey, hint: note })
 
     /** Same layout as the effort rows: label, control, one-line note. */
-    const contextRow = ({ t, label, hint, settingKey, value, onPatch }) =>
+    const contextRow = ({ t, label, hint: note, settingKey, value, onPatch }) =>
+      settingRow(label, contextSelect({ t, value, settingKey, onPatch }), { key: settingKey, hint: note })
+
+    /** A block of prompt text: label, note, then a tall field that saves on blur. */
+    const promptField = (t, { label, note, placeholder, value, settingKey, onPatch, rows = 6 }) =>
       h(
         'div',
-        { style: { marginBottom: 10 } },
+        { key: settingKey, style: { margin: `${space.sm}px 0` } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('span', { style: { fontSize: 12, color: '#9aa4b2', width: 150 } }, label),
-          contextSelect({ t, value, settingKey, onPatch }),
+          {
+            style: { display: 'flex', alignItems: 'baseline', gap: space.sm, marginBottom: space.xs, flexWrap: 'wrap' },
+          },
+          h('span', { style: { fontSize: type.sm, color: T.label } }, label),
+          h('span', { style: label2() }, note),
         ),
-        h('div', { style: { fontSize: 11, color: '#7f8896', marginLeft: 158, marginTop: 3 } }, hint),
+        h('textarea', {
+          'aria-label': label,
+          defaultValue: value ?? '',
+          placeholder,
+          rows,
+          onBlur: event => void onPatch({ [settingKey]: event.target.value }),
+          style: { ...design.textarea(), width: '100%', minHeight: 96 },
+        }),
       )
+
+    /** A status dot: the recording one pulses (see the injected CSS), every other state is still. */
+    const statusDot = (color, recording) =>
+      h('span', {
+        'aria-hidden': true,
+        className: recording ? 'dshm-dot-rec' : undefined,
+        style: {
+          width: 8,
+          height: 8,
+          borderRadius: 4,
+          flex: '0 0 auto',
+          background: color,
+          boxSizing: 'border-box',
+        },
+      })
 
     // ── views ──
     // A view is a hook-free function component: it takes props and returns
     // elements, so it owns no state and reacts only to what it is handed.
-    /** One caption row: play button, id, speaker chip, text, translations, refined. */
+    /** One caption row: play button, speaker label, text, translations, refined. */
     function CaptionRow({
       t,
       caption,
@@ -1086,79 +1142,66 @@ window.__ModuleLoader__.load({
       onToggleRefined,
     }) {
       const liveMatchName = caption.speaker == null ? (caption.voiceMatch?.name ?? null) : null
+      const hasSpeakerControl =
+        caption.speaker != null || caption.speakerConfidence === 0 || speakerIds.length > 0 || liveMatchName
       return h(
         'div',
         {
           key: caption.id,
           id: domKey('mtg', caption.id),
+          className: 'dshm-hover-soft',
           style: {
-            display: 'flex',
-            gap: 10,
-            padding: '3px 6px',
-            borderRadius: 6,
+            display: 'grid',
+            gridTemplateColumns: 'auto auto minmax(0, 1fr)',
+            columnGap: space.sm + 2,
+            rowGap: 2,
             alignItems: 'baseline',
+            padding: `${space.xs}px ${space.sm}px`,
+            borderRadius: radius.sm,
             background:
               highlight === caption.id
-                ? 'rgba(76,111,255,.22)'
+                ? COLORS.highlight
                 : currentMatchId === caption.id
-                  ? 'rgba(250,204,21,.12)'
+                  ? COLORS.searchMatch
                   : 'transparent',
-            transition: 'background .2s',
           },
         },
         h(
           'button',
           {
             type: 'button',
-            title: playingId === caption.id ? t('stopClip') : t('playClip'),
+            title: `${playingId === caption.id ? t('stopClip') : t('playClip')} · ${caption.id}`,
             'aria-label': playingId === caption.id ? t('stopClip') : t('playClip'),
             onClick: () => onPlay(caption),
+            className: 'dshm-btn',
             style: {
-              flex: '0 0 auto',
+              justifySelf: 'start',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
+              gap: 4,
               border: 'none',
               background: 'transparent',
-              color: 'inherit',
+              color: T.label2,
               font: 'inherit',
+              fontSize: type.xs,
               padding: 0,
               cursor: 'pointer',
-              fontSize: 11,
-              fontVariantNumeric: 'tabular-nums',
-              opacity: playingId === caption.id ? 0.95 : 0.55,
+              ...mono,
             },
           },
           h('span', { style: { fontSize: 9, opacity: 0.8 } }, playingId === caption.id ? '■' : '▶'),
           fmtTime(caption.t0),
         ),
-        h(
-          'span',
-          { style: { flex: '0 0 auto', fontSize: 10, opacity: 0.35, fontFamily: 'ui-monospace, monospace' } },
-          caption.id,
-        ),
-        caption.speaker != null || caption.speakerConfidence === 0 || speakerIds.length > 0 || liveMatchName
-          ? liveMatchName
-            ? h(
-                'span',
-                {
-                  title: t('voiceprintLiveHint'),
-                  style: {
-                    flex: '0 0 auto',
-                    fontSize: 11,
-                    padding: '0 7px',
-                    borderRadius: 9,
-                    background: 'rgba(127,127,127,.18)',
-                    opacity: 0.85,
-                  },
-                },
-                liveMatchName,
-              )
+        !hasSpeakerControl
+          ? h('span')
+          : liveMatchName
+            ? h('span', { title: t('voiceprintLiveHint'), style: { ...chip(), justifySelf: 'start' } }, liveMatchName)
             : isRenaming
               ? h('input', {
                   autoFocus: true,
                   list: NAME_LIST_ID,
                   value: renameValue,
+                  'aria-label': t('speakerPlaceholder'),
                   placeholder: t('speakerPlaceholder'),
                   onChange: event => onRenameInput(event.target.value),
                   onKeyDown: event => {
@@ -1166,16 +1209,7 @@ window.__ModuleLoader__.load({
                     if (event.key === 'Escape') onRenameCancel()
                   },
                   onBlur: () => void onRenameCommit(),
-                  style: {
-                    width: 96,
-                    height: 22,
-                    borderRadius: 7,
-                    fontSize: 11,
-                    padding: '0 6px',
-                    background: 'rgba(127,127,127,.12)',
-                    color: 'inherit',
-                    border: '1px solid rgba(127,127,127,.35)',
-                  },
+                  style: { ...design.field(), height: 22, width: 96, fontSize: type.xs, padding: '0 6px' },
                 })
               : h(
                   'button',
@@ -1183,31 +1217,43 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     title: t('speakerHint'),
                     onClick: event => onOpenSpeakerMenu(caption, event),
+                    className: 'dshm-btn',
                     style: {
-                      flex: '0 0 auto',
-                      fontSize: 11,
-                      padding: '0 7px',
-                      borderRadius: 9,
-                      cursor: 'pointer',
-                      background: 'rgba(127,127,127,.18)',
+                      justifySelf: 'start',
+                      display: 'inline-block',
+                      fontSize: type.xs,
+                      fontWeight: 600,
+                      letterSpacing: '0.02em',
+                      lineHeight: 1.5,
+                      padding: 0,
+                      borderRadius: 0,
                       border: 'none',
-                      color: 'inherit',
+                      background: 'transparent',
+                      color: T.label2,
                       font: 'inherit',
-                      opacity: caption.speaker == null ? 0.55 : 0.85,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      opacity: caption.speaker == null ? 0.7 : 1,
                     },
                   },
                   caption.speaker == null ? t('speakerUnknown') : captionSpeakerLabel(t, caption),
-                )
-          : null,
+                ),
         h(
           'div',
-          { style: { flex: 1, minWidth: 0 } },
+          { style: { minWidth: 0, fontSize: type.md, lineHeight: 1.6, color: T.label } },
           h('div', null, renderCaptionText(caption, query)),
           ...translationLines(caption),
           caption.refined
             ? h(
                 'div',
-                { style: { display: 'flex', gap: 6, alignItems: 'flex-start', marginTop: 3 } },
+                {
+                  style: {
+                    display: 'flex',
+                    gap: space.sm,
+                    alignItems: 'flex-start',
+                    marginTop: space.xs,
+                  },
+                },
                 h(
                   'button',
                   {
@@ -1216,20 +1262,35 @@ window.__ModuleLoader__.load({
                     title: t('showRefined'),
                     'aria-label': t('showRefined'),
                     'aria-expanded': refinedOpen,
+                    className: 'dshm-btn',
                     style: {
-                      ...buttonStyle,
-                      height: 19,
+                      ...btnGhost(),
+                      height: 20,
                       minWidth: 22,
-                      padding: '0 5px',
-                      fontSize: 10.5,
-                      opacity: 0.7,
-                      borderColor: 'rgba(127,127,127,.25)',
+                      padding: '0 6px',
+                      fontSize: 11,
+                      borderColor: COLORS.accentLine,
+                      color: COLORS.accentText,
                     },
                   },
                   t('refinedShort'),
                 ),
                 refinedOpen
-                  ? h('div', { style: { fontSize: 13, color: '#a7f3d0', opacity: 0.95 } }, caption.refined)
+                  ? // Refined text is marked by a thin accent rule, not by colour alone.
+                    h(
+                      'div',
+                      {
+                        style: {
+                          fontSize: type.sm,
+                          lineHeight: 1.6,
+                          color: T.label,
+                          opacity: 0.85,
+                          paddingLeft: space.sm,
+                          borderLeft: `2px solid ${ACCENT}`,
+                        },
+                      },
+                      caption.refined,
+                    )
                   : null,
               )
             : null,
@@ -1245,8 +1306,19 @@ window.__ModuleLoader__.load({
       if (captions.length === 0) {
         return h(
           'div',
-          { style: { opacity: 0.55, padding: 40, textAlign: 'center', fontSize: 13 } },
-          status === 'offline' ? t('engineDown') : t('emptyTranscript'),
+          {
+            style: {
+              padding: `${space.xl * 2}px ${space.lg}px`,
+              textAlign: 'center',
+              color: T.label2,
+            },
+          },
+          h('div', { style: serifTitle(type.lg, { color: T.label, marginBottom: space.sm }) }, t('emptyTitle')),
+          h(
+            'div',
+            { style: { fontSize: type.sm, lineHeight: 1.7 } },
+            status === 'offline' ? t('engineDown') : t('emptyTranscript'),
+          ),
         )
       }
       return captions.map(caption => {
@@ -1284,168 +1356,528 @@ window.__ModuleLoader__.load({
         {
           role: 'status',
           style: {
-            margin: '0 0 12px',
-            padding: '8px 10px',
-            borderRadius: 8,
-            background: verified ? 'rgba(22,163,74,.10)' : 'rgba(245,158,11,.13)',
-            border: `1px solid ${verified ? 'rgba(22,163,74,.28)' : 'rgba(217,119,6,.30)'}`,
-            fontSize: 12,
+            margin: `0 0 ${space.md}px`,
+            padding: `${space.sm}px ${space.md}px`,
+            borderRadius: radius.sm,
+            background: verified ? COLORS.verifiedBg : COLORS.warnBg,
+            border: `1px solid ${verified ? COLORS.verifiedBorder : COLORS.annotationBorder}`,
+            fontSize: type.xs,
             lineHeight: 1.6,
           },
         },
-        h('div', { style: { fontWeight: 600, color: verified ? '#15803d' : '#b45309' } }, text),
+        h('div', { style: { fontWeight: 600, color: verified ? T.success : T.warn } }, verified ? `✓ ${text}` : text),
         (counts.repaired ?? 0) > 0 && !stale
-          ? h('div', { style: { opacity: 0.8 } }, t('minutesRepaired', { n: counts.repaired }))
+          ? h('div', { style: { ...label2(), marginTop: 2 } }, t('minutesRepaired', { n: counts.repaired }))
           : null,
       )
     }
 
-    /** The minutes of the meeting on screen, rendered from markdown. */
+    /** The minutes of the meeting on screen, rendered as a document from its markdown. */
     function MinutesPane({ t, minutes, audit, viewing, onJump }) {
       const source = viewing ? viewing.minutes : minutes
-      if (source === null) return h('div', { style: { opacity: 0.5, padding: 24, fontSize: 13 } }, t('loading'))
+      if (source === null)
+        return h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
       if (!source.trim()) {
         return h(
           'div',
-          { style: { padding: 24, fontSize: 13, lineHeight: 1.9 } },
-          h('div', { style: { opacity: 0.7, marginBottom: 8 } }, t('minutesEmpty')),
+          { style: { padding: space.lg, fontSize: type.sm, lineHeight: 1.7, color: T.label2 } },
+          h('div', { style: serifTitle(type.lg, { marginBottom: space.sm }) }, t('minutesEmptyTitle')),
+          h('div', { style: { marginBottom: space.md } }, t('minutesEmpty')),
           h(
-            'code',
-            {
-              style: {
-                display: 'block',
-                padding: '10px 12px',
-                borderRadius: 8,
-                background: 'rgba(127,127,127,.12)',
-                fontSize: 12,
-                whiteSpace: 'pre-wrap',
-              },
-            },
+            'div',
+            { style: { ...card(), fontFamily: SERIF, fontSize: type.sm, lineHeight: 1.7, color: T.label } },
             t('minutesHint'),
           ),
         )
       }
-      return h('div', null, h(MinutesAuditNotice, { t, audit }), renderMarkdown(source, onJump))
-    }
-
-    /** Saved meetings: the list only; batch actions live in the meeting row. */
-    function HistoryPane({ t, history, viewing, selected, setSelected, onOpen }) {
-      if (history === null) return h('div', { style: { opacity: 0.5, padding: 24, fontSize: 13 } }, t('loading'))
-      // A re-cut lives inside its original's directory and is reached through the
-      // action bar's pair buttons, so the history needs no filter or extra entry.
-      if (history.length === 0)
-        return h('div', { style: { opacity: 0.55, padding: 40, textAlign: 'center', fontSize: 13 } }, t('historyEmpty'))
       return h(
         'div',
-        null,
-        history.map(item => {
-          const when = item.startedAt ? new Date(item.startedAt) : null
-          const dateLabel =
-            when && !Number.isNaN(when.getTime())
-              ? when.toLocaleString()
-              : item.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/, '$1-$2-$3 $4:$5')
-          return h(
-            'div',
+        { style: { padding: `${space.xs}px ${space.xs}px ${space.xl}px`, fontSize: type.md, lineHeight: 1.7 } },
+        h(MinutesAuditNotice, { t, audit }),
+        renderMarkdown(source, onJump),
+      )
+    }
+
+    /** Export formats and the dictionary key that names each one. */
+    const EXPORT_FORMATS = [
+      ['md', 'exportMd'],
+      ['json', 'exportJson'],
+      ['srt', 'exportSrt'],
+      ['txt', 'exportTxt'],
+    ]
+
+    /**
+     * The library toolbar: full-text search (debounced by the hook), a project
+     * select and tag chips built from the list, a date range, and a reset.
+     */
+    function LibraryFilters({ t, filter, onFilter, facets, searching, count }) {
+      const tags = facets?.tags ?? []
+      const dateField = (key, label) =>
+        h(
+          'label',
+          { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: type.xs, color: T.label2 } },
+          label,
+          h('input', {
+            type: 'date',
+            value: filter[key] ?? '',
+            'aria-label': label,
+            onChange: event => onFilter({ ...filter, [key]: event.target.value }),
+            style: { ...design.field(), height: 26, fontSize: type.xs, padding: '0 6px' },
+          }),
+        )
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: space.md } },
+        h(
+          'div',
+          { style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' } },
+          h('input', {
+            type: 'search',
+            value: filter.q ?? '',
+            placeholder: t('librarySearchPlaceholder'),
+            'aria-label': t('librarySearchPlaceholder'),
+            onChange: event => onFilter({ ...filter, q: event.target.value }),
+            style: { ...design.field(), flex: '1 1 180px', height: 30 },
+          }),
+          h(
+            'span',
+            { style: { ...label2(), ...mono, whiteSpace: 'nowrap' } },
+            searching ? t('loading') : t('libraryCount', { n: count }),
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' } },
+          h(
+            'select',
             {
-              key: item.id,
-              style: {
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '7px 8px',
-                borderRadius: 8,
-                borderBottom: '1px solid rgba(127,127,127,.12)',
-                background: viewing && viewing.id === item.id ? 'rgba(76,111,255,.16)' : 'transparent',
-              },
+              value: filter.project ?? '',
+              'aria-label': t('libraryProject'),
+              title: t('libraryProject'),
+              onChange: event => onFilter({ ...filter, project: event.target.value }),
+              style: { ...design.field(), maxWidth: 160 },
             },
-            h('input', {
-              type: 'checkbox',
-              checked: !!selected[item.id],
-              'aria-label': t('selectMeeting'),
-              onChange: event => setSelected(previous => ({ ...previous, [item.id]: event.target.checked })),
-            }),
+            h('option', { value: '', style: optionStyle }, t('libraryProjectAll')),
+            (facets?.projects ?? []).map(project =>
+              h('option', { key: project, value: project, style: optionStyle }, project),
+            ),
+          ),
+          dateField('from', t('libraryFrom')),
+          dateField('to', t('libraryTo')),
+          hasLibraryFilter(filter)
+            ? actionButton(t('libraryReset'), () => onFilter({ q: '', project: '', tag: '', from: '', to: '' }), {
+                key: 'libraryReset',
+              })
+            : null,
+        ),
+        tags.length > 0
+          ? h(
+              'div',
+              { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+              h('span', { style: label2() }, t('libraryTags')),
+              ...tags.map(tag =>
+                h(
+                  'button',
+                  {
+                    key: tag,
+                    type: 'button',
+                    'aria-pressed': filter.tag === tag ? 'true' : 'false',
+                    onClick: () => onFilter(toggleTag(filter, tag)),
+                    className: 'dshm-btn',
+                    style: { ...chip(filter.tag === tag ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit' },
+                  },
+                  `#${tag}`,
+                ),
+              ),
+            )
+          : null,
+      )
+    }
+
+    /**
+     * One saved meeting: serif title, date, duration, badges, tags, project, the
+     * search snippet under a matching row, and its edit/export controls.
+     */
+    function LibraryRow({
+      t,
+      item,
+      snippet,
+      query,
+      selected,
+      onToggleSelected,
+      onOpen,
+      onEdit,
+      exportOpen,
+      onToggleExport,
+      onExport,
+    }) {
+      const info = item.info ?? {}
+      const title = meetingTitleOf(item, t('untitled'))
+      const when = meetingDateLabel(item.id, item.startedAt)
+      const badges = []
+      if (item.minutes || item.recutMinutes) {
+        badges.push([t('badgeMinutes'), !item.minutes && item.recutMinutes ? t('badgeMinutesRecut') : undefined])
+      }
+      if (item.refined) badges.push([t('badgeRefined')])
+      if (item.recutId || item.recutOf) badges.push([t('badgeRecut')])
+      if (item.diarization) badges.push([t('badgeSpeaker')])
+      if (item.translated === true) badges.push([t('badgeTranslated')])
+      const tags = Array.isArray(info.tags) ? info.tags : []
+      return h(
+        'div',
+        {
+          key: item.id,
+          className: 'dshm-hover-soft',
+          style: { borderBottom: `1px solid ${T.border1}`, padding: `${space.md}px ${space.xs}px` },
+        },
+        h(
+          'div',
+          {
+            style: {
+              display: 'grid',
+              gridTemplateColumns: `auto minmax(0, 1fr) auto`,
+              columnGap: space.sm + 2,
+              alignItems: 'start',
+            },
+          },
+          h('input', {
+            type: 'checkbox',
+            checked: Boolean(selected),
+            'aria-label': t('selectMeeting'),
+            onChange: event => onToggleSelected(item.id, event.target.checked),
+            style: { marginTop: 5, accentColor: T.brand },
+          }),
+          h(
+            'div',
+            { style: { minWidth: 0 } },
             h(
               'button',
               {
                 type: 'button',
                 onClick: () => onOpen(item.id),
+                title: title,
+                className: 'dshm-btn',
                 style: {
+                  display: 'block',
+                  maxWidth: '100%',
+                  textAlign: 'left',
                   border: 'none',
                   background: 'transparent',
-                  color: 'inherit',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  font: 'inherit',
-                  flex: 1,
-                  minWidth: 0,
                   padding: 0,
+                  cursor: 'pointer',
+                  font: 'inherit',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  ...serifTitle(type.lg, { textAlign: 'left' }),
                 },
               },
-              h(
-                'div',
-                { style: { fontSize: 13, display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 } },
-                h('span', { style: { flex: '0 0 auto' } }, dateLabel),
-                // The minutes' own H1, shown after the timestamp so a long list is
-                // identifiable by topic rather than by date alone.
-                item.title ? h('span', { style: { flex: '0 0 auto', opacity: 0.35 } }, '·') : null,
-                item.title
-                  ? h(
-                      'span',
-                      {
-                        title: item.title,
-                        style: {
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          fontSize: 12.5,
-                          color: 'var(--dsw-alias-label-secondary, #61666b)',
-                        },
-                      },
-                      item.title,
-                    )
-                  : null,
-              ),
-              h(
-                'div',
-                { style: { fontSize: 11, opacity: 0.6, marginTop: 1 } },
-                t('segments', { n: item.captions }) +
-                  (item.durationSeconds ? ` · ${fmtTime(item.durationSeconds)}` : ''),
-              ),
+              title,
             ),
             h(
-              'span',
-              { style: { display: 'flex', gap: 6, fontSize: 11, opacity: 0.75 } },
-              item.minutes || item.recutMinutes
-                ? h(
-                    'span',
-                    {
-                      // When only the re-cut has minutes, say where they live so the
-                      // badge does not promise minutes on the original's tab.
-                      title: !item.minutes && item.recutMinutes ? t('badgeMinutesRecut') : undefined,
-                      style: { padding: '0 6px', borderRadius: 8, background: 'rgba(127,127,127,.18)' },
-                    },
-                    t('badgeMinutes'),
-                  )
-                : null,
-              item.refined
-                ? h(
-                    'span',
-                    { style: { padding: '0 6px', borderRadius: 8, background: 'rgba(127,127,127,.18)' } },
-                    t('badgeRefined'),
-                  )
-                : null,
-              item.diarization
-                ? h(
-                    'span',
-                    { style: { padding: '0 6px', borderRadius: 8, background: 'rgba(127,127,127,.18)' } },
-                    t('badgeSpeaker'),
-                  )
-                : null,
+              'div',
+              {
+                style: {
+                  ...label2(),
+                  ...mono,
+                  marginTop: 2,
+                  display: 'flex',
+                  gap: space.sm,
+                  flexWrap: 'wrap',
+                  alignItems: 'baseline',
+                },
+              },
+              h('span', null, when.fallback ? when.date : `${when.date} ${when.time}`),
+              item.durationSeconds ? h('span', null, fmtTime(item.durationSeconds)) : null,
+              h('span', null, t('segments', { n: item.captions })),
+              info.project ? h('span', { style: { color: T.label } }, info.project) : null,
             ),
-          )
-        }),
+            badges.length > 0 || tags.length > 0
+              ? h(
+                  'div',
+                  { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
+                  ...badges.map(([label, note]) => h('span', { key: label, title: note, style: chip('solid') }, label)),
+                  ...tags.map(tag => h('span', { key: `tag-${tag}`, style: chip() }, `#${tag}`)),
+                )
+              : null,
+            snippet
+              ? h(
+                  'div',
+                  {
+                    style: {
+                      ...label2(),
+                      marginTop: 6,
+                      padding: `${space.xs}px ${space.sm}px`,
+                      borderLeft: `2px solid ${COLORS.accentLine}`,
+                      color: T.label,
+                      lineHeight: 1.6,
+                    },
+                  },
+                  highlightMatches(snippet, query),
+                )
+              : null,
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 } },
+            actionButton(t('editInfo'), () => onEdit(item), { key: domKey('edit', item.id) }),
+            actionButton(t('exportMenu'), () => onToggleExport(item.id), {
+              key: domKey('export', item.id),
+              title: t('exportMenu'),
+              'aria-expanded': exportOpen,
+            }),
+          ),
+        ),
+        exportOpen
+          ? h(
+              'div',
+              {
+                role: 'menu',
+                'aria-label': t('exportMenu'),
+                style: {
+                  display: 'flex',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  padding: `${space.xs}px 0 ${space.xs}px ${space.xl + space.xs}px`,
+                },
+              },
+              ...EXPORT_FORMATS.map(([format, key]) =>
+                h(
+                  'button',
+                  {
+                    key: format,
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'dshm-btn',
+                    onClick: () => onExport(item, format),
+                    style: { ...btnSecondary(), fontSize: type.xs },
+                  },
+                  t(key),
+                ),
+              ),
+            )
+          : null,
       )
     }
+
+    /** The library: filters on top, then one row per saved meeting. */
+    function LibraryPane({
+      t,
+      rows,
+      snippets,
+      query,
+      filter,
+      onFilter,
+      facets,
+      searching,
+      loaded,
+      selected,
+      onToggleSelected,
+      onOpen,
+      onEdit,
+      exportMenuId,
+      onToggleExport,
+      onExport,
+    }) {
+      return h(
+        'div',
+        null,
+        h(LibraryFilters, {
+          t,
+          filter,
+          onFilter,
+          facets,
+          searching,
+          count: rows?.length ?? 0,
+        }),
+        // A search in flight with nothing to show yet is still loading, not "no match".
+        !loaded || (searching && rows.length === 0)
+          ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+          : rows.length === 0
+            ? h(
+                'div',
+                { style: { ...label2(), padding: space.xl, textAlign: 'center', lineHeight: 1.7 } },
+                hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
+              )
+            : rows.map(item =>
+                h(LibraryRow, {
+                  key: item.id,
+                  t,
+                  item,
+                  snippet: snippets.get(item.id) ?? null,
+                  query,
+                  selected: selected[item.id],
+                  onToggleSelected,
+                  onOpen,
+                  onEdit,
+                  exportOpen: exportMenuId === item.id,
+                  onToggleExport,
+                  onExport,
+                }),
+              ),
+      )
+    }
+
+    /**
+     * The inline metadata editor for one meeting: title, project, tags as
+     * chips, notes. The draft lives in a hook so this view stays hook-free; Save
+     * patches the engine and the list is updated optimistically by the caller.
+     */
+    function MeetingInfoEditor({ t, item, draft, saving, onDraft, onAddTag, onRemoveTag, onSave, onClose }) {
+      const fieldStyle = { ...design.field(), width: '100%' }
+      return h(
+        'div',
+        {
+          key: 'infoEditor',
+          role: 'group',
+          'aria-label': t('editInfo'),
+          style: {
+            ...card(),
+            margin: `${space.sm}px 0 ${space.md}px`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: space.sm,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: space.sm } },
+          h('span', { style: serifTitle(type.md) }, t('editInfo')),
+          h('span', { style: { flex: 1 } }),
+          actionButton(t('cancel'), onClose, { key: 'infoCancel' }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              onClick: onSave,
+              'aria-disabled': saving ? 'true' : undefined,
+              style: { ...btnPrimary(), ...(saving ? disabledStyle : {}) },
+            },
+            saving ? t('saving') : t('save'),
+          ),
+        ),
+        h(
+          'label',
+          { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: type.xs, color: T.label2 } },
+          t('infoTitle'),
+          h('input', {
+            type: 'text',
+            value: draft.title,
+            placeholder: t('infoTitlePlaceholder'),
+            onChange: event => onDraft({ title: event.target.value }),
+            style: { ...fieldStyle, color: T.label, fontFamily: SERIF, fontSize: type.md },
+          }),
+        ),
+        h(
+          'label',
+          { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: type.xs, color: T.label2 } },
+          t('infoProject'),
+          h('input', {
+            type: 'text',
+            value: draft.project,
+            placeholder: t('infoProjectPlaceholder'),
+            onChange: event => onDraft({ project: event.target.value }),
+            style: { ...fieldStyle, color: T.label },
+          }),
+        ),
+        h(
+          'div',
+          { role: 'group', 'aria-label': t('infoTags'), style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('span', { style: { fontSize: type.xs, color: T.label2 } }, `${t('infoTags')} · ${t('infoTagsHint')}`),
+          h(
+            'div',
+            {
+              style: {
+                ...design.field(),
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 4,
+                height: 'auto',
+                minHeight: 28,
+                padding: '3px 6px',
+                cursor: 'text',
+              },
+              onClick: event => {
+                const input = event.currentTarget.querySelector('input')
+                if (input) input.focus()
+              },
+            },
+            ...draft.tags.map((tag, index) =>
+              h(
+                'span',
+                { key: `${tag}-${index}`, style: { ...chip('solid'), alignSelf: 'center' } },
+                tag,
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    title: t('removeName'),
+                    'aria-label': `${t('removeName')} ${tag}`,
+                    onClick: () => onRemoveTag(index),
+                    style: {
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      font: 'inherit',
+                      lineHeight: 1,
+                      padding: 0,
+                      opacity: 0.7,
+                    },
+                  },
+                  '×',
+                ),
+              ),
+            ),
+            h('input', {
+              type: 'text',
+              value: draft.tagDraft,
+              'aria-label': t('infoTags'),
+              placeholder: tagsPlaceholder(t, draft.tags.length),
+              onChange: event => onDraft({ tagDraft: event.target.value }),
+              onKeyDown: event => {
+                if (event.nativeEvent && event.nativeEvent.isComposing) return
+                if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+                  event.preventDefault()
+                  onAddTag()
+                } else if (event.key === 'Backspace' && !draft.tagDraft && draft.tags.length > 0) {
+                  onRemoveTag(draft.tags.length - 1)
+                }
+              },
+              onBlur: () => onAddTag(),
+              style: {
+                flex: '1 1 80px',
+                minWidth: 60,
+                height: 22,
+                border: 'none',
+                background: 'transparent',
+                color: T.label,
+                font: 'inherit',
+                fontSize: type.sm,
+                padding: '0 2px',
+                outline: 'none',
+              },
+            }),
+          ),
+        ),
+        h(
+          'label',
+          { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: type.xs, color: T.label2 } },
+          t('infoNotes'),
+          h('textarea', {
+            value: draft.notes,
+            placeholder: t('infoNotesPlaceholder'),
+            rows: 3,
+            onChange: event => onDraft({ notes: event.target.value }),
+            style: { ...design.textarea(), width: '100%', color: T.label },
+          }),
+        ),
+      )
+    }
+
+    /** The tag field's placeholder: how to add the first chip, or how to add more. */
+    const tagsPlaceholder = (t, count) => (count === 0 ? t('infoTagsHint') : t('infoTagsAdd'))
 
     /** The speaker popover: rename, reassign this caption, or merge speakers. */
     function SpeakerMenu({ t, menu, speakerIds, lookupSpeakerName, onClose, onAssign, onMerge, onRename }) {
@@ -1462,7 +1894,7 @@ window.__ModuleLoader__.load({
           {
             style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6 },
           },
-          h('span', { style: { fontSize: 11, color: '#9aa4b2' } }, label),
+          h('span', { style: label2() }, label),
           ...children,
         )
       const chips = menuSpeakerIds.map(id =>
@@ -1479,29 +1911,28 @@ window.__ModuleLoader__.load({
         h(
           'div',
           {
+            role: 'dialog',
+            'aria-label': current == null ? t('speakerUnknown') : labelFor(current),
             style: {
               position: 'fixed',
               left: menu.x,
               top: menu.y,
               zIndex: 31,
               width: 250,
-              padding: '8px 10px 10px',
-              borderRadius: 10,
-              fontSize: 12,
-              color: '#f2f3f5',
-              background: '#1e222c',
-              border: '1px solid rgba(255,255,255,.16)',
-              boxShadow: '0 16px 40px rgba(0,0,0,.5)',
+              padding: `${space.sm}px ${space.md}px ${space.md}px`,
+              borderRadius: radius.md,
+              fontSize: type.xs,
+              lineHeight: 1.5,
+              color: T.label,
+              background: T.bgOverlay,
+              border: `1px solid ${T.border2}`,
+              boxShadow: `0 12px 32px ${COLORS.overlayShadow}`,
             },
           },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            h(
-              'span',
-              { style: { fontSize: 12, fontWeight: 600 } },
-              current == null ? t('speakerUnknown') : labelFor(current),
-            ),
+            { style: { display: 'flex', alignItems: 'center', gap: space.sm } },
+            h('span', { style: serifTitle(type.md) }, current == null ? t('speakerUnknown') : labelFor(current)),
             h('span', { style: { flex: 1 } }),
             h(
               'button',
@@ -1513,7 +1944,7 @@ window.__ModuleLoader__.load({
                 style: {
                   border: 'none',
                   background: 'transparent',
-                  color: '#9aa4b2',
+                  color: T.label2,
                   cursor: 'pointer',
                   fontSize: 14,
                   padding: 0,
@@ -1526,7 +1957,7 @@ window.__ModuleLoader__.load({
           current != null
             ? h(
                 'div',
-                { style: { marginTop: 6 } },
+                { style: { marginTop: space.xs } },
                 smallButton(t('renameSpeaker'), () => onRename(menu.id, current, lookupSpeakerName(current)), 'rename'),
               )
             : null,
@@ -1633,6 +2064,8 @@ window.__ModuleLoader__.load({
             }),
           )
         }
+        // Refinement is gated by its setting (`refine`, reported by /state) and by
+        // every other job that writes the same transcript.
         const refineReason = recording
           ? t('reasonRecording')
           : state.refining
@@ -1641,8 +2074,8 @@ window.__ModuleLoader__.load({
               ? t('reasonDiarizing')
               : recutting
                 ? t('reasonRecutting')
-                : state.whisper === false
-                  ? t('reasonNoWhisper')
+                : state.refine === false
+                  ? t('reasonRefineOff')
                   : captions.length === 0
                     ? t('reasonNoCaptions')
                     : null
@@ -1726,17 +2159,17 @@ window.__ModuleLoader__.load({
 
     /** One tone's colour and emphasis, shared by every notice. */
     const NOTICE_STYLE = {
-      progress: { color: '#38bdf8' },
-      success: { color: '#86efac' },
-      info: { color: 'inherit', opacity: 0.65 },
-      warning: { color: '#fbbf24' },
-      error: { color: '#f87171' },
+      progress: { color: T.brand },
+      success: { color: T.success },
+      info: { color: T.label2 },
+      warning: { color: T.warn },
+      error: { color: T.error },
       confirm: {
-        color: '#f87171',
-        padding: '6px 10px',
-        borderRadius: 8,
-        background: 'rgba(248,113,113,.12)',
-        border: '1px solid rgba(248,113,113,.35)',
+        color: T.error,
+        padding: `${space.xs + 2}px ${space.md}px`,
+        borderRadius: radius.sm,
+        background: COLORS.errorBg,
+        border: `1px solid ${COLORS.annotationBorder}`,
       },
     }
 
@@ -1797,13 +2230,14 @@ window.__ModuleLoader__.load({
           style: {
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
+            gap: space.sm + 2,
             rowGap: 4,
             flexWrap: 'wrap',
-            padding: '6px 20px',
-            borderBottom: '1px solid rgba(127,127,127,.12)',
-            background: 'rgba(127,127,127,.04)',
-            fontSize: 12,
+            padding: `${space.xs + 2}px ${space.lg}px`,
+            borderBottom: `1px solid ${T.border1}`,
+            background: T.bgLayer1,
+            fontSize: type.xs,
+            lineHeight: 1.6,
           },
         },
         ...notices.map(notice => h(NoticeItem, { key: notice.key, t, notice, onDismiss })),
@@ -1818,16 +2252,15 @@ window.__ModuleLoader__.load({
           style: {
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
+            gap: space.xs + 2,
             flexWrap: 'wrap',
-            padding: '8px 20px',
-            borderBottom: '1px solid rgba(127,127,127,.12)',
-            background: 'rgba(127,127,127,.03)',
+            padding: `${space.xs + 2}px ${space.lg}px`,
+            borderBottom: `1px solid ${T.border1}`,
           },
         },
         ...context,
         // `actions` is one element (a tab's action component) or an array (the
-        // history batch), so it is rendered as a child rather than spread.
+        // library batch), so it is rendered as a child rather than spread.
         context.length > 0 && actions ? divider() : null,
         actions,
         h('span', { style: { flex: 1 } }),
@@ -1841,9 +2274,10 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         h('input', {
-          type: 'text',
+          type: 'search',
           value: search,
           placeholder: t('searchPlaceholder'),
+          'aria-label': t('searchPlaceholder'),
           onChange: event => onSearch(event.target.value),
           onKeyDown: event => {
             if (event.nativeEvent && event.nativeEvent.isComposing) return
@@ -1853,33 +2287,35 @@ window.__ModuleLoader__.load({
             }
             if (event.key === 'Escape') onSearch('')
           },
-          style: {
-            width: 220,
-            height: 26,
-            borderRadius: 7,
-            fontSize: 12,
-            padding: '0 8px',
-            background: 'rgba(127,127,127,.10)',
-            color: 'inherit',
-            border: '1px solid rgba(127,127,127,.3)',
-          },
+          style: { ...design.field(), width: 200, height: 26 },
         }),
         query
           ? h(
               'span',
-              { style: { fontSize: 11, opacity: 0.65, fontVariantNumeric: 'tabular-nums' } },
+              { style: { ...label2(), ...mono } },
               occurrences.length > 0 ? `${safeMatchIndex + 1}/${occurrences.length}` : t('searchNoMatch'),
             )
           : null,
         query
-          ? actionButton('◀', () => onStep(-1), { key: 'prev', title: t('searchPrev'), ariaLabel: t('searchPrev') })
+          ? actionButton('◀', () => onStep(-1), {
+              key: 'prev',
+              size: 'small',
+              title: t('searchPrev'),
+              ariaLabel: t('searchPrev'),
+            })
           : null,
         query
-          ? actionButton('▶', () => onStep(1), { key: 'next', title: t('searchNext'), ariaLabel: t('searchNext') })
+          ? actionButton('▶', () => onStep(1), {
+              key: 'next',
+              size: 'small',
+              title: t('searchNext'),
+              ariaLabel: t('searchNext'),
+            })
           : null,
         query
           ? actionButton('×', () => onSearch(''), {
               key: 'clear',
+              size: 'small',
               title: t('searchClear'),
               ariaLabel: t('searchClear'),
             })
@@ -1887,13 +2323,28 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Plugin-level row: identity, page tabs, display preference, recorder, settings. */
-    function MeetingToolbar({
+    /** A quiet label for the chips under the title. */
+    const mastheadChip = (label, title) => h('span', { title, style: chip() }, label)
+
+    /**
+     * The editorial masthead. A status line with the pulsing dot and the clock;
+     * the meeting's serif title beside the one primary action; the active
+     * tracks, the caption count and the engine as chips; then the page tabs as
+     * quiet text with an underline for the active one.
+     */
+    function MeetingMasthead({
       t,
       tab,
       onSelectTab,
       recording,
-      captions,
+      elapsed,
+      statusText,
+      statusTone,
+      title,
+      titleNote,
+      tracks,
+      captionCount,
+      engineBadge,
       showRefined,
       onSetShowRefined,
       onStart,
@@ -1902,65 +2353,123 @@ window.__ModuleLoader__.load({
       stopReason,
       onOpenSettings,
     }) {
+      const blocked = recording ? stopReason !== null : startReason !== null
       return h(
         'div',
         {
           style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '10px 20px',
-            borderBottom: '1px solid rgba(127,127,127,.2)',
-            flexWrap: 'wrap',
+            padding: `${space.md}px ${space.lg}px 0`,
+            borderBottom: `1px solid ${T.border1}`,
           },
         },
-        h('span', {
-          style: {
-            width: 8,
-            height: 8,
-            borderRadius: 4,
-            flex: '0 0 auto',
-            background: recording ? '#22c55e' : '#94a3b8',
-          },
-        }),
-        h('span', { style: { fontWeight: 600, fontSize: 15 } }, recording ? t('recording') : t('meetingTitle')),
-        h('span', { style: { fontSize: 12, opacity: 0.6 } }, t('segments', { n: captions.length })),
-        divider(),
-        pageTabButton({
-          label: t('transcript'),
-          value: 'transcript',
-          active: tab === 'transcript',
-          onSelect: onSelectTab,
-        }),
-        pageTabButton({ label: t('minutes'), value: 'minutes', active: tab === 'minutes', onSelect: onSelectTab }),
-        pageTabButton({ label: t('history'), value: 'history', active: tab === 'history', onSelect: onSelectTab }),
-        h('span', { style: { flex: 1 } }),
         h(
-          'label',
+          'div',
           {
-            style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer', opacity: 0.85 },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.sm,
+              fontSize: type.xs,
+              color: T.label2,
+              lineHeight: 1.6,
+            },
           },
-          h('input', {
-            type: 'checkbox',
-            checked: showRefined,
-            onChange: event => onSetShowRefined(event.target.checked),
-          }),
-          t('showRefined'),
+          statusDot(recording ? ACCENT : statusTone === 'error' ? T.error : T.idle, recording),
+          h('span', { style: { color: recording ? COLORS.accentText : T.label2 } }, statusText),
+          recording && elapsed != null ? h('span', { style: { ...mono, color: T.label } }, elapsed) : null,
+          h('span', { style: { flex: 1 } }),
+          // The refined-text switch: a small toggle that reads as pressed.
+          h(
+            'button',
+            {
+              type: 'button',
+              'aria-pressed': showRefined ? 'true' : 'false',
+              title: t('showRefined'),
+              onClick: () => onSetShowRefined(!showRefined),
+              className: 'dshm-btn',
+              style: { ...chip(showRefined ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit', height: 22 },
+            },
+            t('showRefined'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              title: t('settings'),
+              onClick: onOpenSettings,
+              style: textButton(),
+            },
+            t('settings'),
+          ),
         ),
-        actionButton(t(recording ? 'stop' : 'start'), recording ? onStop : onStart, {
-          key: 'record',
-          disabled: recording ? stopReason !== null : startReason !== null,
-          reason: recording ? stopReason : startReason,
-        }),
         h(
-          'button',
-          {
-            type: 'button',
-            style: buttonStyle,
-            title: t('settings'),
-            onClick: onOpenSettings,
-          },
-          `⚙ ${t('settings')}`,
+          'div',
+          { style: { display: 'flex', alignItems: 'flex-start', gap: space.md, marginTop: space.xs } },
+          h(
+            'h2',
+            {
+              title: title,
+              style: {
+                display: 'block',
+                margin: 0,
+                flex: 1,
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                ...serifTitle(type.lg),
+              },
+            },
+            title,
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              title: blocked ? (recording ? stopReason : startReason) : undefined,
+              'aria-disabled': blocked ? 'true' : undefined,
+              onClick: blocked ? undefined : recording ? onStop : onStart,
+              style: recording
+                ? { ...btnSecondary(), height: 32, borderColor: COLORS.accentLine, color: COLORS.accentText }
+                : { ...btnPrimary(), height: 32 },
+            },
+            // Start carries a filled dot; Stop an outlined one with the accent dot inside.
+            h('span', {
+              'aria-hidden': true,
+              style: {
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                boxSizing: 'border-box',
+                background: recording ? ACCENT : 'currentColor',
+              },
+            }),
+            t(recording ? 'stop' : 'start'),
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: space.xs } },
+          titleNote ? mastheadChip(titleNote) : null,
+          ...(tracks || []).map(track =>
+            mastheadChip(t(track === 'mic' ? 'sourceMic' : 'audioSystem'), t('remoteMeetingLabel')),
+          ),
+          mastheadChip(t('segments', { n: captionCount })),
+          engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
+        ),
+        h(
+          'div',
+          { role: 'tablist', 'aria-label': t('meetingTitle'), style: { display: 'flex', marginTop: space.sm } },
+          pageTabButton({
+            label: t('transcript'),
+            value: 'transcript',
+            active: tab === 'transcript',
+            onSelect: onSelectTab,
+          }),
+          pageTabButton({ label: t('minutes'), value: 'minutes', active: tab === 'minutes', onSelect: onSelectTab }),
+          pageTabButton({ label: t('library'), value: 'library', active: tab === 'library', onSelect: onSelectTab }),
         ),
       )
     }
@@ -1971,21 +2480,33 @@ window.__ModuleLoader__.load({
         'div',
         {
           style: {
-            padding: '6px 20px',
-            borderTop: '1px solid rgba(127,127,127,.2)',
-            fontSize: 11,
-            opacity: 0.55,
+            padding: `${space.xs + 2}px ${space.lg}px`,
+            borderTop: `1px solid ${T.border1}`,
+            fontSize: type.xs,
+            color: T.label2,
             display: 'flex',
-            gap: 14,
+            gap: space.md,
+            background: T.sidebarFill,
+            ...mono,
           },
         },
         h('span', null, t('engineLabel', { port: PORT })),
-        state.dir ? h('span', null, String(state.dir).split(/[\\/]/).pop()) : null,
-        h('span', null, t(settings?.overlayEnabled === false ? 'overlayOff' : 'overlayOn')),
+        state.dir
+          ? h(
+              'span',
+              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              String(state.dir).split(/[\\/]/).pop(),
+            )
+          : null,
+        h(
+          'span',
+          { style: { marginLeft: 'auto' } },
+          t(settings?.overlayEnabled === false ? 'overlayOff' : 'overlayOn'),
+        ),
       )
     }
 
-    /** Settings dialog shell: backdrop, panel, header, tab bar and the active tab. */
+    /** Settings dialog shell: backdrop, panel, serif heading, tab bar and the active tab. */
     function SettingsDialog({
       t,
       settings,
@@ -2007,7 +2528,19 @@ window.__ModuleLoader__.load({
       onRememberVoice,
       voiceprintProfiles,
       modelInstalled,
+      recognitionTest,
+      onTestRecognition,
     }) {
+      const tabs = [
+        ['recognition', t('tabRecognition')],
+        ['models', t('tabModels')],
+        ['minutes', t('tabMinutes')],
+        ['translate', t('tabTranslate')],
+        ['ai', t('tabAi')],
+        ['speakers', t('tabSpeakers')],
+        ['overlay', t('tabOverlay')],
+        ['audio', t('tabAudio')],
+      ]
       return h(
         'div',
         {
@@ -2015,10 +2548,11 @@ window.__ModuleLoader__.load({
             position: 'absolute',
             inset: 0,
             zIndex: 20,
-            background: 'rgba(8,10,16,.45)',
+            background: 'color-mix(in srgb, CanvasText 32%, transparent)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            padding: space.md,
           },
           onMouseDown: event => {
             if (event.target === event.currentTarget) onClose()
@@ -2029,15 +2563,16 @@ window.__ModuleLoader__.load({
           'div',
           {
             style: {
-              width: 'min(600px, 92%)',
-              maxHeight: '84%',
+              width: 'min(640px, 100%)',
+              maxHeight: '100%',
               display: 'flex',
               flexDirection: 'column',
-              background: '#1e222c',
-              color: '#f2f3f5',
-              border: '1px solid rgba(255,255,255,.16)',
-              borderRadius: 14,
-              boxShadow: '0 24px 70px rgba(0,0,0,.55)',
+              background: T.bgOverlay,
+              color: T.label,
+              border: `1px solid ${T.border2}`,
+              borderRadius: radius.lg,
+              boxShadow: `0 16px 40px ${COLORS.overlayShadow}`,
+              overflow: 'hidden',
             },
             role: 'dialog',
             'aria-modal': 'true',
@@ -2048,60 +2583,65 @@ window.__ModuleLoader__.load({
           },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', padding: '14px 20px 6px' } },
-            h('span', { style: { fontWeight: 600, fontSize: 15 } }, t('settings')),
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: space.md,
+                padding: `${space.lg}px ${space.xl}px ${space.sm}px`,
+              },
+            },
+            h('span', { style: serifTitle(type.xl) }, t('settings')),
             h('span', { style: { flex: 1 } }),
-            h('button', { type: 'button', style: buttonStyle, autoFocus: true, onClick: onClose }, t('close')),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                autoFocus: true,
+                onClick: onClose,
+                style: btnSecondary(),
+              },
+              t('close'),
+            ),
           ),
           h(
             'div',
-            { style: { display: 'flex', gap: 2, padding: '0 16px', borderBottom: '1px solid rgba(255,255,255,.1)' } },
-            settingsTabButton({
-              id: 'models',
-              label: t('tabModels'),
-              active: settingsTab === 'models',
-              onSelect: onSelectTab,
-            }),
-            settingsTabButton({
-              id: 'audio',
-              label: t('tabAudio'),
-              active: settingsTab === 'audio',
-              onSelect: onSelectTab,
-            }),
-            settingsTabButton({
-              id: 'minutes',
-              label: t('tabMinutes'),
-              active: settingsTab === 'minutes',
-              onSelect: onSelectTab,
-            }),
-            settingsTabButton({
-              id: 'translate',
-              label: t('tabTranslate'),
-              active: settingsTab === 'translate',
-              onSelect: onSelectTab,
-            }),
-            settingsTabButton({
-              id: 'ai',
-              label: t('tabAi'),
-              active: settingsTab === 'ai',
-              onSelect: onSelectTab,
-            }),
-            settingsTabButton({
-              id: 'speakers',
-              label: t('tabSpeakers'),
-              active: settingsTab === 'speakers',
-              onSelect: onSelectTab,
-            }),
-            settingsTabButton({
-              id: 'overlay',
-              label: t('tabOverlay'),
-              active: settingsTab === 'overlay',
-              onSelect: onSelectTab,
-            }),
+            {
+              role: 'tablist',
+              'aria-label': t('settings'),
+              style: {
+                display: 'flex',
+                flexWrap: 'wrap',
+                padding: `0 ${space.xl}px`,
+                borderBottom: `1px solid ${T.border1}`,
+              },
+            },
+            ...tabs.map(([id, label]) =>
+              settingsTabButton({ id, label, active: settingsTab === id, onSelect: onSelectTab }),
+            ),
           ),
           h(
             'div',
-            { style: { padding: '4px 20px 20px', overflowY: 'auto', minHeight: 280 } },
+            {
+              style: {
+                padding: `${space.xs}px ${space.xl}px ${space.xl}px`,
+                overflowY: 'auto',
+                minHeight: 280,
+                fontSize: type.sm,
+                lineHeight: 1.55,
+              },
+            },
+            settingsTab === 'recognition'
+              ? h(SettingsRecognition, {
+                  t,
+                  settings,
+                  state,
+                  onPatch,
+                  recognitionTest,
+                  onTestRecognition,
+                })
+              : null,
             settingsTab === 'models'
               ? h(SettingsModels, { t, settings, state, onPatch, downloadNote, onDownload, modelInstalled })
               : null,
@@ -2132,7 +2672,266 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The models tab: download state and the four local models. */
+    /** A radio card for the engine picker: label, a one-line hint, the whole row clickable. */
+    const radioRow = (name, value, checked, label, note, onPick) =>
+      h(
+        'label',
+        {
+          key: value,
+          style: {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: space.sm,
+            marginBottom: space.sm,
+            padding: `${space.sm}px ${space.md}px`,
+            cursor: 'pointer',
+            borderRadius: radius.sm,
+            border: `1px solid ${checked ? COLORS.accentLine : T.border1}`,
+            background: checked ? COLORS.accentTint : 'transparent',
+          },
+        },
+        h('input', {
+          type: 'radio',
+          name,
+          value,
+          checked,
+          onChange: () => onPick(value),
+          style: { marginTop: 3, accentColor: T.brand },
+        }),
+        h(
+          'span',
+          { style: { minWidth: 0 } },
+          h('span', { style: { display: 'block', color: T.label } }, label),
+          note ? h('span', { style: { display: 'block', ...label2() } }, note) : null,
+        ),
+      )
+
+    /**
+     * The recognition tab: which engine, its server settings and a connection
+     * test (HTTP engine only), the engine-reported status, the refinement
+     * settings, and the advanced group. The test's state lives in the session.
+     */
+    function SettingsRecognition({ t, settings, state, onPatch, recognitionTest, onTestRecognition }) {
+      const engine = settings.asrEngine === 'openai-http' ? 'openai-http' : 'sensevoice'
+      const status = state.recognition
+      const statusText = status
+        ? status.ready
+          ? t('recognitionReady')
+          : status.reason === 'no-vad'
+            ? t('reasonNoVadModel')
+            : status.reason === 'no-url'
+              ? t('reasonNoAsrUrl')
+              : t('reasonNoCoreModel')
+        : null
+      const test = recognitionTest?.result ?? null
+      const testing = recognitionTest?.testing === true
+      // The test reads the fields as typed, so an unsaved address is what gets probed.
+      const fieldValue = (id, fallback) => {
+        const node = typeof document !== 'undefined' ? document.getElementById(id) : null
+        const value = node && typeof node.value === 'string' ? node.value.trim() : ''
+        return value || fallback
+      }
+      return h(
+        React.Fragment,
+        null,
+        section(t('engineSection')),
+        radioRow(
+          'asrEngine',
+          'sensevoice',
+          engine === 'sensevoice',
+          t('engineLocal'),
+          t('engineLocalHint'),
+          value => void onPatch({ asrEngine: value }),
+        ),
+        radioRow(
+          'asrEngine',
+          'openai-http',
+          engine === 'openai-http',
+          t('engineHttp'),
+          t('engineHttpHint'),
+          value => void onPatch({ asrEngine: value }),
+        ),
+        statusText
+          ? h(
+              'div',
+              {
+                role: 'status',
+                style: {
+                  ...label2(),
+                  margin: `${space.xs}px 0 ${space.sm}px ${space.xl}px`,
+                  color: status.ready ? T.success : T.warn,
+                },
+              },
+              t('recognitionStatus', { status: statusText }),
+            )
+          : null,
+        engine === 'openai-http'
+          ? h(
+              React.Fragment,
+              null,
+              settingRow(
+                t('engineBaseUrl'),
+                h('input', {
+                  id: 'dshm-asr-base-url',
+                  type: 'url',
+                  defaultValue: settings.asrBaseUrl ?? '',
+                  placeholder: 'http://127.0.0.1:8000',
+                  'aria-label': t('engineBaseUrl'),
+                  spellCheck: false,
+                  onBlur: event => void onPatch({ asrBaseUrl: event.target.value.trim() }),
+                  style: { ...design.field(), width: '100%', color: T.label },
+                }),
+                { hint: t('engineBaseUrlHint') },
+              ),
+              settingRow(
+                t('engineModel'),
+                h('input', {
+                  id: 'dshm-asr-model',
+                  type: 'text',
+                  defaultValue: settings.asrModel ?? '',
+                  placeholder: t('engineModelPlaceholder'),
+                  'aria-label': t('engineModel'),
+                  spellCheck: false,
+                  onBlur: event => void onPatch({ asrModel: event.target.value.trim() }),
+                  style: { ...design.field(), width: '100%', color: T.label },
+                }),
+              ),
+              settingRow(
+                t('engineTimeout'),
+                numberInput(
+                  settings.asrTimeoutSeconds ?? 60,
+                  5,
+                  5,
+                  600,
+                  value => void onPatch({ asrTimeoutSeconds: value }),
+                ),
+                { hint: t('engineTimeoutHint') },
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs } },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dshm-btn',
+                    'aria-disabled': testing ? 'true' : undefined,
+                    onClick: testing
+                      ? undefined
+                      : () =>
+                          onTestRecognition(
+                            fieldValue('dshm-asr-base-url', settings.asrBaseUrl),
+                            fieldValue('dshm-asr-model', settings.asrModel),
+                          ),
+                    style: { ...btnSecondary(), ...(testing ? disabledStyle : {}) },
+                  },
+                  testing ? t('testing') : t('testConnection'),
+                ),
+              ),
+              test
+                ? h(
+                    'div',
+                    {
+                      role: 'status',
+                      'aria-live': 'polite',
+                      style: {
+                        ...card(),
+                        marginTop: space.xs,
+                        marginBottom: space.md,
+                        fontSize: type.xs,
+                        lineHeight: 1.6,
+                        borderColor: test.ok ? COLORS.verifiedBorder : COLORS.annotationBorder,
+                      },
+                    },
+                    test.ok
+                      ? h(
+                          React.Fragment,
+                          null,
+                          h(
+                            'div',
+                            { style: { color: T.success, fontWeight: 600 } },
+                            test.picked
+                              ? t('testOk', { ms: test.ms, model: test.picked })
+                              : t('testOkNoPick', { ms: test.ms }),
+                          ),
+                          // The server's catalogue as chips; the one that would be picked is accented.
+                          (test.models ?? []).length > 0
+                            ? h(
+                                'div',
+                                { style: { marginTop: space.xs } },
+                                h('div', { style: label2() }, t('testModels')),
+                                h(
+                                  'div',
+                                  { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
+                                  ...test.models.map(model =>
+                                    h(
+                                      'span',
+                                      {
+                                        key: model.id,
+                                        title: model.model_type || undefined,
+                                        'data-picked': model.id === test.picked ? 'true' : undefined,
+                                        style: chip(model.id === test.picked ? 'accent' : 'idle'),
+                                      },
+                                      model.id,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : null,
+                        )
+                      : h(
+                          React.Fragment,
+                          null,
+                          h('div', { style: { color: T.error, fontWeight: 600 } }, t('testFailed')),
+                          // The raw error stays visible: it is what the server actually said.
+                          h(
+                            'div',
+                            { style: { ...label2(), ...mono, marginTop: 2, wordBreak: 'break-word' } },
+                            test.error,
+                          ),
+                        ),
+                  )
+                : null,
+            )
+          : null,
+        section(t('refineSection')),
+        toggleRow(t('refineLabel'), settings.refine === true, value => void onPatch({ refine: value })),
+        h('div', { style: { ...label2(), marginLeft: space.xl, marginBottom: space.sm } }, t('refineSettingHint')),
+        settingRow(
+          t('refineMax'),
+          numberInput(settings.refineMaxMinutes ?? 30, 1, 5, 240, value => void onPatch({ refineMaxMinutes: value })),
+        ),
+        promptField(t, {
+          label: t('refinePromptLabel'),
+          note: t('refinePromptHint'),
+          placeholder: t('refinePromptPlaceholder'),
+          value: settings.refinePrompt,
+          settingKey: 'refinePrompt',
+          onPatch,
+        }),
+        section(t('advancedGroup')),
+        settingRow(
+          t('meetingLanguage'),
+          h(
+            'select',
+            {
+              value: settings.meetingLanguage || 'auto',
+              'aria-label': t('meetingLanguage'),
+              onChange: event => void onPatch({ meetingLanguage: event.target.value }),
+              style: { ...design.field(), maxWidth: 220 },
+            },
+            languageOptions(t('meetingLanguageAuto')),
+          ),
+        ),
+        settingRow(
+          t('threadsLabel'),
+          numberInput(settings.threads ?? 14, 1, 1, 32, value => void onPatch({ threads: value })),
+          { hint: t('threadsHint') },
+        ),
+      )
+    }
+
+    /** The models tab: the three local downloads; no Whisper under either engine. */
     function SettingsModels({ t, settings, state, onPatch, downloadNote, onDownload, modelInstalled }) {
       const progress =
         state.download && state.download.active
@@ -2142,11 +2941,18 @@ window.__ModuleLoader__.load({
           : null
       const offline = state.status === 'offline'
       // Optional pieces that this host cannot run are left out instead of offering
-      // a download that would fail (for example Whisper on macOS, or the re-cut on
-      // Intel Macs where onnxruntime-node has no darwin/x64 binary).
+      // a download that would fail (for example the re-cut on Intel Macs where
+      // onnxruntime-node has no darwin/x64 binary).
       const canRecut = !state.support || state.support.recut !== false
       const canDiarize = !state.support || state.support.recut !== false
-      const canWhisper = !state.support || state.support.whisper !== false
+      // Under the HTTP engine the "core" download is only the VAD, and the
+      // SenseVoice file check would wrongly report it missing.
+      const httpEngine = state.recognition?.engine === 'openai-http'
+      const coreInstalled = httpEngine
+        ? state.recognition
+          ? state.recognition.reason !== 'no-vad'
+          : modelInstalled('core')
+        : modelInstalled('core')
       return h(
         React.Fragment,
         null,
@@ -2155,8 +2961,9 @@ window.__ModuleLoader__.load({
           t,
           modelKey: 'core',
           label: t('modelCore'),
-          size: '232 MB',
-          installed: modelInstalled('core'),
+          note: httpEngine ? t('modelCoreVadHint') : null,
+          size: httpEngine ? '2 MB' : '232 MB',
+          installed: coreInstalled,
           offline,
           onDownload,
         }),
@@ -2182,47 +2989,16 @@ window.__ModuleLoader__.load({
               onDownload,
             })
           : null,
-        canWhisper
-          ? modelRow({
-              t,
-              modelKey: 'whisper',
-              label: t('modelWhisper'),
-              size: '570 MB',
-              installed: modelInstalled('whisper'),
-              offline,
-              onDownload,
-            })
-          : null,
         progress !== null
           ? h(
               'div',
-              { style: { fontSize: 12, marginTop: 8 } },
+              { style: { ...label2(), ...mono, marginTop: space.sm } },
               `${t('downloading')} ${state.download.label || ''} ${progress}`,
             )
           : null,
-        downloadNote ? h('div', { style: { fontSize: 12, color: '#f87171', marginTop: 6 } }, downloadNote) : null,
-        section(t('meetingLanguage')),
-        field(
-          t('meetingLanguage'),
-          h(
-            'select',
-            {
-              value: settings.meetingLanguage || 'auto',
-              onChange: event => void onPatch({ meetingLanguage: event.target.value }),
-              style: selectStyle,
-            },
-            languageOptions(t('meetingLanguageAuto')),
-          ),
-        ),
-        section(t('behavior')),
-        field(
-          t('refineMax'),
-          numberInput(settings.refineMaxMinutes ?? 30, 1, 5, 240, value => void onPatch({ refineMaxMinutes: value })),
-        ),
-        field(
-          t('threadsLabel'),
-          numberInput(settings.threads ?? 14, 1, 1, 32, value => void onPatch({ threads: value })),
-        ),
+        downloadNote
+          ? h('div', { role: 'alert', style: { fontSize: type.xs, color: T.error, marginTop: space.xs } }, downloadNote)
+          : null,
       )
     }
 
@@ -2231,24 +3007,18 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, margin: '14px 0 10px' } },
-          h('input', {
-            type: 'checkbox',
-            checked: settings.autoMinutes !== false,
-            onChange: event => void onPatch({ autoMinutes: event.target.checked }),
-          }),
-          t('autoMinutes'),
-        ),
-        field(
+        toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
+          margin: `${space.sm}px 0 ${space.md}px`,
+        }),
+        settingRow(
           t('minutesLanguage'),
           h(
             'select',
             {
               value: settings.minutesLanguage || 'auto',
+              'aria-label': t('minutesLanguage'),
               onChange: event => void onPatch({ minutesLanguage: event.target.value }),
-              style: selectStyle,
+              style: { ...design.field(), maxWidth: 220 },
             },
             languageOptions(t('autoLanguage')),
           ),
@@ -2257,7 +3027,7 @@ window.__ModuleLoader__.load({
           ? h(
               React.Fragment,
               null,
-              field(
+              settingRow(
                 t('minutesModel'),
                 modelSelect({
                   t,
@@ -2277,35 +3047,15 @@ window.__ModuleLoader__.load({
               }),
             )
           : null,
-        h(
-          'div',
-          { style: { marginTop: 10 } },
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
-            h('span', { style: { fontSize: 12, color: '#9aa4b2' } }, t('minutesPromptLabel')),
-            h('span', { style: { fontSize: 11, color: '#7f8896' } }, t('minutesPromptHint')),
-          ),
-          h('textarea', {
-            defaultValue: settings.minutesPrompt ?? '',
-            placeholder: t('minutesPromptPlaceholder'),
-            rows: 8,
-            onBlur: event => void onPatch({ minutesPrompt: event.target.value }),
-            style: {
-              width: '100%',
-              boxSizing: 'border-box',
-              resize: 'vertical',
-              minHeight: 120,
-              borderRadius: 7,
-              fontSize: 12,
-              padding: '6px 8px',
-              lineHeight: 1.5,
-              background: 'rgba(255,255,255,.06)',
-              color: '#f2f3f5',
-              border: '1px solid rgba(255,255,255,.22)',
-            },
-          }),
-        ),
+        promptField(t, {
+          label: t('minutesPromptLabel'),
+          note: t('minutesPromptHint'),
+          placeholder: t('minutesPromptPlaceholder'),
+          value: settings.minutesPrompt,
+          settingKey: 'minutesPrompt',
+          onPatch,
+          rows: 8,
+        }),
       )
     }
 
@@ -2315,26 +3065,15 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, margin: '14px 0 4px' } },
-          h('input', {
-            type: 'checkbox',
-            checked: settings.aiCorrect === true,
-            onChange: event => void onPatch({ aiCorrect: event.target.checked }),
-          }),
-          t('aiCorrectLabel'),
-        ),
-        h(
-          'div',
-          { style: { fontSize: 11, color: '#7f8896', marginLeft: 22, lineHeight: 1.6, marginBottom: 14 } },
-          t('aiCorrectHint'),
-        ),
+        toggleRow(t('aiCorrectLabel'), settings.aiCorrect === true, value => void onPatch({ aiCorrect: value }), {
+          margin: `${space.sm}px 0 ${space.xs}px`,
+        }),
+        h('div', { style: { ...label2(), marginLeft: space.xl, marginBottom: space.md } }, t('aiCorrectHint')),
         routes
           ? h(
               React.Fragment,
               null,
-              field(
+              settingRow(
                 t('aiCorrectModel'),
                 modelSelect({
                   t,
@@ -2354,35 +3093,15 @@ window.__ModuleLoader__.load({
               }),
             )
           : null,
-        h(
-          'div',
-          { style: { marginTop: 10 } },
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
-            h('span', { style: { fontSize: 12, color: '#9aa4b2' } }, t('aiCorrectPromptLabel')),
-            h('span', { style: { fontSize: 11, color: '#7f8896' } }, t('aiCorrectPromptHint')),
-          ),
-          h('textarea', {
-            defaultValue: settings.aiCorrectPrompt ?? '',
-            placeholder: t('aiCorrectPromptPlaceholder'),
-            rows: 8,
-            onBlur: event => void onPatch({ aiCorrectPrompt: event.target.value }),
-            style: {
-              width: '100%',
-              boxSizing: 'border-box',
-              resize: 'vertical',
-              minHeight: 120,
-              borderRadius: 7,
-              fontSize: 12,
-              padding: '6px 8px',
-              lineHeight: 1.5,
-              background: 'rgba(255,255,255,.06)',
-              color: '#f2f3f5',
-              border: '1px solid rgba(255,255,255,.22)',
-            },
-          }),
-        ),
+        promptField(t, {
+          label: t('aiCorrectPromptLabel'),
+          note: t('aiCorrectPromptHint'),
+          placeholder: t('aiCorrectPromptPlaceholder'),
+          value: settings.aiCorrectPrompt,
+          settingKey: 'aiCorrectPrompt',
+          onPatch,
+          rows: 8,
+        }),
       )
     }
 
@@ -2394,31 +3113,35 @@ window.__ModuleLoader__.load({
         section(t('translateTargets')),
         h(
           'div',
-          { style: { display: 'flex', gap: 6 } },
-          ...LANGS.map(lang =>
-            h(
+          { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: space.sm } },
+          ...LANGS.map(lang => {
+            const on = targets.includes(lang.code)
+            return h(
               'button',
               {
                 key: lang.code,
                 type: 'button',
+                'aria-pressed': on ? 'true' : 'false',
                 onClick: () => onToggleTarget(lang.code),
+                className: 'dshm-btn',
                 style: {
-                  ...buttonStyle,
-                  minWidth: 40,
-                  border: `1px solid ${targets.includes(lang.code) ? ACCENT : 'rgba(127,127,127,.3)'}`,
-                  background: targets.includes(lang.code) ? 'rgba(76,111,255,.18)' : 'transparent',
+                  ...chip(on ? 'accent' : 'idle'),
+                  cursor: 'pointer',
+                  font: 'inherit',
+                  height: 24,
+                  padding: '0 10px',
                 },
               },
-              lang.short,
-            ),
-          ),
+              lang.name,
+            )
+          }),
         ),
         state.llmRoutes && state.llmRoutes.length > 0
           ? h(
               React.Fragment,
               null,
               section(t('tabTranslate')),
-              field(
+              settingRow(
                 t('translateModel'),
                 modelSelect({
                   t,
@@ -2447,8 +3170,8 @@ window.__ModuleLoader__.load({
               // A language added here is not backfilled: the lines spoken
               // before it existed are left to the retranslation button.
               section(t('retranslate')),
-              h('div', { style: { fontSize: 11, color: '#7f8896', marginBottom: 8 } }, t('retranslateHint')),
-              field(
+              h('div', { style: { ...label2(), marginBottom: space.sm } }, t('retranslateHint')),
+              settingRow(
                 t('retranslateModel'),
                 modelSelect({
                   t,
@@ -2466,7 +3189,7 @@ window.__ModuleLoader__.load({
                 value: settings.retranslateEffort || 'auto',
                 onPatch,
               }),
-              field(
+              settingRow(
                 t('retranslateBudget'),
                 numberInput(
                   settings.retranslateBudget ?? 8000,
@@ -2476,8 +3199,8 @@ window.__ModuleLoader__.load({
                   value => void onPatch({ retranslateBudget: value }),
                   true,
                 ),
+                { hint: t('retranslateBudgetHint') },
               ),
-              h('div', { style: { fontSize: 11, color: '#7f8896', marginLeft: 158 } }, t('retranslateBudgetHint')),
             )
           : null,
       )
@@ -2488,40 +3211,22 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginBottom: 4 } },
-          h('input', {
-            type: 'checkbox',
-            checked: settings.overlayEnabled !== false,
-            onChange: event => void onPatch({ overlayEnabled: event.target.checked }),
-          }),
+        toggleRow(
           t('overlayEnabledLabel'),
+          settings.overlayEnabled !== false,
+          value => void onPatch({ overlayEnabled: value }),
         ),
-        h(
-          'div',
-          { style: { fontSize: 11, color: '#7f8896', marginLeft: 22, marginBottom: 12 } },
-          t('overlayEnabledHint'),
-        ),
-        field(
+        h('div', { style: { ...label2(), marginLeft: space.xl, marginBottom: space.md } }, t('overlayEnabledHint')),
+        settingRow(
           t('overlayScaleLabel'),
           numberInput(settings.overlayScale ?? 1, 0.1, 0.6, 1.5, value => void onPatch({ overlayScale: value })),
         ),
-        field(
+        settingRow(
           t('overlayLinesLabel'),
           numberInput(settings.overlayLines ?? 3, 1, 2, 5, value => void onPatch({ overlayLines: value })),
         ),
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginBottom: 8 } },
-          h('input', {
-            type: 'checkbox',
-            checked: settings.overlayDrag === true,
-            onChange: event => void onPatch({ overlayDrag: event.target.checked }),
-          }),
-          t('overlayDragLabel'),
-        ),
-        h('div', { style: { fontSize: 11, color: '#7f8896' } }, t('overlayHint')),
+        toggleRow(t('overlayDragLabel'), settings.overlayDrag === true, value => void onPatch({ overlayDrag: value })),
+        h('div', { style: { ...label2(), marginLeft: space.xl } }, t('overlayHint')),
       )
     }
 
@@ -2551,8 +3256,6 @@ window.__ModuleLoader__.load({
       // Labels stay blank until the page has held the microphone once; number a blank
       // entry instead of showing an empty option.
       const deviceName = (item, index) => item.label || t('micDeviceFallback', { n: index + 1 })
-      const note = text =>
-        h('div', { style: { fontSize: 11, color: '#7f8896', marginLeft: 158, marginTop: -4, marginBottom: 12 } }, text)
       const systemAudioSupported = !state.support || state.support.systemAudio !== false
       const remoteAudio = state.remoteAudio || null
       const remoteStatus = remoteAudio && remoteAudio.status
@@ -2577,8 +3280,8 @@ window.__ModuleLoader__.load({
         } else {
           text = t('remoteAudioFailed', { reason: remoteAudio.reason || 'unknown' })
         }
-        const color = remoteStatus === 'ready' ? '#4ade80' : remoteStatus === 'starting' ? '#facc15' : '#f87171'
-        remoteStatusLine = h('div', { style: { fontSize: 11, color, marginLeft: 22, marginTop: 4 } }, text)
+        const color = remoteStatus === 'ready' ? T.success : remoteStatus === 'starting' ? T.warn : T.error
+        remoteStatusLine = h('div', { style: { ...label2(), marginLeft: space.xl, marginTop: space.xs, color } }, text)
       }
       const retryRemoteAudio = () => {
         void engineRequest('/system-audio/retry', {
@@ -2591,14 +3294,15 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         section(t('audioMic')),
-        field(
+        settingRow(
           t('micDeviceLabel'),
           h(
             'select',
             {
               value: settings.micDeviceId || '',
+              'aria-label': t('micDeviceLabel'),
               onChange: event => void onPatch({ micDeviceId: event.target.value }),
-              style: { ...selectStyle, maxWidth: 240 },
+              style: { ...design.field(), maxWidth: 260 },
             },
             h('option', { value: '', style: optionStyle }, t('micDeviceDefault')),
             devices.map((item, index) =>
@@ -2609,35 +3313,31 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          { hint: t('micDeviceHint') },
         ),
-        note(t('micDeviceHint')),
-        field(
+        settingRow(
           t('micProcessingLabel'),
           h(
             'select',
             {
               value: settings.micProcessing || 'clean',
+              'aria-label': t('micProcessingLabel'),
               onChange: event => void onPatch({ micProcessing: event.target.value }),
-              style: { ...selectStyle, maxWidth: 240 },
+              style: { ...design.field(), maxWidth: 260 },
             },
             h('option', { value: 'clean', style: optionStyle }, t('micProcessingClean')),
             h('option', { value: 'raw', style: optionStyle }, t('micProcessingRaw')),
             h('option', { value: 'call', style: optionStyle }, t('micProcessingCall')),
           ),
+          { hint: t('micProcessingHint') },
         ),
-        note(t('micProcessingHint')),
         section(t('audioSystem')),
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginBottom: 4 } },
-          h('input', {
-            type: 'checkbox',
-            checked: settings.remoteMeeting === true,
-            onChange: event => void onPatch({ remoteMeeting: event.target.checked }),
-          }),
+        toggleRow(
           t('remoteMeetingLabel'),
+          settings.remoteMeeting === true,
+          value => void onPatch({ remoteMeeting: value }),
         ),
-        h('div', { style: { fontSize: 11, color: '#7f8896', marginLeft: 22 } }, t('remoteMeetingHint')),
+        h('div', { style: { ...label2(), marginLeft: space.xl } }, t('remoteMeetingHint')),
         remoteStatusLine,
         remoteStatus &&
           (remoteStatus === 'failed' || remoteStatus === 'unavailable') &&
@@ -2647,8 +3347,9 @@ window.__ModuleLoader__.load({
               'button',
               {
                 type: 'button',
+                className: 'dshm-btn',
                 onClick: retryRemoteAudio,
-                style: { ...buttonStyle, marginLeft: 22, marginTop: 6 },
+                style: { ...btnSecondary(), marginLeft: space.xl, marginTop: space.sm },
               },
               t('remoteAudioRetry'),
             )
@@ -2685,26 +3386,21 @@ window.__ModuleLoader__.load({
         const ok = await onRememberVoice(speaker, name)
         setVoiceprintNotice({
           text: t(ok ? 'voiceprintRemembered' : 'voiceprintRememberFailed', { name }),
-          tone: ok ? '#86efac' : '#fbbf24',
+          tone: ok ? T.success : T.warn,
         })
         voiceprintTimer.current = setTimeout(() => setVoiceprintNotice(null), 4000)
       }
       return h(
         React.Fragment,
         null,
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, margin: '14px 0 4px' } },
-          h('input', {
-            type: 'checkbox',
-            checked: settings.voiceprintMatching === true,
-            onChange: event => void onPatch({ voiceprintMatching: event.target.checked }),
-          }),
-          h('span', null, t('voiceprintMatchingLabel')),
+        toggleRow(
+          t('voiceprintMatchingLabel'),
+          settings.voiceprintMatching === true,
+          value => void onPatch({ voiceprintMatching: value }),
         ),
         h(
           'div',
-          { style: { fontSize: 11, color: '#7f8896', lineHeight: 1.5, marginBottom: 10 } },
+          { style: { ...label2(), marginLeft: space.xl, lineHeight: 1.55, marginBottom: space.md } },
           t('voiceprintMatchingHint'),
         ),
         voiceprintNotice
@@ -2713,16 +3409,14 @@ window.__ModuleLoader__.load({
               {
                 role: 'status',
                 'aria-live': 'polite',
-                style: { fontSize: 12, color: voiceprintNotice.tone, marginBottom: 10 },
+                style: { fontSize: type.sm, color: voiceprintNotice.tone, marginBottom: space.sm },
               },
               voiceprintNotice.text,
             )
           : null,
-        h('div', { style: { fontSize: 12, color: '#9aa4b2', margin: '14px 0 8px' } }, t('speakerHint')),
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 } },
-          h('span', { style: { fontSize: 12, color: '#9aa4b2', width: 150 } }, t('micExpectedSpeakers')),
+        section(t('speakerHint')),
+        settingRow(
+          t('micExpectedSpeakers'),
           numberInput(
             settings.micExpectedSpeakers ?? 0,
             1,
@@ -2731,10 +3425,8 @@ window.__ModuleLoader__.load({
             value => void onPatch({ micExpectedSpeakers: value }),
           ),
         ),
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 } },
-          h('span', { style: { fontSize: 12, color: '#9aa4b2', width: 150 } }, t('remoteExpectedSpeakers')),
+        settingRow(
+          t('remoteExpectedSpeakers'),
           numberInput(
             settings.remoteExpectedSpeakers ?? 0,
             1,
@@ -2742,11 +3434,11 @@ window.__ModuleLoader__.load({
             20,
             value => void onPatch({ remoteExpectedSpeakers: value }),
           ),
+          { hint: t('speakerTrackHint') },
         ),
-        h('div', { style: { fontSize: 11, color: '#7f8896', lineHeight: 1.5 } }, t('speakerTrackHint')),
         section(t('tabSpeakers')),
         speakerIds.length === 0
-          ? h('span', { style: { fontSize: 12, opacity: 0.6 } }, t('speakerEmpty'))
+          ? h('span', { style: label2() }, t('speakerEmpty'))
           : speakerIds.map(speaker =>
               h(
                 'div',
@@ -2755,19 +3447,24 @@ window.__ModuleLoader__.load({
                   style: {
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 8,
-                    padding: '4px 0',
-                    fontSize: 12.5,
+                    gap: space.sm,
+                    padding: `${space.xs}px 0`,
+                    fontSize: type.sm,
+                    borderBottom: `1px solid ${T.border1}`,
                   },
                 },
-                h('span', { style: { minWidth: 120 } }, speakerRefLabel(t, speaker, lookupSpeakerName(speaker))),
-                h('span', { style: { fontSize: 11, opacity: 0.6 } }, speakerCountText(speaker)),
+                h(
+                  'span',
+                  { style: { minWidth: 120, color: T.label } },
+                  speakerRefLabel(t, speaker, lookupSpeakerName(speaker)),
+                ),
+                h('span', { style: { ...label2(), ...mono } }, speakerCountText(speaker)),
                 h('span', { style: { flex: 1 } }),
                 lookupSpeakerName(speaker) &&
                   hasVoiceprintFor(voiceprintProfiles, lookupSpeakerName(speaker), parseSpeakerRef(speaker).source)
                   ? h(
                       'span',
-                      { title: t('voiceprintSavedHint'), style: { fontSize: 11, color: '#86efac' } },
+                      { title: t('voiceprintSavedHint'), style: { ...label2(), color: T.success } },
                       t('voiceprintSaved'),
                     )
                   : null,
@@ -2783,14 +3480,17 @@ window.__ModuleLoader__.load({
                       'select',
                       {
                         value: '',
+                        'aria-label': t('speakerMerge', {
+                          name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker)),
+                        }),
                         onChange: event => {
                           if (event.target.value) void onMergeSpeaker(speaker, event.target.value)
                         },
-                        style: { ...selectStyle, height: 24, fontSize: 11 },
+                        style: { ...design.field(), height: 24, fontSize: type.xs, maxWidth: 160 },
                       },
                       h(
                         'option',
-                        { value: '', style: { background: '#1e222c' } },
+                        { value: '', style: optionStyle },
                         t('speakerMerge', { name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker)) }),
                       ),
                       speakerIds
@@ -2801,11 +3501,7 @@ window.__ModuleLoader__.load({
                         .map(other =>
                           h(
                             'option',
-                            {
-                              key: other,
-                              value: other,
-                              style: { background: '#1e222c' },
-                            },
+                            { key: other, value: other, style: optionStyle },
                             speakerRefLabel(t, other, lookupSpeakerName(other)),
                           ),
                         ),
@@ -2818,38 +3514,28 @@ window.__ModuleLoader__.load({
           'div',
           { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
           nameBook.length === 0
-            ? h('span', { style: { fontSize: 12, opacity: 0.6 } }, t('nameBookEmpty'))
+            ? h('span', { style: label2() }, t('nameBookEmpty'))
             : nameBook.map(name =>
                 h(
                   'span',
-                  {
-                    key: name,
-                    style: {
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      fontSize: 12,
-                      padding: '2px 8px',
-                      borderRadius: 9,
-                      background: 'rgba(255,255,255,.08)',
-                    },
-                  },
+                  { key: name, style: chip('solid') },
                   name,
                   h(
                     'button',
                     {
                       type: 'button',
                       title: t('removeName'),
-                      'aria-label': t('removeName'),
+                      'aria-label': `${t('removeName')} ${name}`,
                       onClick: () => void onRemoveName(name),
                       style: {
                         border: 'none',
                         background: 'transparent',
-                        color: '#9aa4b2',
+                        color: 'inherit',
                         cursor: 'pointer',
                         fontSize: 13,
                         lineHeight: 1,
                         padding: 0,
+                        opacity: 0.7,
                       },
                     },
                     '×',
@@ -2952,15 +3638,22 @@ window.__ModuleLoader__.load({
             })
             if (!response.ok) return null
             const value = await response.json()
+            // The detail route also carries the list summary, so the masthead
+            // and the metadata editor can name and date the meeting on screen.
+            const summary = (value.meeting && typeof value.meeting === 'object' ? value.meeting : {}) || {}
             const next = {
               id,
               captions: value.captions ?? [],
               minutes: value.minutes ?? '',
               audit: value.audit ?? null,
+              info: summary.info ?? {},
+              title: summary.title ?? null,
+              startedAt: summary.startedAt ?? null,
+              tracks: Array.isArray(summary.tracks) ? summary.tracks : [],
               // A re-cut knows the original it came from; an original knows the
               // re-cut inside its directory, if one exists.
-              recutOf: (value.meeting && value.meeting.recutOf) || null,
-              recutId: (value.meeting && value.meeting.recutId) || null,
+              recutOf: summary.recutOf || null,
+              recutId: summary.recutId || null,
             }
             setViewing(next)
             if (options.open === true) setTab('transcript')
@@ -2971,6 +3664,70 @@ window.__ModuleLoader__.load({
         },
         [setTab],
       )
+
+      /**
+       * Save a meeting's metadata. The list and the meeting on screen take the
+       * patch at once; a refusal puts the previous values back and explains why.
+       *
+       * @param {string} id
+       * @param {{title?: string, project?: string, tags?: string[], notes?: string}} patch
+       * @returns {Promise<boolean>}
+       */
+      const saveInfo = async (id, patch) => {
+        const before = history
+        const apply = (list, info) =>
+          (list ?? []).map(item =>
+            item.id === id
+              ? {
+                  ...item,
+                  info: { ...(item.info ?? {}), ...info },
+                  // The engine prefers the user's title over the minutes heading.
+                  title: info.title || item.title || null,
+                }
+              : item,
+          )
+        setHistory(list => apply(list, patch))
+        setViewing(current =>
+          current && current.id === id
+            ? {
+                ...current,
+                info: { ...(current.info ?? {}), ...patch },
+                title: patch.title || current.title || null,
+              }
+            : current,
+        )
+        const result = await patchMeetingInfo({ id, ...patch })
+        if (!result.ok) {
+          setHistory(before)
+          const reason =
+            result.data && result.data.error === 'meeting-busy'
+              ? t('reasonBusy')
+              : (result.data && result.data.error) || `HTTP ${result.status}`
+          notices.push(eventNotice('infoNotice', t('saveFailed', { reason }), 'error', { meetingId: id }))
+          return false
+        }
+        const info = (result.data && result.data.info) || patch
+        setHistory(list => apply(list, info))
+        setViewing(current =>
+          current && current.id === id ? { ...current, info: { ...(current.info ?? {}), ...info } } : current,
+        )
+        notices.push(eventNotice('infoNotice', t('saved'), 'success', { meetingId: id }))
+        return true
+      }
+
+      /** Export one saved meeting as a file; a refusal becomes a notice. */
+      const exportOne = async (item, format) => {
+        const result = await exportMeeting(item.id, format)
+        if (!result.ok) {
+          notices.push(
+            eventNotice('exportNotice', t('exportFailed', { reason: result.error || 'unknown' }), 'error', {
+              meetingId: item.id,
+            }),
+          )
+          return false
+        }
+        return true
+      }
 
       const deleteSelected = async () => {
         const ids = Object.keys(selected).filter(id => selected[id])
@@ -3008,17 +3765,17 @@ window.__ModuleLoader__.load({
       /** Open a saved meeting from the history list. */
       const openMeeting = React.useCallback(id => void loadMeeting(id, { open: true }), [loadMeeting])
 
-      // The list feeds two things: the history pane, and the re-cut pair the
-      // toolbar offers for the meeting on screen. Load it at mount as well, so a
-      // meeting that was never opened from the list still gets its
+      // The list feeds two things: the library, and the re-cut pair the
+      // action bar offers for the meeting on screen. Load it at mount as well,
+      // so a meeting that was never opened from the list still gets its
       // "open re-cut" / "open original" button, then refresh it whenever the
-      // history tab opens.
+      // library tab opens.
       React.useEffect(() => {
         void loadHistory()
       }, [loadHistory])
 
       React.useEffect(() => {
-        if (tab === 'history') void loadHistory()
+        if (tab === 'library') void loadHistory()
       }, [tab, loadHistory])
 
       return {
@@ -3034,7 +3791,148 @@ window.__ModuleLoader__.load({
         openMeeting,
         toggleAll,
         deleteSelected,
+        saveInfo,
+        exportOne,
       }
+    }
+
+    /**
+     * The library's filters and search. Typing is debounced to one request per
+     * 250 ms; the plain list is shown until a filter is active, then the hits
+     * (with their snippets) replace it. A later answer never beats an older one.
+     */
+    function useLibrary(history) {
+      const emptyFilter = { q: '', project: '', tag: '', from: '', to: '' }
+      const [filter, setFilter] = React.useState(emptyFilter)
+      const [debouncedQ, setDebouncedQ] = React.useState('')
+      const [results, setResults] = React.useState(null)
+      const [searching, setSearching] = React.useState(false)
+      const requestSeq = React.useRef(0)
+      const q = String(filter.q ?? '').trim()
+
+      React.useEffect(() => {
+        const id = setTimeout(() => setDebouncedQ(q), 250)
+        return () => clearTimeout(id)
+      }, [q])
+
+      const active = hasLibraryFilter({ ...filter, q: debouncedQ })
+      React.useEffect(() => {
+        if (!active) {
+          setResults(null)
+          return undefined
+        }
+        const seq = ++requestSeq.current
+        setSearching(true)
+        void searchMeetings({ ...filter, q: debouncedQ }).then(value => {
+          if (requestSeq.current !== seq) return
+          setSearching(false)
+          setResults(value ? (value.meetings ?? []) : [])
+        })
+      }, [active, debouncedQ, filter.project, filter.tag, filter.from, filter.to])
+
+      const rows = active ? (results ?? []) : (history ?? [])
+      const snippets = new Map((active ? (results ?? []) : []).map(item => [item.id, item.snippet]))
+      const facets = React.useMemo(() => facetsOf(history ?? []), [history])
+      return {
+        filter,
+        setFilter,
+        searching: active && (searching || results === null),
+        active,
+        rows,
+        snippets,
+        facets,
+        query: debouncedQ.toLowerCase(),
+      }
+    }
+
+    /**
+     * The metadata editor's draft. Opening a meeting copies its info into the
+     * draft; every keystroke stays local until Save hands it to the book.
+     */
+    function useInfoEditor(book, notices) {
+      const [editingId, setEditingId] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
+      const [saving, setSaving] = React.useState(false)
+      const item = editingId == null ? null : ((book.history ?? []).find(meeting => meeting.id === editingId) ?? null)
+      const open = meeting => {
+        if (!meeting) return
+        const info = meeting.info ?? {}
+        setEditingId(meeting.id)
+        setDraft({
+          title: info.title ?? '',
+          project: info.project ?? '',
+          tags: Array.isArray(info.tags) ? [...info.tags] : [],
+          tagDraft: '',
+          notes: info.notes ?? '',
+        })
+      }
+      const close = React.useCallback(() => {
+        setEditingId(null)
+        setDraft(null)
+      }, [])
+      const update = React.useCallback(patch => setDraft(current => (current ? { ...current, ...patch } : current)), [])
+      const addTag = React.useCallback(() => {
+        setDraft(current => {
+          if (!current) return current
+          const tags = parseTags([...current.tags, current.tagDraft])
+          return { ...current, tags, tagDraft: '' }
+        })
+      }, [])
+      const removeTag = React.useCallback(index => {
+        setDraft(current => (current ? { ...current, tags: current.tags.filter((_, at) => at !== index) } : current))
+      }, [])
+      const save = React.useCallback(async () => {
+        if (!draft || !item || saving) return
+        setSaving(true)
+        try {
+          const patch = {
+            title: draft.title.trim(),
+            project: draft.project.trim(),
+            tags: parseTags([...draft.tags, draft.tagDraft]),
+            notes: draft.notes,
+          }
+          if (await book.saveInfo(item.id, patch)) close()
+        } finally {
+          setSaving(false)
+        }
+      }, [draft, item, saving, book.saveInfo, close])
+      return { item, draft, saving, open, close, update, addTag, removeTag, save }
+    }
+
+    /** One connection probe for the recognition tab; the engine answers 200 with `ok: false` on failure. */
+    function useRecognitionTest() {
+      const [state, setState] = React.useState({ result: null, testing: false })
+      const run = async (baseUrl, model) => {
+        setState(current => ({ ...current, testing: true }))
+        const response = await testRecognition({ baseUrl, model })
+        // The engine answers HTTP 200 for a failed probe too, so the body decides.
+        const data = response.ok && response.data && typeof response.data === 'object' ? response.data : {}
+        const ok = response.ok && data.ok !== false
+        setState({
+          testing: false,
+          result: ok
+            ? {
+                ok: true,
+                models: Array.isArray(data.models) ? data.models : [],
+                picked: typeof data.picked === 'string' ? data.picked : null,
+                ms: Number(data.ms) || 0,
+              }
+            : { ok: false, error: data.error || `HTTP ${response.status}` },
+        })
+      }
+      return { ...state, run }
+    }
+
+    /** A clock that ticks once a second while active, for the elapsed time in the masthead. */
+    function useClock(active) {
+      const [now, setNow] = React.useState(() => Date.now())
+      React.useEffect(() => {
+        if (!active) return undefined
+        setNow(Date.now())
+        const id = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(id)
+      }, [active])
+      return now
     }
 
     /** A manual minutes request may wait this long before the page gives up on it. */
@@ -3776,7 +4674,8 @@ window.__ModuleLoader__.load({
     /** The settings dialog: open state, active tab, and model downloads. */
     function usePanel(t, state) {
       const [showSettings, setShowSettings] = React.useState(false)
-      const [settingsTab, setSettingsTab] = React.useState('models')
+      // Recognition is the first tab and the one this fork is about.
+      const [settingsTab, setSettingsTab] = React.useState('recognition')
       const [downloadNote, setDownloadNote] = React.useState(null)
 
       const downloadPart = async part => {
@@ -3814,9 +4713,15 @@ window.__ModuleLoader__.load({
       const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
       const view = useTranscriptView(t, tab, state, book.viewing, captions, setTab)
       const panel = usePanel(t, state)
+      const library = useLibrary(book.history)
+      const editor = useInfoEditor(book, noticeBoard)
+      const recognitionTest = useRecognitionTest()
 
       // ── derived view data ──
       const recording = state.status === 'recording'
+      const now = useClock(recording)
+      const elapsed =
+        recording && state.startedAt ? fmtElapsed((now - new Date(state.startedAt).getTime()) / 1000) : null
       // A re-cut is a subdirectory of its original and is addressed as
       // `<original>/recut`, so the pair is a switch between two meeting ids.
       const currentMeetingId = book.viewing ? book.viewing.id : meetingKeyOf(state.dir)
@@ -3964,6 +4869,48 @@ window.__ModuleLoader__.load({
                 ? t('reasonDiarizing')
                 : null
       const stopReason = state.status === 'offline' ? t('reasonOffline') : null
+
+      // ── masthead: status line, title, tracks and engine badge ──
+      const offline = state.status === 'offline'
+      const statusText = recording
+        ? t('recording')
+        : offline
+          ? t('reasonOffline')
+          : recognitionMissing
+            ? recognitionMissing
+            : state.dir
+              ? t('statusReady')
+              : t('statusIdle')
+      const statusTone = offline || recognitionMissing ? 'error' : 'idle'
+      // The title on screen: the open meeting's own, else the live meeting's,
+      // else a date, else the page's name while nothing has been recorded.
+      const liveSummary = (book.history || []).find(meeting => meeting.id === liveId)
+      const titleSource = book.viewing || liveSummary || (state.dir ? { id: liveId, startedAt: state.startedAt } : null)
+      const mastheadTitle = titleSource
+        ? meetingTitleOf(titleSource, meetingFallbackTitle(titleSource.id, titleSource.startedAt ?? state.startedAt)) ||
+          t('untitled')
+        : t('meetingTitle')
+      const titleNote = book.viewing ? t('viewingHistory') : null
+      const tracks = book.viewing ? book.viewing.tracks : state.tracks || []
+      const engineBadge = recognition
+        ? {
+            label:
+              recognition.engine === 'openai-http'
+                ? t('engineBadgeHttp', {
+                    model: recognition.model || config.settings.asrModel || t('engineModelAuto'),
+                  })
+                : 'SenseVoice',
+            title: recognition.baseUrl || undefined,
+          }
+        : null
+      // The missing-model banner follows the configured engine: SenseVoice
+      // needs the full download, the HTTP engine only the small VAD.
+      const missingModelBanner =
+        !recognition && state.models && state.models.core === false
+          ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
+          : recognition && recognition.ready === false && recognition.reason === 'no-vad'
+            ? { kind: 'vad', text: t('missingVad'), hint: t('missingVadHint') }
+            : null
 
       // A retranslation of a viewed meeting writes that meeting's own file, so the
       // page follows the job instead of waiting for the next manual refresh.
@@ -4262,6 +5209,14 @@ window.__ModuleLoader__.load({
         notices: noticeView.notices,
         dismissNotice: noticeView.dismiss,
         hasMinutes,
+        elapsed,
+        statusText,
+        statusTone,
+        mastheadTitle,
+        titleNote,
+        tracks,
+        engineBadge,
+        missingModelBanner,
         book,
         config,
         minutes,
@@ -4269,6 +5224,9 @@ window.__ModuleLoader__.load({
         jobs,
         view,
         panel,
+        library,
+        editor,
+        recognitionTest,
       }
     }
 
@@ -4299,6 +5257,14 @@ window.__ModuleLoader__.load({
         notices,
         dismissNotice,
         hasMinutes,
+        elapsed,
+        statusText,
+        statusTone,
+        mastheadTitle,
+        titleNote,
+        tracks,
+        engineBadge,
+        missingModelBanner,
         book,
         config,
         minutes,
@@ -4306,8 +5272,28 @@ window.__ModuleLoader__.load({
         jobs,
         view,
         panel,
+        library,
+        editor,
+        recognitionTest,
       } = session
       const listRef = React.useRef(null)
+      /** The library row whose export menu is open; one at a time. */
+      const [exportMenuId, setExportMenuId] = React.useState(null)
+
+      // The one stylesheet: the recording pulse, focus rings and hover tints.
+      // It is injected once and removed again when the page goes away, so an
+      // HMR re-evaluation never stacks copies.
+      React.useEffect(() => {
+        if (typeof document === 'undefined' || !document.head) return undefined
+        if (document.getElementById(design.PULSE_ID)) return undefined
+        const style = document.createElement('style')
+        style.id = design.PULSE_ID
+        style.textContent = design.CSS
+        document.head.appendChild(style)
+        return () => {
+          if (style.parentNode) style.parentNode.removeChild(style)
+        }
+      }, [])
 
       React.useEffect(() => {
         const node = listRef.current
@@ -4315,20 +5301,16 @@ window.__ModuleLoader__.load({
         if (node && tab === 'transcript' && !view.query) node.scrollTop = node.scrollHeight
       }, [captions.length, tab])
 
-      // The meeting row exists only when it has an object: a meeting to act on, or
-      // a history list to manage. The first row already carries the start button.
+      // The action bar exists only when it has an object: a meeting to act on, or
+      // a library list to manage. The masthead already carries the start button.
       const rowVisible =
-        tab === 'history' ? (book.history?.length ?? 0) > 0 : Boolean(book.viewing) || captions.length > 0
+        tab === 'library' ? (library.rows?.length ?? 0) > 0 : Boolean(book.viewing) || captions.length > 0
       const pickedCount = Object.keys(book.selected).filter(id => book.selected[id]).length
-      const historyCount = (book.history || []).length
+      const historyCount = library.rows?.length ?? 0
       const context = []
       if (book.viewing) {
         context.push(
-          h(
-            'span',
-            { key: 'viewing', style: { fontSize: 12, opacity: 0.75 } },
-            `${t('viewingHistory')} ${book.viewing.id}`,
-          ),
+          h('span', { key: 'viewing', style: { ...label2(), ...mono } }, `${t('viewingHistory')} ${book.viewing.id}`),
         )
         context.push(actionButton(t('backToCurrent'), () => book.setViewing(null), { key: 'backToCurrent' }))
       }
@@ -4348,10 +5330,20 @@ window.__ModuleLoader__.load({
         // microphone-only and must not claim two tracks.
         const remoteInUse = Array.isArray(state.tracks) && state.tracks.includes('remote')
         if (remoteReady && remoteInUse) {
-          context.push(h('span', { key: 'remote', style: { fontSize: 12, color: '#38bdf8' } }, t('remoteMeetingOn')))
+          context.push(
+            h(
+              'span',
+              { key: 'remote', style: { ...chip(), color: T.brand, borderColor: 'transparent', paddingLeft: 0 } },
+              t('remoteMeetingOn'),
+            ),
+          )
         } else if (remote && remote.status !== 'off') {
           context.push(
-            h('span', { key: 'remote', style: { fontSize: 12, color: '#fbbf24' } }, t('remoteAudioFallback')),
+            h(
+              'span',
+              { key: 'remote', style: { ...chip(), color: T.warn, borderColor: 'transparent', paddingLeft: 0 } },
+              t('remoteAudioFallback'),
+            ),
           )
         }
       }
@@ -4388,7 +5380,11 @@ window.__ModuleLoader__.load({
               actionButton(
                 historyCount > 0 && pickedCount === historyCount ? t('selectNone') : t('selectAll'),
                 book.toggleAll,
-                { key: 'selectAll' },
+                {
+                  key: 'selectAll',
+                  disabled: historyCount === 0,
+                  reason: historyCount === 0 ? t('libraryEmpty') : undefined,
+                },
               ),
               actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
               actionButton(
@@ -4412,16 +5408,41 @@ window.__ModuleLoader__.load({
             onStep: view.stepMatch,
           })
         : null
+      const toggleSelected = (id, checked) => book.setSelected(previous => ({ ...previous, [id]: checked }))
+      const toggleExport = id => setExportMenuId(current => (current === id ? null : id))
+      const exportRow = (item, format) => {
+        setExportMenuId(null)
+        void book.exportOne(item, format)
+      }
 
       return h(
         'div',
-        { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, position: 'relative' } },
-        h(MeetingToolbar, {
+        {
+          className: design.PAGE_CLASS,
+          style: {
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            minHeight: 0,
+            position: 'relative',
+            background: T.bgBase,
+            color: T.label,
+            fontFamily: 'inherit',
+          },
+        },
+        h(MeetingMasthead, {
           t,
           tab,
           onSelectTab: setTab,
           recording,
-          captions,
+          elapsed,
+          statusText,
+          statusTone,
+          title: mastheadTitle,
+          titleNote,
+          tracks,
+          captionCount: captions.length,
+          engineBadge,
           showRefined: view.showRefined,
           onSetShowRefined: view.setShowRefined,
           onStart: startMeeting,
@@ -4433,24 +5454,27 @@ window.__ModuleLoader__.load({
         // Second row: the object this tab works on, its actions, and the search.
         rowVisible ? h(MeetingActionBar, { context, actions, search }) : null,
         h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
-        state.models && !modelInstalled('core')
+        missingModelBanner
           ? h(
               'div',
               {
+                role: 'status',
                 style: {
-                  margin: '12px 20px 0',
-                  padding: '10px 14px',
-                  borderRadius: 10,
-                  border: '1px solid rgba(245,158,11,.45)',
-                  background: 'rgba(245,158,11,.1)',
+                  margin: `${space.md}px ${space.lg}px 0`,
+                  padding: `${space.sm}px ${space.md}px`,
+                  borderRadius: radius.md,
+                  border: `1px solid ${COLORS.annotationBorder}`,
+                  background: COLORS.warnBg,
+                  fontSize: type.sm,
+                  lineHeight: 1.6,
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  fontSize: 13,
+                  alignItems: 'baseline',
+                  gap: space.sm,
+                  flexWrap: 'wrap',
                 },
               },
-              h('span', { style: { fontWeight: 600 } }, t('missingCore')),
-              h('span', { style: { opacity: 0.75 } }, t('missingCoreHint')),
+              h('span', { style: { fontWeight: 600, color: T.label } }, missingModelBanner.text),
+              h('span', { style: label2() }, missingModelBanner.hint),
             )
           : null,
         h(
@@ -4465,9 +5489,9 @@ window.__ModuleLoader__.load({
               flex: 1,
               minHeight: 0,
               overflowY: 'auto',
-              padding: '10px 20px 24px',
-              fontSize: 14,
-              lineHeight: 1.75,
+              padding: `${space.sm}px ${space.lg}px ${space.xl}px`,
+              fontSize: type.md,
+              lineHeight: 1.6,
             },
             ref: listRef,
           },
@@ -4499,14 +5523,41 @@ window.__ModuleLoader__.load({
                   viewing: book.viewing,
                   onJump: view.jump,
                 })
-              : h(HistoryPane, {
-                  t,
-                  history: book.history,
-                  viewing: book.viewing,
-                  selected: book.selected,
-                  setSelected: book.setSelected,
-                  onOpen: book.openMeeting,
-                }),
+              : h(
+                  React.Fragment,
+                  null,
+                  editor.item
+                    ? h(MeetingInfoEditor, {
+                        t,
+                        item: editor.item,
+                        draft: editor.draft,
+                        saving: editor.saving,
+                        onDraft: editor.update,
+                        onAddTag: editor.addTag,
+                        onRemoveTag: editor.removeTag,
+                        onSave: () => void editor.save(),
+                        onClose: editor.close,
+                      })
+                    : null,
+                  h(LibraryPane, {
+                    t,
+                    rows: library.rows,
+                    snippets: library.snippets,
+                    query: library.query,
+                    filter: library.filter,
+                    onFilter: library.setFilter,
+                    facets: library.facets,
+                    searching: library.searching,
+                    loaded: library.active || book.history !== null,
+                    selected: book.selected,
+                    onToggleSelected: toggleSelected,
+                    onOpen: book.openMeeting,
+                    onEdit: editor.open,
+                    exportMenuId,
+                    onToggleExport: toggleExport,
+                    onExport: exportRow,
+                  }),
+                ),
         ),
         panel.showSettings
           ? h(SettingsDialog, {
@@ -4530,6 +5581,8 @@ window.__ModuleLoader__.load({
               onRememberVoice: speakers.rememberVoiceprint,
               voiceprintProfiles: speakers.voiceprintProfiles,
               modelInstalled,
+              recognitionTest,
+              onTestRecognition: (baseUrl, model) => void recognitionTest.run(baseUrl, model),
             })
           : null,
         h(SpeakerMenu, {

@@ -27,3 +27,52 @@ export function fmtTime(seconds) {
   const s = Math.floor((seconds || 0) % 60)
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
+
+/** Elapsed time for a running clock: `mm:ss`, growing to `h:mm:ss` past an hour. */
+export function fmtElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0))
+  const hours = Math.floor(total / 3600)
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0')
+  const ss = String(total % 60).padStart(2, '0')
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+/** The id a meeting directory carries: `YYYYMMDD-HHMMSS`, optionally under `/recut`. */
+const ID_DATE = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/
+
+/**
+ * When a meeting started: the ISO `startedAt` when it parses, otherwise the
+ * timestamp inside its directory id, otherwise null.
+ */
+export function meetingDate(id, startedAt) {
+  const fromIso = startedAt ? new Date(startedAt) : null
+  if (fromIso && !Number.isNaN(fromIso.getTime())) return fromIso
+  const match = ID_DATE.exec(String(id ?? ''))
+  if (!match) return null
+  return new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6]),
+  )
+}
+
+/** Short date and clock time for a list row, in the viewer's locale; the raw id when nothing parses. */
+export function meetingDateLabel(id, startedAt) {
+  const when = meetingDate(id, startedAt)
+  if (!when) return { date: String(id ?? ''), time: '', fallback: true }
+  return {
+    date: when.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
+    time: when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    fallback: false,
+  }
+}
+
+/** A date-based title for a meeting nobody has named yet. */
+export function meetingFallbackTitle(id, startedAt) {
+  const when = meetingDate(id, startedAt)
+  if (!when) return String(id ?? '')
+  return when.toLocaleString(undefined, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+}

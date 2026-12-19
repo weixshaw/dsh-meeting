@@ -1,8 +1,7 @@
 // System-audio helper for macOS 14.2+: captures the machine's output mix with a
 // Core Audio process tap (the same audio-only permission Chromium/Electron use),
 // converts it to 16 kHz mono PCM16, and serves it as binary WebSocket frames on
-// 127.0.0.1:<port>. That is the same contract as the Windows WASAPI sidecar, so
-// the meeting page needs no platform branch.
+// 127.0.0.1:<port>. The meeting page consumes that stream as its remote track.
 //
 // The helper is a standalone .app launched through LaunchServices by the engine:
 // macOS attributes the Audio Recording permission to the responsible process, and
@@ -327,7 +326,7 @@ final class SystemTapCapture {
     private var pending: [Int16] = []
     private let onFrame: (Data) -> Void
 
-    private let frameSamples = 320 // 20 ms at 16 kHz, matching the Windows sidecar
+    private let frameSamples = 320 // 20 ms at 16 kHz, the page worklet's frame
 
     init(onFrame: @escaping (Data) -> Void) {
         self.onFrame = onFrame

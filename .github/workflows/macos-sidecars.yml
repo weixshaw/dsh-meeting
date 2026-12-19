@@ -1,9 +1,9 @@
 name: macOS sidecars
 
 # Builds the signed macOS sidecar bundles and uploads them as a workflow artifact.
-# The Windows release machine (tools/release.ps1) triggers this workflow, waits for
-# it, downloads the artifact, and packs it into the npm tarball. It can also be run
-# by hand from the Actions tab while iterating on the Swift sidecars.
+# Download the artifact and unpack it into sidecar/macos/ when preparing a
+# release (see docs/RELEASING.md), or run it by hand from the Actions tab while
+# iterating on the Swift sidecars.
 #
 # Optional repository secrets (all absent => ad-hoc signed, not distributable):
 #   MACOS_SIGN_IDENTITY       Developer ID Application: Name (TEAMID)

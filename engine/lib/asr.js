@@ -244,12 +244,12 @@ export function createHttpRecognizer({
  */
 export function createRecognizerFor(
   engine,
-  { models, language = 'auto', baseUrl, model = '', timeoutMs, prompt = '', fetchImpl },
+  { models, language = 'auto', baseUrl, model = '', timeoutMs, prompt = '', fetchImpl, threads },
 ) {
   if (engine === 'openai-http') {
     return createHttpRecognizer({ baseUrl, model, language, prompt, ...(timeoutMs ? { timeoutMs } : {}), fetchImpl })
   }
-  return createRecognizer({ models, language })
+  return createRecognizer({ models, language, ...(threads ? { threads } : {}) })
 }
 
 /** Reported once if the installed sherpa build does not expose the segment origin. */

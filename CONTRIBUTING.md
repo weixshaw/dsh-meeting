@@ -8,13 +8,13 @@
 
 ## Local checks
 
-```powershell
+```sh
 pnpm install --frozen-lockfile
 pnpm build:client
 pnpm check
 ```
 
-- `pnpm check` runs ESLint, Prettier and the model-free test suite.
+- `pnpm check` runs ESLint, Prettier and the model-free test suite. The workflow runs on macOS, the only platform this fork supports.
 - `pnpm test` may load local models when `models/` exists. Use `pnpm test:offline` when you want no model or native fixture dependency.
 - Change files under `src/client/`, then run `pnpm build:client`. The root `client.js` is generated and must not be edited by hand. `tools/test-client-bundle.mjs` rejects a stale bundle.
 
@@ -24,7 +24,7 @@ pnpm check
 - Use `UPPER_SNAKE_CASE` for module-level constants, `camelCase` for functions, and verb phrases for functions with side effects.
 - Code, identifiers and source comments are English. User-facing documentation is maintained in Chinese, English and Japanese.
 - Add a new UI key to every dictionary in `src/client/i18n.js`; tests check both key sets and `{placeholder}` sets.
-- Keep protocol and on-disk names stable unless a migration is part of the change. Prefer adding an adapter over renaming an existing wire or file field.
+- Keep protocol and on-disk names stable unless a migration is part of the change. Prefer adding an adapter over renaming an existing wire or file field; `transcript.whisper.jsonl` is the refinement output and keeps its name for compatibility.
 
 ## Module boundaries
 
@@ -32,7 +32,7 @@ pnpm check
 - `engine/` owns HTTP routes, meeting files and audio/job services. Routes may depend on engine services; services must not depend on `host/`. Pure state projection belongs in a separate module (`runtime-state.js`, `state-view.js`) so it is testable without starting the engine.
 - `host/` integrates with DSH capabilities (`tools`, `llm`) and supervises the engine over HTTP. It must not import engine runtime internals.
 - `src/client/` is browser code. It may import pure modules from `lib/`, but not `host/`, `engine/` or Node built-ins.
-- `sidecar/` implements the native capture/overlay protocol for each OS. Treat its JSON and WebSocket messages as cross-process contracts.
+- `sidecar/macos/` implements the native capture/overlay protocol as two Swift app bundles (`MeetingOverlay.app`, `SystemAudio.app`). Treat their JSON and WebSocket messages and the manifest protocol as cross-process contracts.
 
 ## Comments
 
@@ -45,8 +45,9 @@ pnpm check
 ## Documentation
 
 - The three README files introduce dsh-meeting as it works today. Avoid change-log phrasing such as "now", "new", "previously" or references to the current patch.
+- The fork is macOS-only and refines through the recognition engine: do not reintroduce other platforms, their scripts or a bundled refinement model into the overview.
 - Keep release mechanics, secret names and signing flags in `docs/RELEASING.md`; README links to it.
-- Update Chinese, English and Japanese README files together. `tools/test-docs.mjs` checks the guarded tone phrases, release link and local Markdown targets.
+- Update Chinese, English and Japanese README files together. `tools/test-docs.mjs` checks the guarded tone phrases, the macOS-only wording, the `### macOS` section, the release link and local Markdown targets.
 
 ## Adding a client module
 

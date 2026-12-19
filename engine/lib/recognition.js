@@ -46,5 +46,7 @@ export function recognizerConfig(settings) {
     baseUrl: typeof settings?.asrBaseUrl === 'string' ? settings.asrBaseUrl : '',
     model: typeof settings?.asrModel === 'string' ? settings.asrModel : '',
     timeoutMs: Math.max(5, Math.trunc(Number(settings?.asrTimeoutSeconds) || 60)) * 1000,
+    // Only the local engine is CPU-bound; the HTTP engine ignores it.
+    threads: Math.max(1, Math.min(32, Math.trunc(Number(settings?.threads) || 14))),
   }
 }

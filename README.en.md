@@ -1,6 +1,6 @@
 # dsh-meeting
 
-A local meeting recorder for DeepSeek Harness. It captures the microphone and optional computer audio, shows live captions and translations in a floating overlay, stores track-aware transcripts with speaker labels, and creates minutes that link back to the source transcript. Speech recognition and speaker separation run locally; translation and minutes use models configured in DSH.
+A local meeting recorder for DeepSeek Harness (macOS only). It captures the microphone and the computer's audio, shows live captions and translations in a floating overlay, stores track-aware transcripts with speaker labels, and creates minutes that link back to the source transcript. Speech recognition and speaker separation run locally by default (recognition can be pointed at an OpenAI-compatible transcription server); translation and minutes use models configured in DSH.
 
 English | [中文](README.md) | [日本語](README.ja.md)
 
@@ -10,29 +10,29 @@ English | [中文](README.md) | [日本語](README.ja.md)
 
 | Capability | Details |
 |---|---|
-| Recording | Saves microphone and optional computer-output tracks as separate 16 kHz mono WAVs on one capture timeline; falls back to microphone-only when system audio is unavailable |
+| Recording | Saves microphone and computer-output tracks as separate 16 kHz mono WAVs on one capture timeline; falls back to microphone-only when system audio is unavailable |
 | Live captions | Local voice-activity detection and speech recognition for Chinese, Japanese, English, Cantonese and Korean; a separate overlay shows the latest lines |
+| External recogniser | Live captions, re-cuts and refinement can use any local OpenAI-compatible transcription server (Qwen3-ASR on omlx, LM Studio, vLLM, ...) by setting `asrEngine`, `asrBaseUrl` and `asrModel` in `settings.json`; segmentation stays on the local Silero VAD and everything else is unchanged |
 | AI correction (experimental) | Off by default. The raw caption appears first, then the selected model asynchronously revises it using a meeting prompt, with removed and added text shown as a red/green diff. The raw wording is kept; when translation is on, one call does both; minutes use both readings and verify them in context |
 | Translation | Per-caption translation into selected languages, with model, reasoning level and context settings |
 | Retranslation | Re-translates a whole meeting with a chosen model and reasoning level |
 | Speaker separation | Runs pyannote community-1 over each track's full recording, then aligns frame-level turns to captions; labels, renames and merges stay within a track |
 | Local voiceprints | Voiceprints are enrolled only by pressing “Remember this voice”; optional live matching compares known voices asynchronously and prefixes matched overlay captions with a `[Name]` tag, and a separate “Match voiceprints” button becomes available after speaker separation; templates stay on this computer |
 | Replay and search | Plays one caption's audio on demand; keyword search moves between matches |
-| External recogniser | Live captions and re-cuts can use any local OpenAI-compatible transcription server (Qwen3-ASR on omlx, LM Studio, vLLM, ...) by setting `asrEngine`, `asrBaseUrl` and `asrModel` in `settings.json`; segmentation stays on the local Silero VAD and everything else is unchanged |
-| Refinement | Optional Whisper final pass, detected per language span and applied independently to each track |
+| Refinement | Optional second pass after the meeting: every caption's audio is recognised again through the configured engine, with the refinement prompt and the previous line as context, and the result is stored beside the original as refined text; needs `asrEngine: 'openai-http'` and runs per track |
 | Re-cut | Re-segments and re-transcribes the whole recording into the original's `recut/` directory while keeping the original; translations, minutes, speakers and refinement are separate, while live AI correction edits are carried to matching re-cut captions by text alignment |
 | Minutes | Brief, summary, decisions, action items and open questions, with transcript anchors |
 | Verification | Deterministic checks cover segments, quotes and times, and an independent model judges support. Unverified claims stay in place with an annotation and a clickable transcript link; the audit is stored in `minutes.audit.json` |
-| History | Opens saved meetings, switches between original and re-cut, deletes in batches, and remembers speaker names |
+| Library | Lists saved meetings and searches them by keyword, project, tag and date (the search covers caption text, refined and AI-corrected lines, translations, minutes text and metadata); each meeting carries an editable title, project, tags and notes; switches between original and re-cut, deletes in batches, exports Markdown / JSON / SRT / plain text, and remembers speaker names |
 | Interface | Follows the DSH language: Chinese, English and Japanese |
 
 ## Install
 
-DSH desktop and the required local models are needed.
+DSH desktop on macOS and a usable recogniser are needed: the local model or an OpenAI-compatible transcription server.
 
 ### Install the plugin
 
-```powershell
+```sh
 dsh plugin --profile web add dsh-meeting-plugin
 ```
 
@@ -44,39 +44,25 @@ Open **Meeting → ⚙ Settings → Local models** and download the components y
 
 | Component | Size | Required |
 |---|---|---|
-| Speech recognition (SenseVoice + Silero VAD) | about 232 MB | Yes |
-| Speaker separation (pyannote community-1 + ONNX Runtime) | about 34 MB (shares the re-cut runtime) | Optional |
-| Re-cut (pyannote segmentation + ONNX Runtime) | about 116 MB | Optional |
-| Whisper refinement (large-v3-turbo) | about 570 MB | Optional |
-
-Script alternative:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/download-models.ps1 -All
-```
-
-The script is repeatable and skips files that already exist. Use `-WithDiarization`, `-WithSegmentation` or `-WithWhisper` to add selected components.
-
-### Windows
-
-- Supports Windows 10/11 x64. The overlay requires .NET Framework 4.8; the release package includes the compiled WPF `.exe` sidecars, so no local build is needed.
-- Fresh installs enable Remote meeting by default and save the default computer output as a separate remote track. Notifications, music and other non-meeting audio also enter that track.
+| Speech recognition (SenseVoice + Silero VAD) | about 232 MB | Yes; with the OpenAI-compatible engine only the 2 MB Silero VAD is downloaded |
+| Speaker separation (pyannote community-1 + ONNX Runtime) | about 34 MB (shares the re-cut runtime) | Optional, Apple Silicon only |
+| Re-cut (pyannote segmentation + ONNX Runtime) | about 116 MB | Optional, Apple Silicon only |
 
 ### macOS
 
-- macOS 12 or later supports microphone meetings and the overlay; system audio requires macOS 14.2 or later and a Core Audio tap. Fresh installs keep Remote meeting off until it is enabled in Settings → Audio.
-- Uses the AppKit overlay `MeetingOverlay.app` and Core Audio helper `SystemAudio.app` under `sidecar/macos/`, with the same protocol as the Windows sidecars.
-- The first remote-track recording asks for `DSH Meeting System Audio` permission. If permission is denied or the helper is not ready, that meeting records the microphone only and Settings shows the reason and a retry action. Permission is under System Settings → Privacy & Security → Audio Recording.
-- Whisper refinement is not available on macOS; re-cut and speaker separation are limited to Apple Silicon. Live captions, translation and minutes remain available.
-- Without a Developer ID, the macOS sidecars are ad-hoc signed. Permissions may need to be granted again after an upgrade. If macOS blocks an app, allow it under System Settings → Privacy & Security or run `xattr -dr com.apple.quarantine <path>` on the affected `.app`. See [Releasing](docs/RELEASING.md) for signing configuration.
+- macOS is the only supported platform. macOS 12 or later records microphone meetings and shows the overlay; computer audio needs macOS 14.2 or later (a Core Audio process tap). Re-cut and speaker separation are limited to Apple Silicon; live captions, translation and minutes also work on Intel Macs.
+- Fresh installs enable Remote meeting: the computer output is saved as a separate remote track, recognised and separated independently from the microphone; turn it off under Settings → Audio. Notifications, music and other non-meeting audio also enter that track, so headphones are recommended.
+- Uses the AppKit overlay `MeetingOverlay.app` and the Core Audio helper `SystemAudio.app` under `sidecar/macos/`; the helper is launched through LaunchServices so it owns its permission identity.
+- The first remote-track recording asks for `DSH Meeting System Audio` recording permission, under System Settings → Privacy & Security → Screen & System Audio Recording (Audio Recording on macOS 14). If permission is denied or the helper is not ready, that meeting records the microphone only and Settings shows the reason and a retry action.
+- Without a Developer ID, the sidecars are ad-hoc signed. Microphone or system-audio permission may need to be granted again after an upgrade. If macOS blocks an app, allow it under System Settings → Privacy & Security or run `xattr -dr com.apple.quarantine <path>` on the affected `.app`. See [Releasing](docs/RELEASING.md) for signing configuration.
 
 ## Quick start
 
-1. Choose **Meeting → New meeting** in the sidebar and grant microphone access when asked.
+1. Choose **Meeting → New meeting** in the sidebar and grant microphone access when asked; with Remote meeting on, the system-audio permission is requested as well.
 2. Select languages under **Settings → Translation targets**. A language added while recording applies to subsequent captions.
-3. Speak while the overlay shows captions. Press **Stop** to run the configured automatic refinement and minutes passes. Manual refinement, retranslation and minutes generation are available on their tabs.
+3. Speak while the overlay shows captions. Press **Stop** to run the configured automatic refinement and minutes passes; refinement is a second recognition pass through the engine and needs `asrEngine: 'openai-http'`. Manual refinement, retranslation and minutes generation are available on their tabs.
 4. Press **Separate speakers** when speaker labels are needed. Click a speaker chip to rename, split or merge within the same track.
-5. Search, replay captions or run **Refine / Generate re-cut** on the transcript tab. Open saved meetings from **History**.
+5. Search, replay captions or run **Refine / Generate re-cut** on the transcript tab. Open saved meetings from the **Library** tab, which searches by keyword, project, tag and date, edits title, project, tags and notes, and exports Markdown / JSON / SRT / plain text.
 
 See [Usage](docs/USAGE.md) for controls and page details. The Chinese [DETAIL.md](docs/DETAIL.md) gives a feature and limitations overview.
 
@@ -84,25 +70,25 @@ See [Usage](docs/USAGE.md) for controls and page details. The Chinese [DETAIL.md
 
 Settings live in `settings.json` in the user data directory. Keys, defaults and meanings are in the [Settings reference](docs/SETTINGS.md); the authoritative defaults are also defined in [contracts.js](lib/contracts.js).
 
-To use your own speech model, set `asrEngine` to `openai-http`, point `asrBaseUrl` at the server root (for example `http://127.0.0.1:8000`) and fill `asrModel`, or leave it empty to discover the model from `/v1/models`. The server must offer an OpenAI-style `POST /v1/audio/transcriptions`. In this mode "Speech recognition (required)" downloads only the 2 MB VAD segmentation model.
+To use your own speech model, set `asrEngine` to `openai-http`, point `asrBaseUrl` at the server root (for example `http://127.0.0.1:8000`) and fill `asrModel`, or leave it empty to discover the model from `/v1/models`. The server must offer an OpenAI-style `POST /v1/audio/transcriptions`. In this mode "Speech recognition (required)" downloads only the 2 MB VAD segmentation model, and refinement uses the same server as live captions; "Test connection" in Settings lists the models the server offers and which one would be picked.
 
-Meetings, settings, speaker names, model cache and logs use separate directories under DSH home and survive plugin upgrades. See [Data formats](docs/DATA_FORMATS.md) for the meeting layout, settings migrations and legacy data import. Override roots with `DSH_MEETING_DATA`, `DSH_MEETING_CACHE` and `DSH_MEETING_STATE`.
+Title, project, tags and notes of a meeting are stored in that meeting's `meeting.json`. Meetings, settings, speaker names, model cache and logs use separate directories under DSH home and survive plugin upgrades. See [Data formats](docs/DATA_FORMATS.md) for the meeting layout, settings migrations and legacy data import. Override roots with `DSH_MEETING_DATA`, `DSH_MEETING_CACHE` and `DSH_MEETING_STATE`.
 
 ## Notes
 
 - Minutes are an aid derived from the transcript. A verification record says citations match that transcript snapshot, not that the claim is independently true; check important decisions, owners and due dates against the source.
 - "Microphone speaker" and "Remote-end speaker" are voice clusters on capture tracks, not participant identities from the meeting platform. Loudspeakers, echo, notifications and music can enter a track; headphones are recommended. Voiceprints are optional, stored locally in the plugin data directory, and never uploaded.
 - A re-cut is a fresh recognition pass, so its text can differ from the live transcript. Re-cutting replaces the current re-cut, and deleting the original deletes its re-cut too.
-- Whisper can produce unrelated text on silence or low-quality audio. Some anomalous results are filtered, but spot checks are still recommended.
+- Refined text is a second reading from the recognition engine, available with the OpenAI-compatible engine. It is stored beside the original and is a variant of it, not the source of truth; minutes quotes and replay keep using the original.
 - Tell the people in the room that the meeting is being recorded.
 
 See [Usage](docs/USAGE.md) for more limitations and [Troubleshooting](docs/TROUBLESHOOTING.md) for common problems.
 
 ## Development
 
-Node 24 and pnpm 11 are required:
+Node 24 and pnpm 11 on macOS are required:
 
-```powershell
+```sh
 pnpm install --frozen-lockfile
 pnpm build:client   # builds root client.js from src/client.js and src/client/*
 pnpm check          # ESLint, formatting and model-free tests
@@ -113,4 +99,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [Architecture](docs/ARCHITECTURE.md), [D
 
 ## License
 
-MIT. Downloaded models and runtimes keep their own licenses: SenseVoice, Silero VAD, pyannote community-1, WeSpeaker, ONNX Runtime and Whisper; see [third-party notices](docs/THIRD_PARTY.md).
+MIT. Downloaded models and runtimes keep their own licenses: SenseVoice, Silero VAD, pyannote community-1, WeSpeaker and ONNX Runtime; see [third-party notices](docs/THIRD_PARTY.md).

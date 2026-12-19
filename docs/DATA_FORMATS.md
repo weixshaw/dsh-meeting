@@ -13,9 +13,10 @@ Each meeting is a local-time directory id, `YYYYMMDD-HHMMSS`, under the configur
 | `remote.wav` | independent computer-output track when remote meeting capture is on |
 | `tracks.json` | track manifest used to distinguish tracked meetings from the legacy single-stream format |
 | `transcript.jsonl` | live captions written while recording |
-| `transcript.final.jsonl` | final captions including source, source-local speaker and refinement fields |
-| `transcript.whisper.jsonl` | intermediate Whisper refinement output when present |
-| `meta.json` | meeting metadata, including the original meeting of a re-cut |
+| `transcript.final.jsonl` | final captions including source, source-local speaker and the `refined` text where the second pass produced one |
+| `transcript.whisper.jsonl` | refinement output: the second-pass candidates (`t0`, `t1`, `text`, `source`) written by the refine pass when present. The name is kept for compatibility and refers to the refine pass, not to a specific recognition model |
+| `meta.json` | engine-written meeting metadata (`startedAt`, `durationSeconds`, `captions`, `language`, `models`), including the original meeting of a re-cut |
+| `meeting.json` | user metadata written only through `PATCH /meetings/info`: `title` (≤200 chars), `project` (≤100), `tags` (≤20 × 40 chars; commas, `、` and newlines always separate tags), `notes` (≤20000) and `updatedAt`; replaced atomically, and a missing or torn file reads as empty |
 | `translations.json` | persisted translations keyed by caption |
 | `ai-corrections.json` | versioned display-only AI revisions keyed by caption, with the raw text kept separately in the transcript |
 | `speakers.json` | speaker clustering/quality report |
@@ -23,7 +24,7 @@ Each meeting is a local-time directory id, `YYYYMMDD-HHMMSS`, under the configur
 | `minutes.md` | rendered minutes |
 | `minutes.audit.json` | structured verification/audit record and content/transcript digests |
 
-Do not rename these files in a cleanup. Add a new format plus a reader fallback, and keep compatibility fixtures in tests.
+Do not rename these files in a cleanup. Add a new format plus a reader fallback, and keep compatibility fixtures in tests. `meeting.json` is the user's own words and never shares a writer with `meta.json`; deleting the meeting directory deletes it with the meeting.
 
 AI corrections are interpretation metadata, not a replacement of the transcript: `transcript.jsonl` and `transcript.final.jsonl` still keep the original recognised `text`. Later translation requests use the accepted revised text when present. When a meeting is read, `ai-corrections.json` adds `ai: {text, diff, changed, model, signature, at}` and `aiRevision` to the in-memory caption. A carried entry may add `carriedFrom: [old caption ids]`, recording which original corrections contributed to its projected text. Older meetings without this file behave exactly as before.
 
@@ -51,7 +52,7 @@ Optional local voiceprints live beside the text name book in the plugin data dir
 - Defaults live in `DEFAULT_SETTINGS` in `lib/contracts.js`.
 - `settingsVersion` is file metadata and is added by `engine/settings-store.js`.
 - Version 1 is the unversioned file format. The ordered migration chain runs before normalisation, so unknown/retired keys are dropped and defaults fill missing fields.
-- On macOS a fresh install defaults `remoteMeeting` to `false`; other platforms default to `true`. Explicit saved values win on every platform.
+- `remoteMeeting` defaults to `true` on a fresh install on every platform (`defaultSettingsForPlatform()` returns the same defaults everywhere; only macOS is supported). Explicit saved values win.
 - Writes use a temporary file and atomic rename. A migration/normalisation backup is kept as `settings.json.bak`; unreadable JSON is kept as `settings.json.corrupt`.
 
 ## Minutes audit

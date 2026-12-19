@@ -4,9 +4,10 @@ Stored in `settings.json` in the user data directory (by default `$DSH_HOME/data
 
 | Key | Default | Meaning |
 |---|---|---|
-| `refine` | `false` | Allow the Whisper pass; the page triggers it with “Refine” (the live meeting or a saved one) |
-| `refineMaxMinutes` | `30` | Length limit for automatic refinement |
-| `threads` | `14` | CPU threads for Whisper |
+| `refine` | `false` | Allow the post-meeting second-pass refinement; the page triggers it with “Refine” (the live meeting or a saved one). Needs `asrEngine: 'openai-http'`: with the local SenseVoice engine the button is unavailable |
+| `refinePrompt` | empty | Prompt sent with every second-pass request: context, names, terms and correction rules. The previous caption is added as context on top of it. Capped at 8000 characters |
+| `refineMaxMinutes` | `30` | Length limit for automatic refinement (5-240 minutes); longer meetings are skipped with a reason |
+| `threads` | `14` | CPU threads for local recognition / speaker separation (1-32). Not used by the OpenAI-compatible engine |
 | `translateTo` | `[]` | Translation targets; empty by default, pick them in Settings |
 | `translateModel` | `auto` | Model for live translation, selectable in Settings |
 | `translateEffort` | `off` | Reasoning level for translation: `auto` / `off` / `low` / `high` / `max`; off is fastest for subtitles |
@@ -18,7 +19,7 @@ Stored in `settings.json` in the user data directory (by default `$DSH_HOME/data
 | `retranslateModel` | `auto` | Model for retranslation, independent of live translation |
 | `retranslateEffort` | `auto` | Reasoning level for retranslation: `auto` follows the model |
 | `retranslateBudget` | `8000` | Estimated output tokens per retranslation request (500-32000); bigger means more lines at once, and a truncated reply is split and retried |
-| `remoteMeeting` | `true` on Windows; `false` on a fresh macOS install | Remote meeting: record the computer output as a separate remote track, transcribed and separated independently from the microphone; needs the sidecar, headphones recommended, applies to the next meeting; macOS must opt in through Settings |
+| `remoteMeeting` | `true` | Remote meeting: record the computer output as a separate remote track, transcribed and separated independently from the microphone. On by default on a fresh install (macOS only); needs the `SystemAudio` helper and the Screen & System Audio Recording permission, headphones recommended, applies to the next meeting. When permission is missing or the helper is not ready, the meeting records the microphone only and Settings shows the reason |
 | `micProcessing` | `clean` | Microphone processing: `clean` turns only noise suppression off; `raw` applies nothing; `call` turns everything on |
 | `micDeviceId` | empty | Input device id; empty is the system default. Chosen in Settings → Audio |
 | `autoMinutes` | `true` | Generate minutes after the meeting |
@@ -38,11 +39,13 @@ Stored in `settings.json` in the user data directory (by default `$DSH_HOME/data
 | `overlayLines` | `3` | Number of overlay rows (2-5); more rows keep more captions eligible for live translation |
 | `asrEngine` | `sensevoice` | Speech recognition engine: `sensevoice` runs the local ONNX model; `openai-http` sends each VAD segment to an OpenAI-compatible transcription server |
 | `asrBaseUrl` | `http://127.0.0.1:8000` | Base URL of the transcription server for `openai-http` (omlx, LM Studio, vLLM, ...). http or https only; `/v1/audio/transcriptions` is appended |
-| `asrModel` | empty | Model name sent to the server. Empty asks `/v1/models` once and uses the first entry whose `model_type` is `audio_stt` (or whose id names ASR/Whisper/STT) |
+| `asrModel` | empty | Model name sent to the server. Empty asks `/v1/models` once and uses the first entry whose `model_type` is `audio_stt` (or whose id names ASR/Whisper/STT/speech) |
 | `asrTimeoutSeconds` | `60` | Per-segment request timeout for `openai-http` (5-600 s). A server that is down fails fast; this bounds one that accepts and never answers |
 
 `auto` means the first model in the DSH catalogue; pick a concrete model in the dropdown to override it.
 
 ## Recognition engine
 
-Both engines segment with the Silero VAD, so the "Speech recognition (required)" download is still needed with `openai-http`; it then fetches only the 2 MB VAD file instead of the 232 MB SenseVoice model. Each segment goes out as a 16 kHz mono WAV in one `POST {asrBaseUrl}/v1/audio/transcriptions` request (`file`, `model`, `language` unless `auto`, `response_format=json`) and the answer's `text` and `language` become the caption. Requests are serialised so captions land in segment order, and `stop` waits for the queue (at most 30 s) before the meeting is sealed. The engine, address and model can be changed while a meeting is recording; the next caption uses the new one. `/state` reports `recognition: {engine, ready, reason}` and the page gates Start on it.
+Both engines segment with the Silero VAD, so the "Speech recognition (required)" download is still needed with `openai-http`; it then fetches only the 2 MB VAD file instead of the 232 MB SenseVoice model. Each segment goes out as a 16 kHz mono WAV in one `POST {asrBaseUrl}/v1/audio/transcriptions` request (`file`, `model`, `language` unless `auto`, `response_format=json`) and the answer's `text` and `language` become the caption. Requests are serialised so captions land in segment order, and `stop` waits for the queue (at most 30 s) before the meeting is sealed. The engine, address and model can be changed while a meeting is recording; the next caption uses the new one. `/state` reports `recognition: {engine, ready, reason, baseUrl, model}` and the page gates Start on it. “Test connection” (`POST /recognition/test`) lists the models the server offers and which one would be picked.
+
+Refinement is a second pass through the same recogniser: after the meeting stops (or on “Refine”), every caption's audio span is sent again, one request per caption, with `refinePrompt` as the server's `prompt` field followed by the previous line as context. The answer is attached as `refined` beside the unchanged `text` after the usual hallucination and length-ratio filters, so a refined line is a variant of the original and never replaces it. It therefore needs `asrEngine: 'openai-http'`; under SenseVoice “Refine” is unavailable and `/state` reports `refine: false`.

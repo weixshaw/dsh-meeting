@@ -1,7 +1,27 @@
 /** The browser's HTTP boundary to the loopback engine. */
 import { DEFAULT_ENGINE_PORT, ENGINE_HOST } from '../../lib/contracts.js'
+import { searchParams } from './metadata.js'
 
 const TOKEN_PATH = '/dsh-meeting/token'
+
+/**
+ * The file name a `Content-Disposition` header carries, preferring the UTF-8
+ * `filename*` form over the ASCII `filename`. Empty when neither is present.
+ *
+ * @param {string} header
+ */
+export function filenameFromDisposition(header) {
+  const text = String(header ?? '')
+  const utf8 = /filename\*\s*=\s*(?:UTF-8|iso-8859-1)?'[^']*'([^;]+)/i.exec(text)
+  if (utf8) {
+    try {
+      const name = decodeURIComponent(utf8[1].trim())
+      if (name) return name
+    } catch {}
+  }
+  const plain = /filename\s*=\s*"([^"]*)"/i.exec(text) || /filename\s*=\s*([^;]+)/i.exec(text)
+  return plain ? plain[1].trim() : ''
+}
 
 /**
  * Build the request helpers for one engine origin.
@@ -77,26 +97,11 @@ export function createEngineApi({ port = DEFAULT_ENGINE_PORT, token = '', fetchI
     }
   }
 
-  /** POST a JSON body; the parsed answer, or null on a transport/non-2xx failure. */
-  const postAction = async (path, body) => {
+  /** Send a JSON body with any method; the parsed answer, or the transport error as a refusal. */
+  const sendJson = async (method, path, body) => {
     try {
       const response = await engineRequest(path, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body === undefined ? {} : body),
-      })
-      if (!response.ok) return null
-      return await response.json()
-    } catch {
-      return null
-    }
-  }
-
-  /** POST that also reports the refusal, so a notice can say why it failed. */
-  const postJson = async (path, body) => {
-    try {
-      const response = await engineRequest(path, {
-        method: 'POST',
+        method,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body === undefined ? {} : body),
       })
@@ -106,6 +111,18 @@ export function createEngineApi({ port = DEFAULT_ENGINE_PORT, token = '', fetchI
       return { ok: false, status: 0, data: { error: String((error && error.message) || error) } }
     }
   }
+
+  /** POST a JSON body; the parsed answer, or null on a transport/non-2xx failure. */
+  const postAction = async (path, body) => {
+    const result = await sendJson('POST', path, body)
+    return result.ok ? result.data : null
+  }
+
+  /** POST that also reports the refusal, so a notice can say why it failed. */
+  const postJson = (path, body) => sendJson('POST', path, body)
+
+  /** PATCH that reports the refusal, for the meeting metadata editor. */
+  const patchJson = (path, body) => sendJson('PATCH', path, body)
 
   /** POST with no body: the recording control routes read the query only. */
   const postControl = async path => {
@@ -118,5 +135,68 @@ export function createEngineApi({ port = DEFAULT_ENGINE_PORT, token = '', fetchI
     }
   }
 
-  return { baseUrl, getJson, postAction, postJson, postControl, request: engineRequest, getToken }
+  /**
+   * Fetch a file with the bearer header and hand it to the browser as a
+   * download. The token never reaches a URL; the name comes from
+   * `Content-Disposition` when the engine sends one, else `fallbackName`.
+   */
+  const download = async (path, fallbackName = 'download') => {
+    try {
+      const response = await engineRequest(path, { cache: 'no-store' })
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`
+        try {
+          detail = (await response.json()).error || detail
+        } catch {}
+        return { ok: false, error: detail }
+      }
+      const blob = await response.blob()
+      const disposition = typeof response.headers?.get === 'function' ? response.headers.get('content-disposition') : ''
+      const filename = filenameFromDisposition(disposition) || fallbackName
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      anchor.rel = 'noopener'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      return { ok: true, filename }
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) }
+    }
+  }
+
+  /** `GET /meetings/search` with the library filters; null when the engine does not answer. */
+  const searchMeetings = filter => getJson(`/meetings/search?${searchParams(filter)}`)
+
+  /** `PATCH /meetings/info` with the meeting id and the fields that changed. */
+  const patchMeetingInfo = ({ id, ...patch }) => patchJson('/meetings/info', { id, ...patch })
+
+  /** `POST /recognition/test`; the engine answers HTTP 200 with `ok: false` for a failed probe. */
+  const testRecognition = body => postJson('/recognition/test', body)
+
+  /** `GET /meetings/export?id&format` as a browser download. */
+  const exportMeeting = (id, format) =>
+    download(
+      `/meetings/export?id=${encodeURIComponent(id)}&format=${encodeURIComponent(format)}`,
+      `${String(id).replace(/[\\/]/g, '-')}.${format}`,
+    )
+
+  return {
+    baseUrl,
+    getJson,
+    postAction,
+    postJson,
+    patchJson,
+    postControl,
+    download,
+    searchMeetings,
+    patchMeetingInfo,
+    testRecognition,
+    exportMeeting,
+    request: engineRequest,
+    getToken,
+  }
 }

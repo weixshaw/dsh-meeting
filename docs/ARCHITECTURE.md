@@ -23,7 +23,7 @@ DSH web page
 - `engine/server.js` is the engine process: argument parsing, HTTP dispatch, the `/ingest` WebSocket and shutdown. It composes `engine/runtime.js`; it does not own meeting formats or job logic.
 - `engine/routes/*` are transport adapters. They validate request shape, call runtime services and format responses. New business logic should not be added to a route unless it is genuinely HTTP-specific.
 - `engine/runtime.js` is currently the composition root and shared state container for routes. Initial recording state lives in `engine/runtime-state.js`, and the `/state` projection is a pure function in `engine/state-view.js`. Re-cut, speaker separation, translation, minutes, refinement, remote-audio and download job state are owned by their services and exposed through views. Remaining flat fields describe the active recording session, its last speaker summary, and the published LLM route cache; they are shared projections rather than independent job flags. New background work should expose a narrow service API instead of adding more ad-hoc fields.
-- Native sidecars (`sidecar/*.cs`, `sidecar/macos/**/*.swift`) capture computer audio and draw the overlay. They are separate processes with their own authenticated protocol.
+- Native sidecars (`sidecar/macos/**/*.swift`, built into `MeetingOverlay.app` and `SystemAudio.app`) draw the overlay and capture computer audio through a Core Audio process tap. They are separate processes with their own authenticated protocol; the system-audio helper is launched through LaunchServices so the recording permission is attributed to it rather than to DSH.
 
 ## Shared contracts
 
@@ -32,7 +32,7 @@ DSH web page
 - loopback host and default port;
 - capture source IDs, per-source WAV names and `tracks.json`;
 - meeting directory file names and re-cut-related minutes names;
-- fresh-install settings defaults and the macOS platform override.
+- fresh-install settings defaults; `defaultSettingsForPlatform()` returns the same defaults on every platform (macOS is the only supported one, and computer-output capture is on by default).
 
 It is pure data so both Node and the browser bundle can import it. Network response shapes and the full meeting snapshot still rely on documentation and tests rather than a runtime schema. Add a contract test before changing any field that crosses a process or survives on disk.
 
@@ -49,13 +49,13 @@ Other shared modules:
 
 | Service | Responsibility |
 |---|---|
-| `capture` | microphone/remote PCM ingest, the serial caption queue, live captions, final transcript, optional Whisper refinement |
+| `capture` | microphone/remote PCM ingest, the serial caption queue, live captions, final transcript, and the optional second-pass refinement (`engine/lib/refine.js`) |
 | `translate` | translation and live AI-correction queue, retries, automatic backfill window, stale-result guard and manual retranslation job state |
 | `diarization` | background pyannote community-1 frame-level separation per source track, owns separation activity/progress, and applies aligned caption speaker reports |
 | `voiceprints` | explicitly enrolled local speaker profiles, WeSpeaker embedding worker, opt-in low-priority newest-first live matching, and a separate match step for speakers already separated by diarization |
 | `recut` | whole-meeting re-segmentation in a worker, owns re-cut activity/progress, and atomically replaces `recut/` |
 | `minutes` | request/result handshake between the page and the host-owned minutes model call: request directory, generating flag, and last error |
-| `refinement` | Whisper pass reservation, progress, skip/failure record and completion revision |
+| `refinement` | refinement pass reservation, progress, skip/failure record and completion revision |
 | `download` | model-download busy flag, label, byte progress and result |
 | `sidecars` | overlay and system-audio child processes; owns the remote-audio port, per-launch token and readiness object |
 | `capabilities` | model/runtime availability reported to the page |
@@ -74,18 +74,24 @@ reaches the engine through its child environment, not argv.
 
 Concurrency rules:
 
-- CPU-heavy ONNX/Whisper work runs in worker threads or separate processes; HTTP handlers should not block on it.
+- CPU-heavy ONNX work runs in worker threads or separate processes; HTTP handlers should not block on it. Recognition requests to an external server are awaited one segment at a time in the caption queue, never fired in parallel.
 - Long background jobs publish progress through `runtime.broadcast` and `/state`, not through a request held open until completion.
 - Engine files use temporary paths and replace/rename for settings, minutes and re-cut output where a crash could otherwise leave a partial result.
 - `engine/meeting-files.js` reads raw and final transcripts as a union (final fields win per caption). `withLiveCaptions()` overlays the live objects, and full-file writers use it or the complete stored transcript; the bounded UI window is never the only input to a persistent rewrite. Translation and AI sidecars merge with what is already on disk and replace through `engine/lib/atomic-file.js`.
 
-### Recognition engines
+### Recognition engines and refinement
 
 `engine/lib/asr.js` owns the recogniser seam. Both engines implement `{ transcribe(samples, lang) → {text, lang} }` behind the same Silero VAD segmenter: `createRecognizer` runs SenseVoice through sherpa-onnx-node, `createHttpRecognizer` posts each segment as a WAV to an OpenAI-compatible transcription server, and `createRecognizerFor` picks one from the engine settings. `transcribe` is awaited by every caller, so the pipeline never depends on it being synchronous.
 
 `engine/lib/recognition.js` is the engine-aware readiness the start gate, `/state` and the download plan read (`recognitionStatus`), while `modelStatus().core` stays a report about the SenseVoice files for the Models tab. `engine/lib/vad-availability.js` answers the one question both engines share, kept free of the download imports so a worker can ask it.
 
 The live pass queues segments in `capture.submit` and transcribes them one after another, so an HTTP server that answers out of order cannot reorder captions, and `stop` drains the queue before sealing the meeting. The re-cut worker receives a `recognizerConfig` snapshot through `workerData` and builds the same recogniser.
+
+`engine/lib/refine.js` is the post-meeting second pass: every caption's audio span (±0.2 s) is recognised again through the same recogniser, one request per caption, with `refinePrompt` as the standing prompt and the previous line as context. `refineAvailable` requires a ready `openai-http` engine, so under SenseVoice the capability is false and `/state` reports `refine: false`. `assignRefined` attaches the surviving candidates as `refined` beside the untouched `text` after the boilerplate/hallucination and length-ratio filters, and the candidates are also written to `transcript.whisper.jsonl` (the file name is kept for compatibility).
+
+## Meeting library
+
+`engine/meeting-info.js` owns the user metadata of a meeting (`meeting.json`: title, project, tags, notes, `updatedAt`), bounding every field and replacing the file atomically through `writeMeetingInfo`; `engine/meeting-search.js` reads every meeting in full on each request to answer a case-insensitive literal query with hit counts, snippets and the project/tag facets; `engine/meeting-export.js` renders one meeting as Markdown, JSON, SRT or plain text and builds the `Content-Disposition` filename. The routes live in `engine/routes/meetings.js` (`GET /meetings` carries `info` and prefers the user's title, `GET /meetings/search`, `GET /meetings/export`, `PATCH /meetings/info`) and reach these modules through the `store` adapter in `runtime.js` (`summary`, `search`, `facets`, `writeInfo`). Metadata edits are refused while a job holds the meeting's lease. Shapes are documented in [MEETING_API.md](MEETING_API.md).
 
 ## Host responsibilities
 

@@ -15,8 +15,6 @@
       "sha256": "528e539c912eb559e86616905b06c6d016d04dd72af7200917503d087699fa75"
     }
   },
-  "whisperBin": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-blas-bin-x64.zip",
-  "whisperModel": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
   "segmentation": "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
   "onnxRuntime": {
     "version": "1.31.1",

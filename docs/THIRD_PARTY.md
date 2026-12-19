@@ -27,6 +27,8 @@ downloaded separately and remain under their own licenses.
 
 ## Other local models
 
-SenseVoice, Silero VAD and Whisper are downloaded separately and keep their
-respective upstream licenses. See each model card in the downloaded cache for
-the exact terms.
+SenseVoice and Silero VAD are downloaded separately and keep their respective
+upstream licenses. See each model card in the downloaded cache for the exact
+terms. With the `openai-http` recognition engine a transcription server of your
+own (omlx, LM Studio, vLLM, ...) does the recognition; the model it serves is
+not downloaded or shipped by this plugin and keeps its own license.

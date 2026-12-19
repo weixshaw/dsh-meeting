@@ -6,9 +6,10 @@
  *   node tools/test-client-render.js
  *
  * It walks the element tree the page returns and clicks what a user would click:
- * the settings dialog, its translate tab, and the retranslate button. The engine
- * is a fake `/state` payload, so both new paths (a job in progress, and lines
- * that are missing a translation) are exercised.
+ * the settings dialog, its recognition and translate tabs, the retranslate
+ * button, and the meeting library (search, a row's export menu, the metadata
+ * editor). The engine is a fake `/state` payload, so both new paths (a job in
+ * progress, and lines that are missing a translation) are exercised.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -64,12 +65,17 @@ const React = {
 const engineState = {
   status: 'idle',
   dir: 'C:\\meetings\\20261210-130000',
+  startedAt: '2026-12-10T05:00:00.000Z',
   count: 3,
   captions: [
     { id: 's0001', seq: 1, t0: 0, t1: 3, text: 'First line', lang: 'en', translations: { zh: '第一行' } },
     { id: 's0002', seq: 2, t0: 4, t1: 6, text: 'Second line', lang: 'en', translations: {} },
     { id: 's0003', seq: 3, t0: 7, t1: 9, text: 'Third line', lang: 'en', translations: { zh: '第三行' } },
   ],
+  tracks: ['mic'],
+  // The fork's contract: refinement is gated by `refine` from /state; `whisper` is gone.
+  refine: true,
+  recognition: { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' },
   translateTo: ['zh'],
   translateModel: 'auto',
   translateEffort: 'off',
@@ -108,8 +114,13 @@ const settingsPayload = {
   autoMinutes: false,
   refine: false,
   refineMaxMinutes: 30,
+  refinePrompt: '',
   threads: 14,
   meetingLanguage: 'auto',
+  asrEngine: 'sensevoice',
+  asrBaseUrl: 'http://127.0.0.1:8000',
+  asrModel: '',
+  asrTimeoutSeconds: 60,
   overlayEnabled: true,
   overlayScale: 1,
   overlayDrag: false,
@@ -117,13 +128,14 @@ const settingsPayload = {
   expectedSpeakers: 0,
 }
 
-// The original owns a re-cut child, addressed as `<id>/recut`; the history list
-// contains only the original, and the toolbar pair buttons carry the switch.
+// The original owns a re-cut child, addressed as `<id>/recut`; the library list
+// contains only the original, and the action bar's pair buttons carry the switch.
 const originalId = '20261210-130000'
 const recutId = `${originalId}/recut`
 const meetingList = [
   {
     id: originalId,
+    info: { title: '', project: 'Roadmap', tags: ['q3', 'vad'], notes: '', updatedAt: null },
     startedAt: '2026-12-10T05:00:00.000Z',
     durationSeconds: 9,
     captions: 3,
@@ -134,6 +146,13 @@ const meetingList = [
     diarization: false,
     recutOf: null,
     recutId,
+  },
+]
+const searchHits = [
+  {
+    ...meetingList[0],
+    matches: 1,
+    snippet: '…the weekly sync covered the roadmap and the vad model…',
   },
 ]
 const recutCaptions = [{ id: 'r0001', seq: 1, t0: 0, t1: 5, text: 'Re-cut first line', lang: 'en', translations: {} }]
@@ -167,10 +186,22 @@ const detailFor = id =>
 
 const fetchCalls = []
 const fetchBodies = []
+const fetchHeaders = []
 let heldRecut = null
+/** What the recognition probe answers; the test switches it between a hit and a miss. */
+let recognitionAnswer = {
+  ok: true,
+  models: [
+    { id: 'qwen3-asr', model_type: 'audio_stt' },
+    { id: 'qwen3', model_type: 'llm' },
+  ],
+  picked: 'qwen3-asr',
+  ms: 184,
+}
 const fakeFetch = async (url, options = {}) => {
   const path = String(url).replace(/^http:\/\/127\.0\.0\.1:\d+/, '')
   fetchCalls.push(`${options.method ?? 'GET'} ${path}`)
+  fetchHeaders.push({ path, authorization: options.headers?.authorization ?? null })
   if (options.body) fetchBodies.push({ path, body: options.body })
   const json = value => ({ ok: true, status: 200, json: async () => value })
   if (path === '/dsh-meeting/token') return json({ token: 'render-token' })
@@ -190,6 +221,28 @@ const fakeFetch = async (url, options = {}) => {
     })
   }
   if (path === '/meetings') return json({ meetings: meetingList })
+  if (path.startsWith('/meetings/search'))
+    return json({ meetings: searchHits, facets: { projects: ['Roadmap'], tags: ['q3', 'vad'] } })
+  if (path.startsWith('/meetings/export')) {
+    return {
+      ok: true,
+      status: 200,
+      blob: async () => ({ size: 10 }),
+      headers: {
+        get: name =>
+          name === 'content-disposition' ? 'attachment; filename="weekly.md"; filename*=UTF-8\'\'weekly.md' : null,
+      },
+    }
+  }
+  if (path === '/meetings/info') {
+    const { id, ...patch } = JSON.parse(options.body)
+    const item = meetingList.find(meeting => meeting.id === id)
+    if (!item) return { ok: false, status: 404, json: async () => ({ error: 'no-such-meeting' }) }
+    item.info = { ...item.info, ...patch }
+    if (patch.title) item.title = patch.title
+    return json({ ok: true, info: item.info })
+  }
+  if (path === '/recognition/test') return json(recognitionAnswer)
   if (path.startsWith('/meetings/')) {
     const detail = detailFor(decodeURIComponent(path.slice('/meetings/'.length)))
     return detail ? json(detail) : { ok: false, status: 404, json: async () => ({ error: 'no-such-meeting' }) }
@@ -225,7 +278,44 @@ Object.defineProperty(globalThis, 'navigator', {
   },
   configurable: true,
 })
-globalThis.document = { getElementById: () => null, createElement: () => ({}) }
+// A document just real enough for the injected stylesheet and the export anchor.
+const documentIds = new Map()
+const downloads = []
+const anchors = []
+globalThis.document = {
+  head: {
+    appendChild(node) {
+      documentIds.set(node.id, node)
+    },
+    removeChild(node) {
+      documentIds.delete(node.id)
+    },
+  },
+  body: { appendChild() {}, removeChild() {} },
+  getElementById: id => documentIds.get(id) ?? null,
+  querySelector: () => null,
+  createElement: () => {
+    const anchor = {
+      id: '',
+      textContent: '',
+      href: '',
+      download: '',
+      rel: '',
+      click() {},
+      remove() {},
+      parentNode: null,
+    }
+    anchors.push(anchor)
+    return anchor
+  },
+}
+const realCreateUrl = globalThis.URL.createObjectURL
+const realRevokeUrl = globalThis.URL.revokeObjectURL
+globalThis.URL.createObjectURL = blob => {
+  downloads.push(blob)
+  return 'blob:meeting-export'
+}
+globalThis.URL.revokeObjectURL = () => {}
 
 // Load the bundle exactly as the page does.
 const source = readFileSync(join(ROOT, 'client.js'), 'utf8')
@@ -315,6 +405,49 @@ const meetingCheckboxes = tree => {
   return found
 }
 
+/** Form controls by attribute: `placeholder`, `aria-label`, `type`, `name`. */
+const controls = (tree, predicate) => {
+  const found = []
+  walk(tree, node => {
+    if (node.type === 'input' || node.type === 'select' || node.type === 'textarea') {
+      if (predicate(node)) found.push(node)
+    }
+  })
+  return found
+}
+
+const runEffects = () => {
+  for (let index = 0; index < hooks.effects.length; index++) {
+    if (hooks.ran.has(index)) continue
+    hooks.ran.add(index)
+    const cleanup = hooks.effects[index]?.()
+    if (typeof cleanup === 'function') hooks.cleanups.push(cleanup)
+  }
+}
+
+const settle = async () => {
+  for (let pass = 0; pass < 3; pass++) {
+    runEffects()
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
+}
+
+/**
+ * Re-run every effect once. The stub runs an effect once per hook index, which
+ * is enough for the page except where only an effect's timer can advance state
+ * (the library's 250 ms search debounce): there the chain needs a second pass.
+ */
+const settleAll = async () => {
+  hooks.ran.clear()
+  await settle()
+}
+
+const change = (control, value) => {
+  assert.ok(control, 'the control exists')
+  assert.equal(typeof control.props.onChange, 'function', 'the control reacts to change')
+  control.props.onChange({ target: { value, checked: value } })
+}
+
 const click = (tree, label) => {
   const all = buttons(tree)
   // An exact match first: "retranslate" must not pick "retranslateCancel".
@@ -329,18 +462,6 @@ const click = (tree, label) => {
   return button
 }
 
-const settle = async () => {
-  for (let pass = 0; pass < 3; pass++) {
-    for (let index = 0; index < hooks.effects.length; index++) {
-      if (hooks.ran.has(index)) continue
-      hooks.ran.add(index)
-      const cleanup = hooks.effects[index]?.()
-      if (typeof cleanup === 'function') hooks.cleanups.push(cleanup)
-    }
-    await new Promise(resolve => setTimeout(resolve, 30))
-  }
-}
-
 let failure = null
 try {
   let tree = render()
@@ -352,10 +473,34 @@ try {
   assert.ok(transcriptText.includes('First line'), 'the transcript shows the captions')
   assert.ok(transcriptText.includes('第一行'), 'the transcript shows the translations')
 
+  // The masthead names the live meeting from the library list, shows the active
+  // track and the engine, carries the quiet tabs, and injected its one stylesheet.
+  const h1 = []
+  walk(tree, node => {
+    if (node.type === 'h2') h1.push(node)
+  })
+  assert.equal(h1.length, 1, 'the masthead has exactly one serif title')
+  assert.equal(textOf(h1[0]).trim(), 'Weekly progress sync', 'the title comes from the meeting list summary')
+  assert.ok(h1[0].props.style.fontFamily.includes('Songti SC'), 'the title is set in the serif stack')
+  assert.ok(transcriptText.includes('sourceMic'), 'the active microphone track is a chip under the title')
+  assert.ok(transcriptText.includes('SenseVoice'), 'the configured engine is a chip under the title')
+  assert.ok(transcriptText.includes('statusReady'), 'the status line reports readiness when idle')
+  const tabs = buttons(tree).filter(item => item.props?.role === 'tab' && item.props?.['aria-current'] === 'page')
+  assert.deepEqual(
+    tabs.map(item => textOf(item).trim()),
+    ['transcript'],
+    'exactly one page tab is current',
+  )
+  assert.equal(documentIds.has('dsh-meeting-pulse'), true, 'the pulse stylesheet was injected once')
+  const refinedToggle = buttons(tree).find(
+    item => item.props?.['aria-pressed'] === 'false' && textOf(item).trim() === 'showRefined',
+  )
+  assert.ok(refinedToggle, 'the refined switch is a pressed-state toggle in the masthead')
+
   // The gap is offered as a manual retranslation, not as silent work.
   assert.ok(transcriptText.includes('retranslate'), 'a missing translation offers the retranslate button')
 
-  // A re-cut is a child of its original, not a history row. The toolbar pair
+  // A re-cut is a child of its original, not a library row. The action bar pair
   // carries the switch, and the re-cut is addressed by its composite id.
   assert.ok(transcriptText.includes('openRecut'), 'the current meeting offers its re-cut version')
   click(tree, 'openRecut')
@@ -375,16 +520,17 @@ try {
   assert.equal(JSON.parse(refineRequest.body).id, recutId, 'the refine request names the saved meeting')
 
   // An action that cannot run keeps its slot, disabled with the reason on hover.
-  engineState.whisper = false
+  // Refinement is gated by the `refine` setting /state reports (not by a Whisper file).
+  engineState.refine = false
   tree = render()
   await settle()
   tree = render()
   const refineButton = buttons(tree).find(item => textOf(item).trim() === 'refine')
-  assert.ok(refineButton, 'the refine slot survives a missing model')
+  assert.ok(refineButton, 'the refine slot survives a disabled setting')
   assert.equal(refineButton.props['aria-disabled'], 'true', 'the refine slot is disabled')
-  assert.equal(refineButton.props.title, 'reasonNoWhisper', 'the disabled slot explains itself')
+  assert.equal(refineButton.props.title, 'reasonRefineOff', 'the disabled slot explains itself')
   assert.equal(refineButton.props.onClick, undefined, 'a disabled slot does nothing')
-  engineState.whisper = true
+  engineState.refine = true
 
   // Minutes requested while viewing the re-cut must name the re-cut, not the
   // original meeting, or the host writes the wrong directory.
@@ -430,23 +576,343 @@ try {
   assert.ok(originalText.includes('First line'), 'opening the original loads its transcript')
   assert.ok(originalText.includes('openRecut'), 'the original offers the re-cut again')
 
-  click(tree, 'history')
+  // The library: filters built from the list, a row with its badges and tags,
+  // debounced full-text search with snippets, the export menu, and the metadata
+  // editor with its optimistic PATCH.
+  click(tree, 'library')
   tree = render()
   await settle()
   tree = render()
-  assert.equal(meetingCheckboxes(tree).length, 1, 'history lists the original only, not its re-cut')
+  const libraryText = textOf(tree)
+  assert.equal(meetingCheckboxes(tree).length, 1, 'the library lists the original only, not its re-cut')
   assert.ok(
-    textOf(tree).includes('Weekly progress sync'),
-    'the history row shows the minutes title after the timestamp',
+    libraryText.includes('Weekly progress sync'),
+    'the row is titled from the minutes heading until the user names it',
   )
-  assert.ok(textOf(tree).includes('badgeMinutes'), 'the minutes badge lights when only the re-cut has minutes')
+  assert.ok(libraryText.includes('badgeMinutes'), 'the minutes badge lights when only the re-cut has minutes')
+  assert.ok(libraryText.includes('badgeRecut'), 'a meeting with a re-cut child shows the re-cut badge')
+  assert.ok(libraryText.includes('#q3') && libraryText.includes('#vad'), 'tags render as chips')
+  assert.ok(libraryText.includes('Roadmap'), 'the project shows on the row')
+  assert.ok(libraryText.includes('00:09'), 'the duration is shown in clock form')
+  const searchField = controls(tree, node => node.props?.placeholder === 'librarySearchPlaceholder')[0]
+  assert.ok(searchField, 'the library has a full-text search field')
+  assert.equal(controls(tree, node => node.props?.type === 'date').length, 2, 'the date range has two date inputs')
+  const projectSelect = controls(
+    tree,
+    node => node.type === 'select' && node.props?.['aria-label'] === 'libraryProject',
+  )[0]
+  assert.ok(projectSelect, 'the project filter is a select built from the list')
+  assert.ok(textOf(projectSelect).includes('Roadmap'), 'distinct projects become options')
+  assert.ok(
+    buttons(tree).some(item => item.props?.['aria-pressed'] === 'false' && textOf(item).trim() === '#vad'),
+    'distinct tags are toggle chips',
+  )
+  assert.equal(
+    buttons(tree).some(item => textOf(item).trim() === 'libraryReset'),
+    false,
+    'reset waits for a filter',
+  )
 
-  // The settings dialog opens on the models tab and the translate tab shows the
-  // retranslation settings.
+  // Typing debounces into one search request; a hit shows its snippet. The
+  // chain (timer → state → effect) needs the stub to run effects a second time.
+  const searchCallsBefore = fetchCalls.filter(call => call.includes('/meetings/search')).length
+  const marks = []
+  change(searchField, 'roadmap')
+  tree = render()
+  hooks.ran.clear()
+  runEffects()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(
+    fetchCalls.filter(call => call.includes('/meetings/search')).length,
+    searchCallsBefore,
+    'no request before the debounce window',
+  )
+  await new Promise(resolve => setTimeout(resolve, 300))
+  tree = render()
+  await settleAll()
+  tree = render()
+  assert.ok(
+    fetchCalls.includes('GET /meetings/search?q=roadmap'),
+    `typing searches the engine (${fetchCalls.filter(call => call.includes('search')).join(', ')})`,
+  )
+  assert.equal(
+    fetchCalls.filter(call => call.includes('/meetings/search')).length,
+    searchCallsBefore + 1,
+    'the debounce window produced exactly one request',
+  )
+  // `textOf` joins the highlighted <mark> with spaces, so compare flattened text.
+  assert.ok(
+    textOf(tree).replace(/\s+/g, ' ').includes('covered the roadmap and'),
+    'a matching row shows its snippet with the hit marked',
+  )
+  assert.ok(
+    buttons(tree).length > 0 &&
+      (walk(tree, node => {
+        if (node.type === 'mark') marks.push(node)
+      }),
+      marks.length === 1),
+    'the query is highlighted inside the snippet',
+  )
+  assert.ok(
+    buttons(tree).some(item => textOf(item).trim() === 'libraryReset'),
+    'reset appears once a filter is active',
+  )
+  click(tree, 'libraryReset')
+  tree = render()
+  await settle()
+  tree = render()
+  assert.equal(
+    controls(tree, node => node.props?.placeholder === 'librarySearchPlaceholder')[0].props.value,
+    '',
+    'reset clears the search field',
+  )
+
+  // Export: the menu offers four formats; each downloads through the bearer header.
+  click(tree, 'exportMenu')
+  tree = render()
+  const exportItems = buttons(tree).filter(item => item.props?.role === 'menuitem')
+  assert.deepEqual(
+    exportItems.map(item => textOf(item).trim()),
+    ['exportMd', 'exportJson', 'exportSrt', 'exportTxt'],
+    'the export menu offers Markdown, JSON, SRT and plain text',
+  )
+  const anchorCount = anchors.length
+  exportItems[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const exportCall = fetchHeaders.find(call => call.path.startsWith('/meetings/export?'))
+  assert.ok(exportCall, 'the export goes to the engine')
+  assert.equal(exportCall.path, '/meetings/export?id=20261210-130000&format=md')
+  assert.equal(exportCall.authorization, 'Bearer render-token', 'the token rides in the header, never the URL')
+  assert.equal(anchors.length, anchorCount + 1, 'the download is handed to an anchor')
+  assert.equal(anchors.at(-1).download, 'weekly.md', 'the file takes the Content-Disposition name')
+  tree = render()
+  assert.equal(
+    buttons(tree).some(item => item.props?.role === 'menuitem'),
+    false,
+    'the export menu closes after a choice',
+  )
+
+  // Metadata editor: chips for tags, Enter commits a draft chip, Save PATCHes the engine.
+  click(tree, 'editInfo')
+  tree = render()
+  const titleInput = controls(tree, node => node.props?.placeholder === 'infoTitlePlaceholder')[0]
+  const projectInput = controls(tree, node => node.props?.placeholder === 'infoProjectPlaceholder')[0]
+  const tagInput = controls(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'infoTags')[0]
+  const notesField = controls(
+    tree,
+    node => node.type === 'textarea' && node.props?.placeholder === 'infoNotesPlaceholder',
+  )[0]
+  assert.ok(
+    titleInput && projectInput && tagInput && notesField,
+    'the editor has title, project, tags and notes fields',
+  )
+  assert.ok(textOf(tree).includes('#q3'), 'existing tags open as chips')
+  change(titleInput, 'Week 50 sync')
+  change(projectInput, 'Roadmap 2027')
+  change(tagInput, 'launch')
+  tagInput.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  change(notesField, 'Decisions and owners.')
+  tree = render()
+  assert.ok(textOf(tree).includes('launch'), 'Enter turns the tag draft into a chip')
+  click(tree, 'save')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const infoRequest = fetchBodies.filter(call => call.path === '/meetings/info').at(-1)
+  assert.ok(infoRequest, 'saving patches the meeting info')
+  assert.deepEqual(JSON.parse(infoRequest.body), {
+    id: originalId,
+    title: 'Week 50 sync',
+    project: 'Roadmap 2027',
+    tags: ['q3', 'vad', 'launch'],
+    notes: 'Decisions and owners.',
+  })
+  assert.ok(fetchCalls.includes('PATCH /meetings/info'), 'metadata is written with PATCH /meetings/info')
+  tree = render()
+  await settle()
+  tree = render()
+  assert.ok(textOf(tree).includes('Week 50 sync'), 'the list shows the saved title')
+  assert.ok(textOf(tree).includes('saved'), 'the save is confirmed on the notice board')
+  assert.equal(
+    controls(tree, node => node.props?.placeholder === 'infoTitlePlaceholder').length,
+    0,
+    'the editor closes after saving',
+  )
+
+  // The settings dialog opens on the recognition tab: both engines, the
+  // engine-reported status, and the refinement group beneath.
   click(tree, 'settings')
   tree = render()
   await settle()
   tree = render()
+  const recognitionText = textOf(tree)
+  const engineRadios = controls(tree, node => node.props?.type === 'radio' && node.props?.name === 'asrEngine')
+  assert.deepEqual(
+    engineRadios.map(node => node.props.value),
+    ['sensevoice', 'openai-http'],
+    'both engines are offered',
+  )
+  assert.equal(engineRadios[0].props.checked, true, 'the configured engine is selected')
+  assert.ok(recognitionText.includes('engineLocal') && recognitionText.includes('engineHttp'), 'each engine is named')
+  assert.ok(recognitionText.includes('recognitionStatus'), 'the engine-reported status is shown in the dialog')
+  assert.equal(
+    controls(tree, node => node.props?.placeholder === 'engineModelPlaceholder').length,
+    0,
+    'server fields stay hidden for the local engine',
+  )
+  assert.ok(
+    recognitionText.includes('refineLabel') &&
+      recognitionText.includes('refineMax') &&
+      recognitionText.includes('refinePromptLabel'),
+    'the refinement group sits under the engine',
+  )
+  assert.ok(
+    recognitionText.includes('advancedGroup') && recognitionText.includes('threadsLabel'),
+    'threads live under the advanced group',
+  )
+  const refinePrompt = controls(
+    tree,
+    node => node.type === 'textarea' && node.props?.['aria-label'] === 'refinePromptLabel',
+  )[0]
+  assert.ok(refinePrompt, 'the refinement prompt is a textarea')
+  refinePrompt.props.onBlur({ target: { value: 'People: Zhang, Li.' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(settingsPayload.refinePrompt, 'People: Zhang, Li.', 'the refinement prompt is saved on blur')
+
+  // Switching to the HTTP engine reveals the server fields and the connection test.
+  engineRadios[1].props.onChange({})
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  await settle()
+  tree = render()
+  assert.equal(settingsPayload.asrEngine, 'openai-http', 'the engine choice is saved')
+  const urlField = controls(tree, node => node.props?.['aria-label'] === 'engineBaseUrl')[0]
+  const modelField = controls(tree, node => node.props?.placeholder === 'engineModelPlaceholder')[0]
+  const timeoutField = controls(
+    tree,
+    node => node.props?.type === 'number' && node.props?.min === 5 && node.props?.max === 600,
+  )[0]
+  assert.ok(urlField && modelField && timeoutField, 'the HTTP engine shows URL, model and timeout fields')
+  urlField.props.onBlur({ target: { value: 'http://127.0.0.1:9000' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(settingsPayload.asrBaseUrl, 'http://127.0.0.1:9000', 'the URL is saved on blur')
+  // A successful probe names the model it would pick and lists what the server offered.
+  click(tree, 'testConnection')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  const probeRequest = fetchBodies.filter(call => call.path === '/recognition/test').at(-1)
+  assert.ok(probeRequest, 'the test button posts a probe')
+  assert.equal(JSON.parse(probeRequest.body).baseUrl, 'http://127.0.0.1:9000', 'the probe uses the address on screen')
+  const probeText = textOf(tree)
+  assert.ok(probeText.includes('testOk'), 'a successful probe reports the round trip')
+  const modelChips = []
+  walk(tree, node => {
+    if (node.type === 'span' && node.props?.['data-picked'] === 'true') modelChips.push(node)
+  })
+  assert.deepEqual(
+    modelChips.map(node => textOf(node).trim()),
+    ['qwen3-asr'],
+    'the model that would be picked is marked among the discovered ones',
+  )
+  assert.ok(probeText.includes('testModels') && probeText.includes('qwen3'), 'the discovered models are listed')
+  // A failed probe is a message, not a thrown error; a model-less server says so too.
+  recognitionAnswer = { ok: false, error: 'fetch failed: ECONNREFUSED', ms: 3 }
+  click(tree, 'testConnection')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    textOf(tree).includes('testFailed') && textOf(tree).includes('ECONNREFUSED'),
+    'a failed probe explains itself',
+  )
+  recognitionAnswer = { ok: true, models: [], picked: null, ms: 5 }
+  click(tree, 'testConnection')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(textOf(tree).includes('testOkNoPick'), 'a server without a speech model says so')
+  recognitionAnswer = { ok: true, models: [{ id: 'qwen3-asr', model_type: 'audio_stt' }], picked: 'qwen3-asr', ms: 1 }
+  // The masthead status line follows /state: a not-ready engine names its reason
+  // and, for a missing VAD under the HTTP engine, the banner asks for the small download.
+  engineState.recognition = {
+    engine: 'openai-http',
+    ready: false,
+    reason: 'no-vad',
+    baseUrl: 'http://127.0.0.1:9000',
+    model: '',
+  }
+  tree = render()
+  await settle()
+  tree = render()
+  const notReadyText = textOf(tree)
+  assert.ok(notReadyText.includes('reasonNoVadModel'), 'the status line names why recognition is not ready')
+  assert.ok(
+    notReadyText.includes('missingVad') && notReadyText.includes('missingVadHint'),
+    'the banner asks for the VAD download under the HTTP engine',
+  )
+  assert.equal(
+    notReadyText.includes('missingCoreHint'),
+    false,
+    'the banner does not promise the 232 MB model under the HTTP engine',
+  )
+  assert.ok(notReadyText.includes('engineBadgeHttp'), 'the engine chip names the OpenAI-compatible engine')
+  const recordButton = buttons(tree).find(item => textOf(item).trim() === 'start')
+  assert.equal(recordButton.props['aria-disabled'], 'true', 'start is blocked while recognition is not ready')
+  assert.equal(recordButton.props.title, 'reasonNoVadModel', 'the blocked start button explains itself')
+  engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
+  tree = render()
+  await settle()
+  tree = render()
+
+  // The models tab keeps the three local downloads; under the HTTP engine it
+  // says that the core download is only the small voice activity model, and the
+  // SenseVoice file check no longer reports the VAD as missing.
+  engineState.recognition = {
+    engine: 'openai-http',
+    ready: true,
+    reason: null,
+    baseUrl: 'http://127.0.0.1:9000',
+    model: 'qwen3-asr',
+  }
+  tree = render()
+  await settle()
+  tree = render()
+  click(tree, 'tabModels')
+  tree = render()
+  await settle()
+  tree = render()
+  const modelsText = textOf(tree)
+  assert.ok(
+    modelsText.includes('modelCore') &&
+      modelsText.includes('modelDiarization') &&
+      modelsText.includes('modelSegmentation'),
+    'the three local models are listed',
+  )
+  assert.equal(modelsText.includes('modelWhisper'), false, 'no Whisper row remains')
+  assert.ok(
+    modelsText.includes('modelCoreVadHint'),
+    'the core row explains the VAD-only download under the HTTP engine',
+  )
+  const coreRow = []
+  walk(tree, node => {
+    if (node.type === 'div' && node.props?.style?.borderBottom && textOf(node).includes('modelCore')) coreRow.push(node)
+  })
+  assert.ok(
+    coreRow.length > 0 && textOf(coreRow[0]).includes('installed'),
+    'a ready HTTP engine counts the VAD as installed even without SenseVoice',
+  )
+  engineState.recognition = {
+    engine: 'openai-http',
+    ready: false,
+    reason: 'no-vad',
+    baseUrl: 'http://127.0.0.1:9000',
+    model: '',
+  }
+  tree = render()
+  await settle()
+  tree = render()
+  assert.ok(textOf(tree).includes('download 2 MB'), 'a missing VAD is offered as the 2 MB download')
+  engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
+  tree = render()
+  await settle()
+  tree = render()
+
   click(tree, 'tabTranslate')
   tree = render()
   await settle()
@@ -811,6 +1277,8 @@ try {
 } catch (error) {
   failure = error
 } finally {
+  globalThis.URL.createObjectURL = realCreateUrl
+  globalThis.URL.revokeObjectURL = realRevokeUrl
   for (const cleanup of hooks.cleanups) {
     try {
       cleanup()

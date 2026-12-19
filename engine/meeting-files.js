@@ -256,6 +256,8 @@ export function meetingSummary(root, id) {
     title,
     refined: existsSync(join(dir, MEETING_FILES.whisperTranscript)),
     diarization: existsSync(join(dir, MEETING_FILES.speakers)),
+    // A translations file is written only once a line has been translated.
+    translated: existsSync(join(dir, MEETING_FILES.translations)),
     tracks: meetingTrackIds(dir),
     // A re-cut is addressed as its own meeting (id `<original>/recut`) and keeps
     // its own transcript, speakers, translations and minutes.

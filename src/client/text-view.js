@@ -1,10 +1,15 @@
 /**
- * Transcript and minutes text rendering helpers. React and theme values are
- * supplied by the client entry so this module stays browser- and test-friendly.
+ * Transcript and minutes text rendering helpers. React and the design values
+ * are supplied by the client entry so this module stays browser- and
+ * test-friendly; nothing here reads the DOM or a theme at runtime.
  */
 import { displayText } from './format.js'
 
-export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCENT, TRANSLATION_COLOR }) {
+/**
+ * @param {{h: Function, LANGS: object[], LANG_TAGS: object, domKey: Function, stripAnchors: Function,
+ *          theme: object, type: object, serif: string}} deps
+ */
+export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, theme, type, serif }) {
   /** Engine skip codes, said in the page's language. */
   const skippedReason = (t, skipped) => {
     if (!skipped) return ''
@@ -25,9 +30,13 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
           'div',
           {
             key: domKey('t', lang),
-            style: { fontSize: 12.5, color: TRANSLATION_COLOR, marginTop: 1 },
+            style: { fontSize: type.sm, lineHeight: 1.5, color: theme.translation, marginTop: 2 },
           },
-          h('span', { style: { fontWeight: 600, marginRight: 4 } }, LANG_TAGS[lang] || lang),
+          h(
+            'span',
+            { style: { fontSize: type.xs, fontWeight: 600, marginRight: 4, opacity: 0.8 } },
+            LANG_TAGS[lang] || lang,
+          ),
           map[lang],
         ),
       )
@@ -49,7 +58,7 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
           'mark',
           {
             key: domKey('m', key++),
-            style: { background: 'rgba(250,204,21,.38)', color: 'inherit', borderRadius: 3, padding: '0 1px' },
+            style: { background: theme.mark, color: 'inherit', borderRadius: 3, padding: '0 1px' },
           },
           value.slice(at, at + query.length),
         ),
@@ -63,9 +72,9 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
   }
 
   /**
-   * Raw plus AI revision as a coloured diff. Deletions are struck-through red
-   * and insertions green, so the final wording stays readable without hiding
-   * what the recognizer originally produced.
+   * Raw plus AI revision as a coloured diff. Deletions are struck-through in the
+   * error tone and insertions in the success tone, so the final wording stays
+   * readable without hiding what the recognizer originally produced.
    */
   const renderCaptionText = (caption, query) => {
     const spans = caption?.ai?.diff
@@ -82,11 +91,7 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
             'span',
             {
               key: domKey('d', index),
-              style: {
-                color: '#f87171',
-                background: 'rgba(248,113,113,.12)',
-                textDecoration: 'line-through',
-              },
+              style: { color: theme.del, background: theme.delBg, textDecoration: 'line-through' },
             },
             content,
           ),
@@ -97,7 +102,7 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
             'span',
             {
               key: domKey('d', index),
-              style: { color: '#86efac', background: 'rgba(134,239,172,.14)', fontWeight: 600 },
+              style: { color: theme.ins, background: theme.insBg, fontWeight: 600 },
             },
             content,
           ),
@@ -133,13 +138,16 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
               key: domKey('a', index++),
               type: 'button',
               onClick: () => onJump(target),
+              title: target,
               style: {
                 border: 'none',
                 background: 'transparent',
                 padding: 0,
                 cursor: 'pointer',
-                color: ACCENT,
+                color: theme.link,
                 font: 'inherit',
+                fontFamily: 'inherit',
+                fontVariantNumeric: 'tabular-nums',
                 textDecoration: 'underline',
                 textUnderlineOffset: 2,
               },
@@ -155,8 +163,8 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
               key: domKey('a', index++),
               style: {
                 color: 'inherit',
-                background: 'rgba(245,158,11,.14)',
-                border: '1px solid rgba(217,119,6,.30)',
+                background: theme.annotationBg,
+                border: `1px solid ${theme.annotationBorder}`,
                 borderRadius: 4,
                 padding: '0 3px',
                 fontSize: '0.92em',
@@ -178,13 +186,22 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
     const out = []
     let key = 0
     let table = null
+    const cellStyle = { padding: '5px 8px', fontSize: type.sm, lineHeight: 1.55, minWidth: 0 }
     const flushTable = () => {
       if (!table) return
       const rows = table.filter(row => !/^\|[\s:|-]+\|$/.test(row))
       out.push(
         h(
           'div',
-          { key: key++, style: { margin: '6px 0 12px' } },
+          {
+            key: key++,
+            style: {
+              margin: '12px 0',
+              border: `1px solid ${theme.border1}`,
+              borderRadius: 6,
+              overflow: 'hidden',
+            },
+          },
           rows.map((row, index) => {
             const cells = row
               .replace(/^\||\|$/g, '')
@@ -198,19 +215,26 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
                   display: 'grid',
                   gridTemplateColumns: `repeat(${cells.length}, minmax(0,1fr))`,
                   gap: 10,
-                  padding: '5px 8px',
-                  borderBottom: '1px solid rgba(127,127,127,.14)',
+                  borderBottom: index < rows.length - 1 ? `1px solid ${theme.border1}` : 'none',
+                  background: index === 0 ? theme.surface : 'transparent',
                   fontWeight: index === 0 ? 600 : 400,
-                  fontSize: 13,
                 },
               },
-              cells.map((cell, cellIndex) => h('span', { key: cellIndex }, inline(cell, onJump))),
+              cells.map((cell, cellIndex) => h('span', { key: cellIndex, style: cellStyle }, inline(cell, onJump))),
             )
           }),
         ),
       )
       table = null
     }
+    const heading = (size, weight, margin, lineHeight) => ({
+      fontFamily: serif,
+      fontSize: size,
+      fontWeight: weight,
+      lineHeight,
+      margin,
+      color: theme.text,
+    })
     for (const raw of lines) {
       const line = stripAnchors(raw).replace(/^\s+/, '').trimEnd()
       if (line.startsWith('|')) {
@@ -220,32 +244,20 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
       }
       flushTable()
       if (!line.trim()) {
-        out.push(h('div', { key: key++, style: { height: 6 } }))
+        out.push(h('div', { key: key++, style: { height: 8 } }))
         continue
       }
       if (line.startsWith('# '))
         out.push(
-          h(
-            'div',
-            { key: key++, style: { fontSize: 19, fontWeight: 700, margin: '4px 0 10px' } },
-            inline(line.slice(2), onJump),
-          ),
+          h('div', { key: key++, style: heading(type.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
         )
       else if (line.startsWith('## '))
         out.push(
-          h(
-            'div',
-            { key: key++, style: { fontSize: 15, fontWeight: 600, margin: '14px 0 6px' } },
-            inline(line.slice(3), onJump),
-          ),
+          h('div', { key: key++, style: heading(type.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
         )
       else if (line.startsWith('### '))
         out.push(
-          h(
-            'div',
-            { key: key++, style: { fontSize: 14, fontWeight: 600, margin: '10px 0 4px' } },
-            inline(line.slice(4), onJump),
-          ),
+          h('div', { key: key++, style: heading(type.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
         )
       else if (line.startsWith('> '))
         out.push(
@@ -254,11 +266,12 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
             {
               key: key++,
               style: {
-                opacity: 0.65,
-                fontSize: 12,
+                color: theme.translation,
+                fontSize: type.sm,
+                lineHeight: 1.6,
                 margin: '2px 0 10px',
                 paddingLeft: 10,
-                borderLeft: '2px solid rgba(127,127,127,.4)',
+                borderLeft: `2px solid ${theme.border2}`,
               },
             },
             inline(line.slice(2), onJump),
@@ -268,14 +281,14 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, ACCE
         out.push(
           h(
             'div',
-            { key: key++, style: { display: 'flex', gap: 8, margin: '3px 0' } },
+            { key: key++, style: { display: 'flex', gap: 8, margin: '3px 0', lineHeight: 1.7 } },
             h('span', { style: { opacity: 0.5 } }, '•'),
-            h('span', null, inline(line.slice(2), onJump)),
+            h('span', { style: { minWidth: 0 } }, inline(line.slice(2), onJump)),
           ),
         )
       else if (line.startsWith('---'))
-        out.push(h('div', { key: key++, style: { borderTop: '1px solid rgba(127,127,127,.25)', margin: '14px 0' } }))
-      else out.push(h('div', { key: key++, style: { margin: '4px 0' } }, inline(line, onJump)))
+        out.push(h('div', { key: key++, style: { borderTop: `1px solid ${theme.border1}`, margin: '16px 0' } }))
+      else out.push(h('div', { key: key++, style: { margin: '4px 0', lineHeight: 1.7 } }, inline(line, onJump)))
     }
     flushTable()
     return out

@@ -1,4 +1,4 @@
-/** Documentation guardrails: neutral current-state wording and live local links. */
+/** Documentation guardrails: neutral current-state wording, the macOS-only scope and live local links. */
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -23,13 +23,23 @@ const obsoleteNarration = [
   'MACOS_CERT_P12',
   'MACOS_NOTARY_ISSUER_ID',
 ]
+// This fork ships macOS sidecars only and refines through the recognition
+// engine, so an installation path or a bundled model that no longer exists
+// must not creep back into the overview.
+const removedPlatforms = [/^### Windows$/m, /\bWindows\b/, /\bPowerShell\b/i, /\bWhisper\b/]
 for (const name of readmes) {
   const text = read(name)
   for (const phrase of obsoleteNarration) {
     assert.equal(text.includes(phrase), false, `${name} contains outdated/changelog wording: ${phrase}`)
   }
+  for (const pattern of removedPlatforms) {
+    assert.equal(
+      pattern.test(text),
+      false,
+      `${name} documents a platform or model this fork no longer ships: ${pattern}`,
+    )
+  }
   assert.match(text, /\[[^\]]+\]\(docs\/RELEASING\.md\)/, `${name} links to the release reference`)
-  assert.match(text, /^### Windows$/m, `${name} documents the Windows installation path`)
   assert.match(text, /^### macOS$/m, `${name} documents the macOS installation path`)
 
   // Check every relative Markdown link target so moving details out of README
@@ -58,4 +68,4 @@ for (const name of readmes) {
   }
 }
 
-console.log('docs: languages link to live references and READMEs use current-state wording')
+console.log('docs: READMEs stay macOS-only, link to live references and use current-state wording')

@@ -4,9 +4,9 @@
 
 - Node.js 24 (the DSH runtime ships a compatible Node).
 - pnpm 11.28.5, pinned by `packageManager` and `pnpm-lock.yaml`.
-- The quality workflow runs on Windows because the WPF sidecar build and native DSP test require it. Individual browser-free JavaScript tests can run on other platforms; macOS-only native bundles are built by the dedicated workflow.
+- The quality workflow runs on macOS: the engine, the Swift sidecars and the downloaded ONNX Runtime are macOS-only in this fork, and the model-bound checks that exercise the re-cut or speaker separation need the Apple Silicon runtime. The native bundles are built by the dedicated macOS workflow.
 
-```powershell
+```sh
 pnpm install --frozen-lockfile
 pnpm check
 ```
@@ -17,14 +17,14 @@ pnpm check
 
 `tools/run-tests.mjs` is the single runner for assertion-based checks:
 
-```powershell
+```sh
 pnpm test:offline                         # deterministic; model checks are skipped
 pnpm test                                 # may run checks against models/ when present
-node tools/run-tests.mjs --models D:\models
+node tools/run-tests.mjs --models /path/to/models
 node tools/run-tests.mjs --only contracts
 ```
 
-Checks needing models declare `needs: ['models']`. Checks needing a Windows native binary declare `needs: ['sidecar']`. Rehearsal scripts such as `tools/test-diarize.js` and `tools/test-refine.js` print model output and are intentionally outside the asserting runner.
+Checks needing models declare `needs: ['models']`. Rehearsal scripts are intentionally outside the asserting runner: `tools/test-diarize.js` prints what a model heard from a recording and a model directory, and `tools/test-refine.js` rehearses the second-pass refinement against a running HTTP engine without writing anything (`ASR_BASE_URL=http://127.0.0.1:8000 node tools/test-refine.js <meeting-dir> [prompt]`; `ASR_MODEL` and `ASR_TIMEOUT_MS` are optional).
 
 Test locations/roles:
 
@@ -34,15 +34,20 @@ Test locations/roles:
 | `tools/test-auth-contract.mjs` | authenticated host capability route, browser token refresh and authenticated host/browser engine clients |
 | `tools/test-http-contract.mjs` | engine origin/CORS policy, route matching, paging and JSON body limits |
 | `tools/test-meeting-paths.mjs` | meeting-id traversal refusal, re-cut lookup, transcript normalization and target resolution |
+| `tools/test-meeting-info.mjs` | meeting metadata (`meeting.json` bounds, tag splitting, atomic merge), full-text search with snippets/facets and the four export formats on a temporary meetings root |
 | `tools/test-meeting-work.mjs`, `tools/test-persistence-merge.js` | exclusive meeting leases, complete transcript/translation merges and atomic replacement |
-| `tools/test-docs.mjs` | README tone guardrails, release-reference link and local Markdown targets/headings |
-| `tools/test-awesome-entry.mjs` | marketplace metadata accuracy, stable tarball URL and ASCII-safe PowerShell helper |
+| `tools/test-docs.mjs` | README tone guardrails, macOS-only wording, release-reference link and local Markdown targets/headings |
+| `tools/test-asr-settings.mjs` | recognition-engine settings defaults and normalisation, engine-aware readiness, WAV encoding and language-tag mapping without a model or server |
+| `tools/test-http-recognizer.mjs` | the HTTP recogniser against a loopback stub server: multipart request shape, model discovery, error and hang handling |
+| `tools/test-stale-sidecars.mjs` | the stale-sidecar sweep matches leftover helpers but never the engine's own command line |
 | `tools/test-runtime-state.mjs` | per-runtime state independence, service-owned re-cut/separation state, `/state` field contract, bounded captions and fallback settings |
 | `tools/test-translate-state.mjs` | retry/progress/backfill bookkeeping and manual retranslation job lifecycle without an engine or model |
 | `tools/test-minutes-state.mjs` | minutes request/generation/error handshake, directory scoping and meeting deletion cleanup |
 | `tools/test-refine-state.mjs` | refinement reservation, monotonic progress, skip/failure records and revision |
 | `tools/test-download-state.mjs` | model-download busy flag, progress, completion and failure |
 | `tools/test-system-audio-state.mjs` | sidecar-owned remote-audio handshake, token revocation and helper readiness states |
+| `tools/test-macos-platform.mjs` | sidecar paths, macOS version gates, manifest protocol check and the Apple Silicon re-cut gate |
+| `tools/test-ort-runtime.mjs` | downloaded ONNX Runtime location and completeness check |
 | `tools/test-client-modules.mjs` | browser-free i18n, formatting, speaker-key and HTTP-boundary contracts |
 | `tools/test-client-bundle.mjs` | checked-in `client.js` equals a fresh build from `src/client.js` |
 | `tools/test-client.cjs`, `tools/test-client-render.js` | loader/wiring and offline rendered page regression |
@@ -79,8 +84,8 @@ The generated bundle is intentionally unminified so stack traces and the existin
 
 ## Native checks and manual work
 
-- `pnpm exec powershell -ExecutionPolicy Bypass -File scripts/build-sidecar.ps1` rebuilds the Windows sidecars.
-- The macOS helper bundles are built and signed by `.github/workflows/macos-sidecars.yml`.
+- `bash scripts/build-macos-sidecars.sh` rebuilds `MeetingOverlay.app` and `SystemAudio.app` as universal binaries (needs the Xcode Command Line Tools); without `MACOS_SIGN_IDENTITY` the result is ad-hoc signed.
+- The helper bundles are built and signed by `.github/workflows/macos-sidecars.yml`.
 - `tools/test-engine-host.mjs`, `tools/test-engine-restart.mjs` and `tools/test-translate-loop.js` exercise real host/engine protocol flows and are part of the offline suite.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for ownership rules and [DATA_FORMATS.md](DATA_FORMATS.md) for persistent compatibility constraints.

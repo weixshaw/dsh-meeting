@@ -11,13 +11,19 @@ import {
   fmtElapsed,
   fmtTime,
   meetingDateLabel,
-  meetingDay,
   meetingFallbackTitle,
   stripAnchors,
 } from '../src/client/format.js'
 import { DICT, tr } from '../src/client/i18n.js'
 import { initialClientSettings } from '../src/client/initial-settings.js'
-import { facetsOf, hasLibraryFilter, joinTags, meetingTitleOf, parseTags, searchParams, toggleTag } from '../src/client/metadata.js'
+import {
+  facetsOf,
+  hasLibraryFilter,
+  meetingTitleOf,
+  parseTags,
+  searchParams,
+  toggleTag,
+} from '../src/client/metadata.js'
 import {
   autoSpeakerLabel,
   captionSpeakerLabel,
@@ -118,6 +124,46 @@ assert.equal(
   'only generated anchor tags are removed',
 )
 assert.equal(stripAnchors('a < b'), 'a < b', 'ordinary text is left untouched')
+// The masthead clock and the library's date labels.
+assert.equal(fmtElapsed(0), '00:00')
+assert.equal(fmtElapsed(754), '12:34')
+assert.equal(fmtElapsed(3723), '1:02:03', 'an hour and more grows a leading hours field')
+assert.equal(fmtElapsed(-5), '00:00', 'a clock never runs backwards')
+assert.deepEqual(meetingDateLabel('20261219-131500', '2026-12-19T05:15:00.000Z').fallback, false)
+assert.deepEqual(meetingDateLabel('nonsense', null), { date: 'nonsense', time: '', fallback: true })
+assert.equal(typeof meetingFallbackTitle('20261219-131500', null), 'string')
+assert.ok(meetingFallbackTitle('20261219-131500', null).length > 0, 'an unnamed meeting gets a date-based title')
+
+// —— Meeting metadata and library rules ——
+assert.deepEqual(
+  parseTags('Q3, 路线图、VAD; q3\n'),
+  ['Q3', '路线图', 'VAD'],
+  'full-width commas, 、, semicolons and newlines separate; duplicates ignore case',
+)
+assert.deepEqual(parseTags(['a', ' b ', '']), ['a', 'b'], 'an already-split list is trimmed and blank-free')
+assert.deepEqual(parseTags('x'.repeat(60)), ['x'.repeat(40)], 'a tag is bounded to the engine limit')
+assert.equal(parseTags(Array.from({ length: 30 }, (_, i) => `t${i}`)).length, 20, 'at most twenty tags survive')
+assert.deepEqual(
+  facetsOf([
+    { info: { project: 'Beta', tags: ['b', 'a'] } },
+    { info: { project: 'Alpha', tags: ['a'] } },
+    { info: {} },
+    null,
+  ]),
+  { projects: ['Alpha', 'Beta'], tags: ['a', 'b'] },
+)
+assert.equal(hasLibraryFilter({ q: '', project: '', tag: '', from: '', to: '' }), false)
+assert.equal(hasLibraryFilter({ q: '  ' }), false, 'blank search text is no filter')
+assert.equal(hasLibraryFilter({ q: '', tag: 'vad' }), true)
+assert.equal(
+  searchParams({ q: ' roadmap ', project: 'Beta', tag: '', from: '2026-12-01', to: '' }).toString(),
+  'q=roadmap&project=Beta&from=2026-12-01',
+)
+assert.deepEqual(toggleTag({ q: '', tag: '' }, 'vad'), { q: '', tag: 'vad' })
+assert.deepEqual(toggleTag({ q: '', tag: 'vad' }, 'vad'), { q: '', tag: '' }, 'pressing the active tag clears it')
+assert.equal(meetingTitleOf({ info: { title: 'Own' }, title: 'Heading' }), 'Own', "the user's title wins")
+assert.equal(meetingTitleOf({ title: 'Heading' }, 'fallback'), 'Heading')
+assert.equal(meetingTitleOf({}, 'fallback'), 'fallback')
 
 // —— Speaker identity stays scoped to its capture source ——
 assert.equal(sourceOfCaption({ source: 'mic' }), 'mic')
@@ -188,8 +234,9 @@ assert.equal(
     LANG_TAGS,
     domKey,
     stripAnchors,
-    ACCENT: '#00f',
-    TRANSLATION_COLOR: '#09f',
+    theme: design.COLORS,
+    type: design.type,
+    serif: design.SERIF,
   })
   assert.equal(view.skippedReason(t, null), '')
   assert.equal(view.skippedReason(t, { code: 'off' }), 'reasonOff')
@@ -207,6 +254,11 @@ assert.equal(
     'known languages keep zh/ja/en order; unknown keys have no position and sort before them',
   )
   assert.deepEqual(view.translationLines({ translations: {} }), [])
+  assert.equal(
+    translated[0].props.style.color,
+    design.COLORS.translation,
+    'translations use the secondary label colour',
+  )
 
   assert.equal(view.highlightMatches('no match', 'zzz'), 'no match')
   assert.equal(view.highlightMatches('hello world', ''), 'hello world')
@@ -231,8 +283,14 @@ assert.equal(
     true,
   )
   assert.equal(
-    revised.some(node => node.props.style && node.props.style.color === '#86efac'),
+    revised.some(node => node.props.style && node.props.style.color === design.COLORS.del),
     true,
+    'a deletion uses the error token',
+  )
+  assert.equal(
+    revised.some(node => node.props.style && node.props.style.color === design.COLORS.ins),
+    true,
+    'an insertion uses the success token',
   )
   const highlighted = view.highlightMatches('One one ONE', 'one')
   assert.deepEqual(
@@ -246,8 +304,9 @@ assert.equal(
     target => jumps.push(target),
   )
   assert.equal(tree.length > 0, true)
-  const heading = tree.find(node => node.props.style && node.props.style.fontSize === 19)
-  assert.ok(heading, 'H1 is rendered')
+  const heading = tree.find(node => node.props.style && node.props.style.fontSize === design.type.xl)
+  assert.ok(heading, 'H1 is rendered at the display size')
+  assert.equal(heading.props.style.fontFamily, design.SERIF, 'headings are set in the serif stack')
   assert.equal(heading.children[1].type, 'button', 'closing anchor is removed and jump link becomes a button')
   heading.children[1].props.onClick()
   assert.deepEqual(jumps, ['s0001'])
@@ -266,6 +325,10 @@ assert.equal(
     rendered.some(node => node.props.style && node.props.style.display === 'flex'),
     'bullet rows are rendered',
   )
+  assert.ok(
+    rendered.some(node => node.props.style && node.props.style.lineHeight === 1.7),
+    'minutes body copy reads at 1.7',
+  )
 
   const annotated = view.renderMarkdown('- Claim 〔待核实：原因〕', () => {})
   const annotationSpans = []
@@ -275,7 +338,7 @@ assert.equal(
       for (const child of node) collectSpans(child)
       return
     }
-    if (node.type === 'span' && node.props.style?.background === 'rgba(245,158,11,.14)') annotationSpans.push(node)
+    if (node.type === 'span' && node.props.style?.background === design.COLORS.annotationBg) annotationSpans.push(node)
     for (const child of node.children ?? []) collectSpans(child)
   }
   collectSpans(annotated)
@@ -343,6 +406,110 @@ assert.equal(
   assert.deepEqual(await api.postControl('/stop'), { ok: false, status: 503, data: {} })
   responses.push(new Error('offline'))
   assert.deepEqual(await api.postControl('/stop'), { ok: false, status: 0, data: { error: 'offline' } })
+
+  // Library search: the filters become a query string and the bearer rides in a header.
+  responses.push(response(200, { meetings: [{ id: 'a' }], facets: { projects: [], tags: [] } }))
+  assert.deepEqual(await api.searchMeetings({ q: ' roadmap ', project: 'Beta', tag: '', from: '', to: '' }), {
+    meetings: [{ id: 'a' }],
+    facets: { projects: [], tags: [] },
+  })
+  assert.equal(calls.at(-1).url, 'http://127.0.0.1:43210/meetings/search?q=roadmap&project=Beta')
+  assert.equal(calls.at(-1).init.headers.authorization, 'Bearer test-token')
+  assert.equal(calls.at(-1).url.includes('test-token'), false, 'the capability never appears in a URL')
+  responses.push(response(404, { error: 'no-such-meeting' }))
+  assert.equal(await api.searchMeetings({ q: 'x' }), null, 'a refused search is "not available"')
+
+  // Meeting metadata: a PATCH with the id and only the changed fields.
+  responses.push(
+    response(200, { ok: true, info: { title: 'Named', project: '', tags: [], notes: '', updatedAt: 'x' } }),
+  )
+  const patched = await api.patchMeetingInfo({ id: '20261219-131500', title: 'Named', tags: ['a'] })
+  assert.equal(patched.ok, true)
+  assert.equal(calls.at(-1).init.method, 'PATCH')
+  assert.equal(calls.at(-1).url, 'http://127.0.0.1:43210/meetings/info')
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { id: '20261219-131500', title: 'Named', tags: ['a'] })
+  responses.push(response(409, { error: 'meeting-busy' }))
+  assert.deepEqual(await api.patchMeetingInfo({ id: 'x', notes: 'n' }), {
+    ok: false,
+    status: 409,
+    data: { error: 'meeting-busy' },
+  })
+
+  // Recognition probe: the engine answers 200 with ok:false for a failed test, so the body decides.
+  responses.push(response(200, { ok: false, error: 'ECONNREFUSED', ms: 12 }))
+  const failedProbe = await api.testRecognition({ baseUrl: 'http://127.0.0.1:9', model: '' })
+  assert.equal(failedProbe.ok, true, 'the HTTP status is 200 even when the probe fails')
+  assert.equal(failedProbe.data.ok, false, 'the payload carries the failure')
+  assert.equal(calls.at(-1).init.method, 'POST')
+  assert.equal(calls.at(-1).url, 'http://127.0.0.1:43210/recognition/test')
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { baseUrl: 'http://127.0.0.1:9', model: '' })
+
+  // Downloads: a Blob handed to an <a download>, named from Content-Disposition.
+  const downloaded = []
+  globalThis.document = {
+    body: { appendChild() {}, removeChild() {} },
+    createElement: () => ({
+      set href(value) {},
+      set download(value) {
+        downloaded.push(value)
+      },
+      set rel(value) {},
+      click() {},
+      remove() {},
+    }),
+  }
+  const revoked = []
+  const realCreateUrl = globalThis.URL.createObjectURL
+  const realRevokeUrl = globalThis.URL.revokeObjectURL
+  globalThis.URL.createObjectURL = () => 'blob:meeting'
+  globalThis.URL.revokeObjectURL = url => revoked.push(url)
+  responses.push({
+    ok: true,
+    status: 200,
+    blob: async () => ({ size: 3 }),
+    headers: {
+      get: name =>
+        name === 'content-disposition' ? 'attachment; filename="x.md"; filename*=UTF-8\'\'%E5%91%A8%E4%BC%9A.md' : null,
+    },
+  })
+  assert.deepEqual(await api.exportMeeting('20261219-131500', 'md'), { ok: true, filename: '周会.md' })
+  assert.equal(calls.at(-1).url, 'http://127.0.0.1:43210/meetings/export?id=20261219-131500&format=md')
+  assert.equal(calls.at(-1).init.headers.authorization, 'Bearer test-token')
+  assert.deepEqual(downloaded, ['周会.md'], 'the anchor takes the UTF-8 file name')
+  responses.push({
+    ok: true,
+    status: 200,
+    blob: async () => ({ size: 3 }),
+    headers: { get: () => '' },
+  })
+  assert.deepEqual(
+    await api.exportMeeting('20261219-131500/recut', 'json'),
+    { ok: true, filename: '20261219-131500-recut.json' },
+    'without a header the fallback name is sanitised',
+  )
+  responses.push(response(404, { error: 'no-such-meeting' }))
+  assert.deepEqual(await api.exportMeeting('missing', 'txt'), { ok: false, error: 'no-such-meeting' })
+  responses.push(new Error('offline'))
+  assert.deepEqual(await api.download('/meetings/export', 'x'), { ok: false, error: 'offline' })
+  delete globalThis.document
+  globalThis.URL.createObjectURL = realCreateUrl
+  globalThis.URL.revokeObjectURL = realRevokeUrl
+  assert.deepEqual(revoked, [], 'the object URL is revoked only after the browser has taken it')
 }
 
-console.log('client modules: i18n, formatting, speaker keys and HTTP boundary passed')
+// Content-Disposition parsing prefers the UTF-8 form and tolerates a plain quoted name.
+assert.equal(
+  filenameFromDisposition('attachment; filename="a_b.md"; filename*=UTF-8\'\'%E5%91%A8%E4%BC%9A.md'),
+  '周会.md',
+)
+assert.equal(filenameFromDisposition('attachment; filename="weekly.md"'), 'weekly.md')
+assert.equal(filenameFromDisposition('attachment; filename=plain.txt'), 'plain.txt')
+assert.equal(
+  filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A"),
+  '',
+  'a broken escape with no plain name yields nothing, so the caller uses its fallback',
+)
+assert.equal(filenameFromDisposition(''), '')
+assert.equal(filenameFromDisposition(null), '')
+
+console.log('client modules: i18n, design, formatting, metadata, speaker keys and HTTP boundary passed')

@@ -7,7 +7,7 @@
  * directory, so they stay manual:
  *
  *   node tools/test-diarize.js samples/test-two-speakers.wav models
- *   node tools/test-refine.js meetings/<id> models
+ *   ASR_BASE_URL=http://127.0.0.1:8000 node tools/test-refine.js <meeting-dir> [prompt]
  *
  *   node tools/run-tests.mjs                   # everything that needs no fixture
  *   node tools/run-tests.mjs --models models    # plus the checks that need a model
@@ -120,7 +120,6 @@ const REPO = join(TOOLS, '..')
 const fixtures = {
   models: argv.includes('--no-models') ? '' : (option('--models') ?? join(REPO, 'models')),
   samples: option('--samples') ?? join(REPO, 'samples', 'test-two-speakers.wav'),
-  sidecar: join(REPO, 'sidecar', 'SystemAudio.exe'),
 }
 const only = option('--only')
 

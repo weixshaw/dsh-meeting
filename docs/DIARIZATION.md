@@ -31,8 +31,8 @@
 | `plda-params-vbx.json` | 1.0 MB | community-1 的 PLDA/VBx 参数 |
 
 下载地址固定在 [engine/lib/model-urls.json](../engine/lib/model-urls.json) 的提交
-版本上，每个文件同时固定 SHA-256；下载文件落盘前会校验，脚本启动或应用内下载
-流程复用已有文件时也会校验，不匹配就重新下载。许可证与署名见
+版本上，每个文件同时固定 SHA-256；下载文件落盘前会校验，应用内下载流程复用
+已有文件时也会校验，不匹配就重新下载。许可证与署名见
 [THIRD_PARTY.md](THIRD_PARTY.md)。模型、参数与运行库都只在本机运行。
 
 ## 字幕对齐规则
@@ -67,9 +67,9 @@
 
 复现：
 
-```powershell
+```sh
 node tools/test-diarize.js samples/test-two-speakers.wav models
-node tools/test-diarize.js path\to\0-four-speakers-zh.wav models
+node tools/test-diarize.js path/to/0-four-speakers-zh.wav models
 pnpm test
 ```
 
@@ -103,7 +103,7 @@ worker 进度即超时（可用 `DSH_MEETING_DIARIZE_IDLE_TIMEOUT_MS` 调整）�
 
 更长的手动基准可用：
 
-```powershell
+```sh
 node tools/benchmark-diarization.js samples/test-two-speakers.wav 10 models
 ```
 
@@ -132,5 +132,5 @@ node tools/benchmark-diarization.js samples/test-two-speakers.wav 10 models
   推理在独立 worker 中执行，不阻塞 `/state`、录制或界面，worker 结束后释放会话。
 - 质检失败或留空的字幕会在界面汇总提示：显示已归属数量、待确定数量、跨说话人
   数量，以及预计人数与自动人数是否一致；可以据此手动指定或先精切再重新区分。
-- ONNX Runtime 1.31.1 没有 macOS Intel 构建，因此 Intel Mac 不再提供说话人分离；
-  Apple Silicon Mac、Windows x64 可用。该限制与现有精切一致。
+- 插件仅支持 macOS。ONNX Runtime 1.31.1 没有 macOS Intel 构建，因此说话人分离
+  只在 Apple Silicon Mac 上可用；该限制与精切一致。

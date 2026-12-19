@@ -1,27 +1,23 @@
 # Releasing
 
-Releases are prepared from Windows and published to npm and GitHub.
+Releases are prepared on macOS and published to npm and GitHub.
 
-```powershell
-$env:NPM_TOKEN = '<npm publish token>'
+```sh
+export NPM_TOKEN='<npm publish token>'
 pwsh tools/release.ps1 -Version 0.4.2 -Notes "release notes"
 ```
 
-The publishing machine needs Node, pnpm, an authenticated `gh` CLI and `NPM_TOKEN`.
+The publishing machine needs Node, pnpm, `pwsh` to run the `.ps1` entry, an authenticated `gh` CLI and `NPM_TOKEN`.
 
 ## What `release.ps1` does
 
-1. Rebuilds the Windows sidecars and updates `package.json`.
-2. Commits and pushes the version change.
-3. Triggers the `macos-sidecars` GitHub Actions workflow. Its `macos-15-intel` runner cross-compiles the universal `.app` bundles, signs them and optionally notarizes them.
-4. Waits for the artifact, unpacks it and commits the files under `sidecar/macos/`.
-5. Runs `pnpm pack` and applies `tools/fix-pack-modes.mjs`, which restores executable bits on the macOS bundle directories and `Contents/MacOS/*` entries in the tarball.
-6. Publishes to npm, creates the GitHub release with versioned and unversioned tarballs, and checks the registry version, registry tarball and release asset URL.
-7. Refreshes the `awesome-dsh-plugin` listing when its entry differs from the canonical description or stable tarball. This step opens or updates the marketplace PR; when the entry already matches it creates no PR.
+1. Bumps the version in `package.json`, commits and pushes the change.
+2. Triggers the `macos-sidecars` GitHub Actions workflow. Its `macos-15-intel` runner cross-compiles the universal `.app` bundles, signs them and optionally notarizes them.
+3. Waits for the artifact, unpacks it and commits the files under `sidecar/macos/`.
+4. Runs `pnpm pack` and applies `tools/fix-pack-modes.mjs`, which restores executable bits on the macOS bundle directories and `Contents/MacOS/*` entries in the tarball.
+5. Publishes to npm, creates the GitHub release with versioned and unversioned tarballs, and checks the registry version, registry tarball and release asset URL.
 
 `-Version` defaults to a patch bump. `-DryRun` prints the steps without performing them. `-MacRunId` reuses an existing workflow run and `-SkipBump` resumes without another version bump.
-
-Pass `-AwesomeRepo <path>` when the fork checkout is not at its default location. Pass `-SkipAwesome` to omit the marketplace PR. A marketplace failure does not undo an already published release; rerun `tools/publish-awesome.ps1 -Version <version>` after fixing it.
 
 ## macOS signing
 
@@ -46,4 +42,4 @@ The macOS helper handshake is manifest `protocol: 2`. Bundles with a lower proto
 ## Other release helpers
 
 - `tools/fix-pack-modes.mjs`: repairs executable modes in an already packed tarball; `tools/test-pack-modes.mjs` covers the rewrite.
-- `tools/publish-awesome.ps1`: refreshes the marketplace entry's English and Chinese description and stable `releases/latest/download/dsh-meeting-plugin.tgz` URL, generates READMEs only as validation, then commits just the entry file and opens/updates the PR. It is a no-op when upstream already has that content.
+- `scripts/build-macos-sidecars.sh`: builds both bundles locally as universal binaries and signs them ad-hoc unless `MACOS_SIGN_IDENTITY` is set; use it to iterate on the Swift sources before a release.

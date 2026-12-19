@@ -102,14 +102,17 @@ try {
     baseUrl: 'http://127.0.0.1:8000',
     model: 'm',
     timeoutMs: 60_000,
+    threads: 14,
   })
   assert.deepEqual(recognizerConfig({ asrTimeoutSeconds: 0 }), {
     engine: 'sensevoice',
     baseUrl: '',
     model: '',
     timeoutMs: 60_000,
+    threads: 14,
   })
   assert.equal(recognizerConfig({ asrTimeoutSeconds: '120' }).timeoutMs, 120_000)
+  assert.equal(recognizerConfig({ threads: 99 }).threads, 32, 'threads are bounded like the setting')
 
   // The factory hands back an HTTP recogniser with the endpoint joined once.
   const recognizer = createRecognizerFor('openai-http', { models, ...recognizerConfig(http) })
