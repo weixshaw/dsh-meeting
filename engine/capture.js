@@ -7,6 +7,8 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRecognizerFor, createSegmenter } from './lib/asr.js'
+import { diarizationAvailable } from './lib/diarize-model.js'
+import { ortInstalled, recutSupported } from './lib/ort-runtime.js'
 import { captionId, normalizeLang } from './lib/caption.js'
 import { missingRecognitionMessage, recognitionStatus, recognizerConfig } from './lib/recognition.js'
 import { isMeaningfulText, segmentRms } from './lib/text-filter.js'
@@ -279,9 +281,28 @@ export function createCapture(runtime) {
       runtime.refinement.reserve()
       const dir = state.dir
       const captions = state.captions.slice()
-      // Speaker separation is a manual action now; only the optional refine pass runs here.
-      setTimeout(() => void service.finalize(dir, captions), 50)
+      // The final pass (refine when enabled) runs first; the automatic speaker
+      // separation follows it, so the two never hold the meeting at once.
+      setTimeout(() => void service.finalize(dir, captions).then(() => service.maybeAutoDiarize(dir)), 50)
     }
+  }
+
+  /**
+   * Separate speakers once the meeting has stopped, when the setting asks for
+   * it and the model is installed. The job reports its own progress; a skipped
+   * start is a log line, not an error, because the record is complete without it.
+   */
+  service.maybeAutoDiarize = async dir => {
+    const { settings, state } = runtime
+    if (settings.autoDiarize === false) return
+    if (!diarizationAvailable(runtime.models) || !ortInstalled(runtime.cacheRoot) || !recutSupported()) {
+      console.log('[engine] speaker separation skipped: model not installed')
+      return
+    }
+    if (state.dir !== dir) return
+    const result = await runtime.diarization.start(dir)
+    if (result && result.error) console.log(`[engine] speaker separation not started: ${result.error}`)
+    else console.log(`[engine] speaker separation started → ${dir}`)
   }
 
   /**

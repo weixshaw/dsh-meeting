@@ -1,3 +1,5 @@
+import { buildTurns } from './meeting-turns.js'
+
 /**
  * Pure projection of runtime state, settings and capabilities into the `/state`
  * response. Transport-specific filesystem/platform probes stay in the route.
@@ -80,5 +82,7 @@ export function buildStateView({
     llmRoutes: state.llmRoutes,
     speakers: state.speakerCount,
     captions: state.captions.slice(-caps.stateCaptionWindow),
+    // The same captions as dialogue: one entry per speaker turn.
+    turns: buildTurns(state.captions.slice(-caps.stateCaptionWindow)),
   }
 }

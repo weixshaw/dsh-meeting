@@ -1,3 +1,5 @@
+import { buildTurns } from './meeting-turns.js'
+
 /**
  * Render one saved meeting for the four export formats.
  *
@@ -51,18 +53,10 @@ export function exportFormats() {
 }
 
 /** The speaker label a line carries: the name the user gave, else the group tag. */
-function speakerLabel(caption) {
-  if (caption.speakerName) return String(caption.speakerName)
-  if (caption.speaker) return String(caption.speaker)
+function speakerLabel(item) {
+  if (item.speakerName ?? item.name) return String(item.speakerName ?? item.name)
+  if (item.speaker) return `发言人 ${item.speaker}`
   return null
-}
-
-function translationLines(caption) {
-  const map = caption.translations
-  if (!map || typeof map !== 'object') return []
-  return Object.entries(map)
-    .filter(([, line]) => typeof line === 'string' && line !== '')
-    .map(([lang, line]) => ({ lang, line }))
 }
 
 function renderMarkdown({ summary, captions, minutes, speakers }) {
@@ -81,13 +75,12 @@ function renderMarkdown({ summary, captions, minutes, speakers }) {
   }
   lines.push(...facts, '')
   if (info.notes) lines.push('> ' + info.notes.replace(/\n/g, '\n> '), '')
-  lines.push('## 转写', '')
-  for (const caption of captions) {
-    const who = speakerLabel(caption)
-    lines.push(
-      `**[${formatClock(caption.t0)}]${who ? ` ${who}` : ''}** ${caption.ai?.text ?? caption.refined ?? caption.text}`,
-    )
-    for (const { lang, line } of translationLines(caption)) lines.push(`- ${lang}: ${line}`)
+  lines.push('## 对话记录', '')
+  for (const turn of buildTurns(captions)) {
+    const who = speakerLabel(turn) ?? (turn.source === 'remote' ? '对方' : turn.source === 'mic' ? '我' : '')
+    lines.push(`**[${formatClock(turn.t0)}]${who ? ` ${who}` : ''}** ${turn.text}`)
+    for (const [lang, line] of Object.entries(turn.translations ?? {})) lines.push(`- ${lang}: ${line}`)
+    lines.push('')
   }
   if (minutes) lines.push('', '## 纪要', '', minutes)
   return lines.join('\n') + '\n'
@@ -95,10 +88,11 @@ function renderMarkdown({ summary, captions, minutes, speakers }) {
 
 function renderText({ captions }) {
   return (
-    captions
-      .map(
-        caption => `[${formatClock(caption.t0)}]${caption.speaker ? ` ${speakerLabel(caption)}:` : ''} ${caption.text}`,
-      )
+    buildTurns(captions)
+      .map(turn => {
+        const who = speakerLabel(turn) ?? (turn.source === 'remote' ? '对方' : turn.source === 'mic' ? '我' : '')
+        return `[${formatClock(turn.t0)}]${who ? ` ${who}:` : ''} ${turn.text}`
+      })
       .join('\n') + '\n'
   )
 }
@@ -133,6 +127,7 @@ export function renderExport(format, meeting) {
             meta: meeting.meta ?? null,
             speakers: meeting.speakers,
             captions: meeting.captions,
+            turns: buildTurns(meeting.captions),
             minutes: meeting.minutes,
           },
           null,

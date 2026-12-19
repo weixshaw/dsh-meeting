@@ -14,6 +14,7 @@ import { corsHeadersFor, decodeSegment, readJsonBody, sendJson } from '../http.j
 import { meetingAudioFile, readMinutesAudit } from '../meeting-files.js'
 import { readMeetingMeta } from '../meeting-files.js'
 import { contentDisposition, renderExport } from '../meeting-export.js'
+import { buildTurns } from '../meeting-turns.js'
 
 const MEETINGS_PREFIX = '/meetings/'
 const CLIP_SUFFIX = '/clip'
@@ -182,6 +183,8 @@ export const meetingRoutes = [
             }
           : null,
         tracks: ctx.store.trackIds(dir),
+        // The dialogue reading of the same captions, names and translations applied.
+        turns: buildTurns(captions),
       })
     },
   },

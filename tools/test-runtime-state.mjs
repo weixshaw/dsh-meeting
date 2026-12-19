@@ -178,6 +178,7 @@ assert.deepEqual(Object.keys(view), [
   'llmRoutes',
   'speakers',
   'captions',
+  'turns',
 ])
 assert.equal(view.status, 'recording')
 assert.equal(view.count, 5, 'count is the in-memory caption array length')

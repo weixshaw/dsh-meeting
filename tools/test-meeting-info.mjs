@@ -224,7 +224,11 @@ try {
   assert.ok(md.includes('> line one\n> line two'), 'notes are quoted')
   assert.ok(md.includes('**[0:00] Alice** 你好，世界') === false, 'the caption text, not its translation, is the line')
   assert.ok(md.includes('**[0:00] Alice** Hello world\n- zh: 你好，世界'), 'translations follow their caption')
-  assert.ok(md.includes('**[0:01] S2** 项目复盘与展望'), 'AI-corrected text is preferred when present')
+  assert.ok(
+    md.includes('**[0:01] 发言人 S2** 项目复盘与展望'),
+    'AI-corrected text is preferred when present, unnamed speakers are numbered',
+  )
+  assert.ok(md.includes('## 对话记录'), 'the transcript is a dialogue')
   assert.ok(md.includes('## 纪要\n\n# 纪要'), 'the minutes are appended')
 
   const json = JSON.parse(
@@ -233,12 +237,21 @@ try {
   assert.equal(json.id, '20260102-100000')
   assert.equal(json.info.title, '二月复盘')
   assert.equal(json.captions.length, 2)
+  assert.equal(json.turns.length, 2, 'json carries the dialogue too')
   assert.equal(json.meta.durationSeconds, 60)
 
   const srt = renderExport('srt', { summary, captions }).body
-  assert.equal(srt, '1\n00:00:00,000 --> 00:00:01,250\nHello world\n\n2\n00:00:01,250 --> 00:00:02,000\n项目复盘\n')
+  assert.equal(
+    srt,
+    '1\n00:00:00,000 --> 00:00:01,250\nHello world\n\n2\n00:00:01,250 --> 00:00:02,000\n项目复盘\n',
+    'SRT stays caption-level',
+  )
   const txt = renderExport('txt', { summary, captions }).body
-  assert.equal(txt, '[0:00] Alice: Hello world\n[0:01] S2: 项目复盘\n')
+  assert.equal(
+    txt,
+    '[0:00] Alice: Hello world\n[0:01] 发言人 S2: 项目复盘与展望\n',
+    'plain text is dialogue and shows an accepted AI revision',
+  )
   const file = renderExport('txt', { summary: { ...summary, info: { ...summary.info, title: '复盘' } }, captions })
   assert.equal(file.filename, '复盘.txt')
   assert.equal(file.contentType, 'text/plain; charset=utf-8')

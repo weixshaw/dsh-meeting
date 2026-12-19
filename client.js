@@ -66,6 +66,7 @@
     asrBaseUrl: 'http://127.0.0.1:8000',
     asrModel: '',
     asrTimeoutSeconds: 60,
+    autoDiarize: true,
   })
 
   // src/client/metadata.js
@@ -333,13 +334,18 @@
       copyTranscript: '复制转写',
       copyMinutes: '复制纪要',
       refine: '精修',
-      transcript: '转写',
+      transcript: '对话',
+      speakerMe: '我',
+      speakerRemote: '对方',
+      speakerNumbered: '发言人 {n}',
+      speakerLabel: '发言人',
+      turnCount: '{n} 句',
       minutes: '纪要',
       library: '会议库',
       refresh: '刷新纪要',
       refreshHistory: '刷新列表',
       loading: '读取中…',
-      emptyTranscript: '还没有字幕。点「开始新会议」，然后说话。',
+      emptyTranscript: '还没有对话记录。点「开始新会议」，然后说话。',
       emptyTitle: '还没有记录',
       engineDown: '会议引擎未启动。刷新页面或检查插件日志。',
       minutesEmpty: '纪要生成中，或尚未生成。也可在对话里让 DSH 写。',
@@ -510,7 +516,7 @@
       voiceprintLiveHint: '会中声纹匹配，待会后确认',
       playClip: '播放这句',
       stopClip: '停止播放',
-      searchPlaceholder: '搜索转写…',
+      searchPlaceholder: '搜索对话…',
       searchNoMatch: '无匹配',
       searchPrev: '上一个',
       searchNext: '下一个',
@@ -684,13 +690,18 @@
       copyTranscript: 'Copy transcript',
       copyMinutes: 'Copy minutes',
       refine: 'Refine',
-      transcript: 'Transcript',
+      transcript: 'Dialogue',
+      speakerMe: 'Me',
+      speakerRemote: 'Other side',
+      speakerNumbered: 'Speaker {n}',
+      speakerLabel: 'Speaker',
+      turnCount: '{n} lines',
       minutes: 'Minutes',
       library: 'Library',
       refresh: 'Refresh minutes',
       refreshHistory: 'Refresh list',
       loading: 'Loading…',
-      emptyTranscript: 'No captions yet. Press “New meeting” and start talking.',
+      emptyTranscript: 'No dialogue yet. Press “New meeting” and start talking.',
       emptyTitle: 'Nothing recorded yet',
       engineDown: 'Engine is not running. Reload the page or check the plugin log.',
       minutesEmpty: 'Minutes are being generated, or not generated yet. You can also ask DSH in the chat.',
@@ -870,7 +881,7 @@
       voiceprintLiveHint: 'Live voiceprint match; confirmed after the meeting',
       playClip: 'Play this caption',
       stopClip: 'Stop playback',
-      searchPlaceholder: 'Search transcript…',
+      searchPlaceholder: 'Search dialogue…',
       searchNoMatch: 'No match',
       searchPrev: 'Previous',
       searchNext: 'Next',
@@ -1051,13 +1062,18 @@
       copyTranscript: '文字起こしをコピー',
       copyMinutes: '議事録をコピー',
       refine: '再認識',
-      transcript: '文字起こし',
+      transcript: '対話',
+      speakerMe: '自分',
+      speakerRemote: '相手',
+      speakerNumbered: '発言者 {n}',
+      speakerLabel: '発言者',
+      turnCount: '{n} 行',
       minutes: '議事録',
       library: 'ライブラリ',
       refresh: '更新',
       refreshHistory: '一覧を更新',
       loading: '読み込み中…',
-      emptyTranscript: '字幕はまだありません。「新しい会議」を押して話してください。',
+      emptyTranscript: '対話はまだありません。「新しい会議」を押して話してください。',
       emptyTitle: 'まだ記録がありません',
       engineDown: 'エンジンが起動していません。ページを再読み込みするか、プラグインのログを確認してください。',
       minutesEmpty: '議事録は生成中か、まだありません。チャットで DSH に依頼することもできます。',
@@ -1235,7 +1251,7 @@
       voiceprintLiveHint: '会中の声紋照合（会議後に確定）',
       playClip: 'この行を再生',
       stopClip: '再生を止める',
-      searchPlaceholder: '文字起こしを検索…',
+      searchPlaceholder: '対話を検索…',
       searchNoMatch: '該当なし',
       searchPrev: '前へ',
       searchNext: '次へ',
@@ -3355,6 +3371,120 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
       }
       const MemoCaptionRow = memo(CaptionRow)
+      function speakerLabelOf(t, turn) {
+        if (turn && turn.name) return String(turn.name)
+        if (turn && turn.source === 'mic') return t('speakerMe')
+        if (turn && turn.source === 'remote') return t('speakerRemote')
+        if (turn && turn.speaker !== null && turn.speaker !== void 0) return t('speakerNumbered', { n: turn.speaker })
+        return t('speakerLabel')
+      }
+      function markText(text, query) {
+        const source = String(text ?? '')
+        const needle = String(query ?? '').trim()
+        if (!needle) return source
+        const out = []
+        const lower = source.toLowerCase()
+        const target = needle.toLowerCase()
+        let at = 0
+        for (;;) {
+          const found = lower.indexOf(target, at)
+          if (found < 0) break
+          if (found > at) out.push(source.slice(at, found))
+          out.push(
+            h(
+              'mark',
+              { key: `m${found}`, style: { background: COLORS2.mark, color: 'inherit' } },
+              source.slice(found, found + needle.length),
+            ),
+          )
+          at = found + needle.length
+        }
+        if (at < source.length) out.push(source.slice(at))
+        return out
+      }
+      function DialogueTurn({ t, turn, playingId, highlight, query, onPlay }) {
+        const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
+        const playing = playingId === first.id
+        const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
+        const translations = Object.entries(turn.translations ?? {}).filter(
+          ([, line]) => typeof line === 'string' && line.trim(),
+        )
+        return h(
+          'div',
+          {
+            id: domKey('mtg', first.id),
+            style: {
+              padding: `${space2.sm}px ${space2.md}px ${space2.sm}px ${space2.md}px`,
+              marginLeft: space2.xs,
+              borderLeft: `2px solid ${marked ? COLORS2.accent : T2.border1}`,
+              marginBottom: space2.xs,
+              ...(marked ? { background: COLORS2.highlight } : {}),
+            },
+          },
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'baseline',
+                flexWrap: 'wrap',
+                gap: `${space2.xs}px ${space2.md}px`,
+                marginBottom: space2.xs,
+              },
+            },
+            h('span', { style: { fontWeight: 600, fontSize: type2.sm, color: T2.label } }, speakerLabelOf(t, turn)),
+            h(
+              'button',
+              {
+                type: 'button',
+                onClick: () => onPlay(first),
+                title: `${playing ? t('stopClip') : t('playClip')} · ${first.id}`,
+                'aria-label': `${playing ? t('stopClip') : t('playClip')} ${fmtTime(turn.t0)}`,
+                style: { ...textButton2(), ...mono2, color: T2.label2, padding: 0 },
+              },
+              `${playing ? '■ ' : ''}${fmtTime(turn.t0)}`,
+            ),
+            turn.count > 1
+              ? h('span', { style: { fontSize: type2.xs, color: T2.label2 } }, t('turnCount', { n: turn.count }))
+              : null,
+          ),
+          h(
+            'p',
+            { style: { margin: 0, fontSize: type2.md, lineHeight: 1.65, color: T2.label } },
+            markText(turn.text, query),
+          ),
+          translations.length > 0
+            ? h(
+                'div',
+                { style: { marginTop: space2.xs, fontSize: type2.sm, lineHeight: 1.6, color: T2.label2 } },
+                translations.map(([lang, line]) =>
+                  h(
+                    'div',
+                    { key: lang },
+                    h('span', { style: mono2 }, LANG_TAGS[lang] ?? lang),
+                    ' ',
+                    markText(line, query),
+                  ),
+                ),
+              )
+            : null,
+        )
+      }
+      function DialogueView({ t, turns, status, query, highlight, playingId, onPlay }) {
+        if (!Array.isArray(turns) || turns.length === 0) {
+          return h(
+            'div',
+            { style: { padding: `${space2.xl * 2}px ${space2.lg}px`, textAlign: 'center', color: T2.label2 } },
+            h('div', { style: serifTitle(type2.lg, { color: T2.label, marginBottom: space2.sm }) }, t('emptyTitle')),
+            h(
+              'div',
+              { style: { fontSize: type2.sm, lineHeight: 1.7 } },
+              status === 'offline' ? t('engineDown') : t('emptyTranscript'),
+            ),
+          )
+        }
+        return turns.map(turn => h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay }))
+      }
       function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {
         if (captions.length === 0) {
           return h(
@@ -6589,6 +6719,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const book = useMeetingBook(t, tab, setTab, noticeBoard)
         const config = useSettings(t, noticeBoard)
         const captions = book.viewing ? book.viewing.captions : state.captions || []
+        const turns = book.viewing
+          ? Array.isArray(book.viewing.turns)
+            ? book.viewing.turns
+            : []
+          : Array.isArray(state.turns)
+            ? state.turns
+            : []
         const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
         const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
         const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
@@ -7043,6 +7180,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           tab,
           setTab,
           captions,
+          turns,
           recording,
           recutPair,
           hasRecut,
@@ -7095,6 +7233,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           tab,
           setTab,
           captions,
+          turns,
           recording,
           recutPair,
           hasRecut,
@@ -7387,25 +7526,35 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             viewingLoading
               ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
               : tab === 'transcript'
-                ? h(TranscriptView, {
-                    t,
-                    captions,
-                    status: state.status,
-                    query: view.query,
-                    highlight: view.highlight,
-                    currentMatchId: view.currentMatchId,
-                    playingId: view.playingId,
-                    speakerIds,
-                    renaming: speakers.renaming,
-                    showRefined: view.showRefined,
-                    openRefined: view.openRefined,
-                    onPlay: view.playCaption,
-                    onRenameInput: speakers.renameInput,
-                    onRenameCommit: speakers.commitRename,
-                    onRenameCancel: speakers.cancelRename,
-                    onOpenSpeakerMenu: speakers.openSpeakerMenu,
-                    onToggleRefined: view.toggleRefined,
-                  })
+                ? turns.length > 0
+                  ? h(DialogueView, {
+                      t,
+                      turns,
+                      status: state.status,
+                      query: view.query,
+                      highlight: view.highlight,
+                      playingId: view.playingId,
+                      onPlay: view.playCaption,
+                    })
+                  : h(TranscriptView, {
+                      t,
+                      captions,
+                      status: state.status,
+                      query: view.query,
+                      highlight: view.highlight,
+                      currentMatchId: view.currentMatchId,
+                      playingId: view.playingId,
+                      speakerIds,
+                      renaming: speakers.renaming,
+                      showRefined: view.showRefined,
+                      openRefined: view.openRefined,
+                      onPlay: view.playCaption,
+                      onRenameInput: speakers.renameInput,
+                      onRenameCommit: speakers.commitRename,
+                      onRenameCancel: speakers.cancelRename,
+                      onOpenSpeakerMenu: speakers.openSpeakerMenu,
+                      onToggleRefined: view.toggleRefined,
+                    })
                 : tab === 'minutes'
                   ? h(MinutesPane, {
                       t,

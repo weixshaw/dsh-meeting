@@ -1387,6 +1387,137 @@ window.__ModuleLoader__.load({
     const MemoCaptionRow = memo(CaptionRow)
 
     /** The caption list, or the reason there is none. */
+    /** Who a turn belongs to, as the reader should see it. */
+    function speakerLabelOf(t, turn) {
+      if (turn && turn.name) return String(turn.name)
+      if (turn && turn.source === 'mic') return t('speakerMe')
+      if (turn && turn.source === 'remote') return t('speakerRemote')
+      if (turn && turn.speaker !== null && turn.speaker !== undefined) return t('speakerNumbered', { n: turn.speaker })
+      return t('speakerLabel')
+    }
+
+    /** `text` with every case-insensitive hit of `query` wrapped in a mark, as children. */
+    function markText(text, query) {
+      const source = String(text ?? '')
+      const needle = String(query ?? '').trim()
+      if (!needle) return source
+      const out = []
+      const lower = source.toLowerCase()
+      const target = needle.toLowerCase()
+      let at = 0
+      for (;;) {
+        const found = lower.indexOf(target, at)
+        if (found < 0) break
+        if (found > at) out.push(source.slice(at, found))
+        out.push(
+          h(
+            'mark',
+            { key: `m${found}`, style: { background: COLORS.mark, color: 'inherit' } },
+            source.slice(found, found + needle.length),
+          ),
+        )
+        at = found + needle.length
+      }
+      if (at < source.length) out.push(source.slice(at))
+      return out
+    }
+
+    /**
+     * One speaker turn: the label row names the speaker and the time (which
+     * plays the turn from its first caption), the paragraph is the turn's text,
+     * translations sit beneath it. The left rule marks the turn; a search hit
+     * tints it, and a hit inside the text is marked.
+     */
+    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay }) {
+      const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
+      const playing = playingId === first.id
+      const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
+      const translations = Object.entries(turn.translations ?? {}).filter(
+        ([, line]) => typeof line === 'string' && line.trim(),
+      )
+      return h(
+        'div',
+        {
+          id: domKey('mtg', first.id),
+          style: {
+            padding: `${space.sm}px ${space.md}px ${space.sm}px ${space.md}px`,
+            marginLeft: space.xs,
+            borderLeft: `2px solid ${marked ? COLORS.accent : T.border1}`,
+            marginBottom: space.xs,
+            ...(marked ? { background: COLORS.highlight } : {}),
+          },
+        },
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'baseline',
+              flexWrap: 'wrap',
+              gap: `${space.xs}px ${space.md}px`,
+              marginBottom: space.xs,
+            },
+          },
+          h('span', { style: { fontWeight: 600, fontSize: type.sm, color: T.label } }, speakerLabelOf(t, turn)),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => onPlay(first),
+              title: `${playing ? t('stopClip') : t('playClip')} · ${first.id}`,
+              'aria-label': `${playing ? t('stopClip') : t('playClip')} ${fmtTime(turn.t0)}`,
+              style: { ...textButton(), ...mono, color: T.label2, padding: 0 },
+            },
+            `${playing ? '■ ' : ''}${fmtTime(turn.t0)}`,
+          ),
+          turn.count > 1
+            ? h('span', { style: { fontSize: type.xs, color: T.label2 } }, t('turnCount', { n: turn.count }))
+            : null,
+        ),
+        h(
+          'p',
+          { style: { margin: 0, fontSize: type.md, lineHeight: 1.65, color: T.label } },
+          markText(turn.text, query),
+        ),
+        translations.length > 0
+          ? h(
+              'div',
+              { style: { marginTop: space.xs, fontSize: type.sm, lineHeight: 1.6, color: T.label2 } },
+              translations.map(([lang, line]) =>
+                h(
+                  'div',
+                  { key: lang },
+                  h('span', { style: mono }, LANG_TAGS[lang] ?? lang),
+                  ' ',
+                  markText(line, query),
+                ),
+              ),
+            )
+          : null,
+      )
+    }
+
+    /**
+     * The meeting as a dialogue: one block per speaker turn, in order. The
+     * turns come from the engine (`/state.turns` live, `/meetings/<id>.turns`
+     * saved), built from the same captions the caption rows would show.
+     */
+    function DialogueView({ t, turns, status, query, highlight, playingId, onPlay }) {
+      if (!Array.isArray(turns) || turns.length === 0) {
+        return h(
+          'div',
+          { style: { padding: `${space.xl * 2}px ${space.lg}px`, textAlign: 'center', color: T.label2 } },
+          h('div', { style: serifTitle(type.lg, { color: T.label, marginBottom: space.sm }) }, t('emptyTitle')),
+          h(
+            'div',
+            { style: { fontSize: type.sm, lineHeight: 1.7 } },
+            status === 'offline' ? t('engineDown') : t('emptyTranscript'),
+          ),
+        )
+      }
+      return turns.map(turn => h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay }))
+    }
+
     function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {
       if (captions.length === 0) {
         return h(
@@ -4929,6 +5060,16 @@ window.__ModuleLoader__.load({
       const book = useMeetingBook(t, tab, setTab, noticeBoard)
       const config = useSettings(t, noticeBoard)
       const captions = book.viewing ? book.viewing.captions : state.captions || []
+      // The dialogue reading of those captions: the saved meeting's own turns,
+      // else the live meeting's from /state. An engine without turns falls back
+      // to caption rows.
+      const turns = book.viewing
+        ? Array.isArray(book.viewing.turns)
+          ? book.viewing.turns
+          : []
+        : Array.isArray(state.turns)
+          ? state.turns
+          : []
       const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
       const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
       const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
@@ -5447,6 +5588,7 @@ window.__ModuleLoader__.load({
         tab,
         setTab,
         captions,
+        turns,
         recording,
         recutPair,
         hasRecut,
@@ -5502,6 +5644,7 @@ window.__ModuleLoader__.load({
         tab,
         setTab,
         captions,
+        turns,
         recording,
         recutPair,
         hasRecut,
@@ -5822,25 +5965,35 @@ window.__ModuleLoader__.load({
           viewingLoading
             ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
             : tab === 'transcript'
-              ? h(TranscriptView, {
-                  t,
-                  captions,
-                  status: state.status,
-                  query: view.query,
-                  highlight: view.highlight,
-                  currentMatchId: view.currentMatchId,
-                  playingId: view.playingId,
-                  speakerIds,
-                  renaming: speakers.renaming,
-                  showRefined: view.showRefined,
-                  openRefined: view.openRefined,
-                  onPlay: view.playCaption,
-                  onRenameInput: speakers.renameInput,
-                  onRenameCommit: speakers.commitRename,
-                  onRenameCancel: speakers.cancelRename,
-                  onOpenSpeakerMenu: speakers.openSpeakerMenu,
-                  onToggleRefined: view.toggleRefined,
-                })
+              ? turns.length > 0
+                ? h(DialogueView, {
+                    t,
+                    turns,
+                    status: state.status,
+                    query: view.query,
+                    highlight: view.highlight,
+                    playingId: view.playingId,
+                    onPlay: view.playCaption,
+                  })
+                : h(TranscriptView, {
+                    t,
+                    captions,
+                    status: state.status,
+                    query: view.query,
+                    highlight: view.highlight,
+                    currentMatchId: view.currentMatchId,
+                    playingId: view.playingId,
+                    speakerIds,
+                    renaming: speakers.renaming,
+                    showRefined: view.showRefined,
+                    openRefined: view.openRefined,
+                    onPlay: view.playCaption,
+                    onRenameInput: speakers.renameInput,
+                    onRenameCommit: speakers.commitRename,
+                    onRenameCancel: speakers.cancelRename,
+                    onOpenSpeakerMenu: speakers.openSpeakerMenu,
+                    onToggleRefined: view.toggleRefined,
+                  })
               : tab === 'minutes'
                 ? h(MinutesPane, {
                     t,

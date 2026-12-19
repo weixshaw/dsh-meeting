@@ -1645,6 +1645,77 @@ try {
   assert.ok(textOf(tree).includes('recutAiMissed'), 'partially carried AI corrections are reported')
   heldRecut = null
 
+  // ── the transcript tab reads as a dialogue when the engine reports turns ──
+  engineState.turns = [
+    {
+      id: 't0001',
+      source: 'mic',
+      speaker: null,
+      name: null,
+      t0: 0,
+      t1: 5,
+      count: 2,
+      text: '大家好，今天讨论 Qwen3 的接入方案',
+      captionIds: ['s0001', 's0002'],
+      translations: {},
+    },
+    {
+      id: 't0002',
+      source: 'remote',
+      speaker: 1,
+      name: '李四',
+      t0: 6,
+      t1: 9,
+      count: 1,
+      text: '我先补充一点预算',
+      captionIds: ['s0003'],
+      translations: { en: 'Let me add a word on budget' },
+    },
+  ]
+  tree = render()
+  if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) {
+    click(tree, 'backToCurrent')
+    tree = render()
+    await settle()
+    tree = render()
+  }
+  click(tree, 'transcript')
+  await settle()
+  tree = render()
+  const dialogue = textOf(tree)
+  assert.ok(
+    dialogue.includes('speakerMe') && dialogue.includes('李四'),
+    'a turn names its speaker: the track before separation, the name after',
+  )
+  assert.ok(dialogue.includes('大家好，今天讨论 Qwen3 的接入方案'), 'a turn shows its joined text as one paragraph')
+  assert.ok(dialogue.includes('turnCount'), 'a merged turn says how many lines it holds')
+  assert.ok(dialogue.includes('Let me add a word on budget'), 'translations sit under their turn')
+  const turnTimes = buttons(tree).filter(
+    item => item.props?.type === 'button' && /^\d{1,2}:\d{2}$/.test(textOf(item).trim()),
+  )
+  assert.equal(turnTimes.length, 2, 'every turn has a time button that plays it')
+  assert.ok(!dialogue.includes('First line'), 'caption rows are replaced by turns')
+  // A search hit marks the text inside the turn.
+  const transcriptSearch = controls(tree, node => node.props?.placeholder === 'searchPlaceholder')[0]
+  change(transcriptSearch, 'qwen3')
+  await settle()
+  tree = render()
+  const turnMarks = []
+  walk(tree, node => {
+    if (node.type === 'mark') turnMarks.push(textOf(node))
+  })
+  assert.deepEqual(turnMarks, ['Qwen3'], 'the hit inside a turn is marked, case-insensitively')
+  change(transcriptSearch, '')
+  await settle()
+  // Without turns (an older engine) the caption rows come back.
+  engineState.turns = undefined
+  tree = render()
+  const fallbackText = textOf(tree)
+  assert.ok(
+    !fallbackText.includes('speakerMe') && /▶ \d{1,2}:\d{2}/.test(fallbackText),
+    'an engine without turns falls back to caption rows',
+  )
+
   console.log('client render: all assertions passed')
 } catch (error) {
   failure = error

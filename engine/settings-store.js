@@ -217,6 +217,7 @@ function normalizeValues(stored, platform = process.platform) {
     asrBaseUrl: normalizeBaseUrl(merged.asrBaseUrl, defaults.asrBaseUrl),
     asrModel: normalizeModel(merged.asrModel, defaults.asrModel),
     asrTimeoutSeconds: normalizeInteger(merged.asrTimeoutSeconds, defaults.asrTimeoutSeconds, 5, 600),
+    autoDiarize: normalizeBoolean(merged.autoDiarize, defaults.autoDiarize),
   }
 }
 

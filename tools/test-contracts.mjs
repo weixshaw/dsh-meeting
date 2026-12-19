@@ -90,6 +90,7 @@ assert.deepEqual(Object.keys(DEFAULT_SETTINGS), [
   'asrBaseUrl',
   'asrModel',
   'asrTimeoutSeconds',
+  'autoDiarize',
 ])
 assert.equal(Object.isFrozen(DEFAULT_SETTINGS), true)
 assert.equal(DEFAULT_SETTINGS.refine, false, 'automatic refinement is opt-in')
