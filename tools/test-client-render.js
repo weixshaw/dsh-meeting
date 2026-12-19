@@ -188,6 +188,12 @@ const fetchCalls = []
 const fetchBodies = []
 const fetchHeaders = []
 let heldRecut = null
+/** The next settings save fails once with this engine error, then succeeds again. */
+let settingsFailNext = false
+/** What a refused `/start` answers; null accepts the start. */
+let startAnswer = null
+/** While set, `/meetings/search` refuses instead of answering. */
+let searchFails = false
 /** What the recognition probe answers; the test switches it between a hit and a miss. */
 let recognitionAnswer = {
   ok: true,
@@ -211,7 +217,16 @@ const fakeFetch = async (url, options = {}) => {
     return json(hold.payload)
   }
   if (path.startsWith('/state') || path.startsWith('/captions')) return json(engineState)
+  if (path === '/start' && startAnswer) {
+    const code = startAnswer
+    startAnswer = null
+    return { ok: false, status: 409, json: async () => ({ error: code }) }
+  }
   if (path.startsWith('/settings')) {
+    if ((options.method ?? 'GET') !== 'GET' && settingsFailNext) {
+      settingsFailNext = false
+      return { ok: false, status: 500, json: async () => ({ error: 'bad-setting' }) }
+    }
     if ((options.method ?? 'GET') !== 'GET' && options.body) Object.assign(settingsPayload, JSON.parse(options.body))
     return json(settingsPayload)
   }
@@ -221,8 +236,10 @@ const fakeFetch = async (url, options = {}) => {
     })
   }
   if (path === '/meetings') return json({ meetings: meetingList })
-  if (path.startsWith('/meetings/search'))
+  if (path.startsWith('/meetings/search')) {
+    if (searchFails) return { ok: false, status: 503, json: async () => ({}) }
     return json({ meetings: searchHits, facets: { projects: ['Roadmap'], tags: ['q3', 'vad'] } })
+  }
   if (path.startsWith('/meetings/export')) {
     return {
       ok: true,
@@ -338,9 +355,20 @@ const ctx = {
   locale: {
     register: () => () => {},
     bind: () => (key, params) => {
+      // The page's dictionaries are not loaded here: a call renders as its key,
+      // followed by the values it interpolated, so a notice built from two keys
+      // (a template and the reason it names) shows both in the tree.
       const template = String(key)
-      if (!params) return template
-      return template.replace(/\{(\w+)\}/g, (_, name) => (params[name] === undefined ? '' : String(params[name])))
+      const values = params
+        ? Object.values(params)
+            .filter(value => value !== undefined)
+            .map(String)
+        : []
+      const interpolated = template.replace(/\{(\w+)\}/g, (_, name) =>
+        params[name] === undefined ? '' : String(params[name]),
+      )
+      const extra = values.filter(value => value && !interpolated.includes(value))
+      return [interpolated, ...extra].filter(Boolean).join(' ')
     },
   },
 }
@@ -349,9 +377,19 @@ loaded.apply(ctx)
 const page = registrations.find(entry => entry.spec.name === 'main')
 assert.ok(page && typeof page.component === 'function', 'the meeting page is registered')
 
+// A call renders as its key plus the values it interpolated, so a notice built
+// from a template and a second key (the reason it names) shows both in the tree.
 const t = (key, params) => {
   if (!params) return key
-  return String(key).replace(/\{(\w+)\}/g, (_, name) => (params[name] === undefined ? '' : String(params[name])))
+  const interpolated = String(key).replace(/\{(\w+)\}/g, (_, name) =>
+    params[name] === undefined ? '' : String(params[name]),
+  )
+  // Only string values are appended: a reason is another key's name and must be
+  // visible, while a count (`{n}`) would only blur labels other checks match on.
+  const extra = Object.values(params).filter(
+    value => typeof value === 'string' && value !== '' && !interpolated.includes(value),
+  )
+  return [interpolated, ...extra].filter(Boolean).join(' ')
 }
 
 const render = () => {
@@ -492,13 +530,64 @@ try {
     'exactly one page tab is current',
   )
   assert.equal(documentIds.has('dsh-meeting-pulse'), true, 'the pulse stylesheet was injected once')
-  const refinedToggle = buttons(tree).find(
-    item => item.props?.['aria-pressed'] === 'false' && textOf(item).trim() === 'showRefined',
-  )
-  assert.ok(refinedToggle, 'the refined switch is a pressed-state toggle in the masthead')
+  // The refined switch waits for refined text: nothing shows it before a second pass exists.
+  const refinedToggleOf = tree =>
+    buttons(tree).find(item => item.props?.['aria-pressed'] && textOf(item).trim() === 'showRefined')
+  assert.equal(refinedToggleOf(tree), undefined, 'no refined switch before any caption has refined text')
+  const toggleWhenRefined = () => {
+    const original = engineState.captions[0].refined
+    engineState.captions[0].refined = '第一行（精修）'
+    tree = render()
+    const toggle = refinedToggleOf(tree)
+    engineState.captions[0].refined = original
+    return toggle
+  }
+  const refinedToggle = toggleWhenRefined()
+  assert.ok(refinedToggle, 'a pressed-state refined switch appears once a caption has refined text')
+  assert.equal(refinedToggle.props['aria-pressed'], 'false', 'it starts off')
+  tree = render()
 
   // The gap is offered as a manual retranslation, not as silent work.
   assert.ok(transcriptText.includes('retranslate'), 'a missing translation offers the retranslate button')
+
+  // New captions follow the reader only while the reader sits at the tail.
+  // Scrolling up must not be undone by the next caption; coming back within
+  // 48 px of the end re-anchors the view.
+  let scroller = null
+  walk(tree, node => {
+    if (node.type === 'div' && typeof node.props?.onScroll === 'function') scroller = node
+  })
+  assert.ok(scroller, 'the transcript scroller reports its scroll position')
+  const scrollBox = scroller.props.ref
+  assert.ok(scrollBox && typeof scrollBox === 'object', 'the scroller exposes its element ref')
+  const listNode = { scrollTop: 0, scrollHeight: 5000, clientHeight: 400 }
+  scrollBox.current = listNode
+  // Let the effect run once with the real meeting on screen, so the stub (one
+  // run per hook) has seen the anchor it would otherwise re-anchor from.
+  tree = render()
+  await settleAll()
+  assert.equal(listNode.scrollTop, 5000, 'a reader at the tail is followed to the newest caption')
+  const scrollTo = scrollTop => {
+    listNode.scrollTop = scrollTop
+    scroller.props.onScroll({ currentTarget: listNode })
+  }
+  const captionsBefore = engineState.captions
+  engineState.captions = [
+    ...captionsBefore,
+    { id: 's0004', seq: 4, t0: 10, t1: 12, text: 'Fourth line', lang: 'en', translations: {} },
+  ]
+  scrollTo(100)
+  tree = render()
+  await settleAll()
+  assert.equal(listNode.scrollTop, 100, 'a reader who scrolled up is not pulled to the tail by new captions')
+  scrollTo(5000 - 400 - 30)
+  tree = render()
+  await settleAll()
+  assert.equal(listNode.scrollTop, 5000, 'a reader within 48 px of the end is followed to the tail')
+  engineState.captions = captionsBefore
+  scrollBox.current = null
+  tree = render()
+  await settle()
 
   // A re-cut is a child of its original, not a library row. The action bar pair
   // carries the switch, and the re-cut is addressed by its composite id.
@@ -519,17 +608,37 @@ try {
   assert.ok(refineRequest, 'the refine button posts a request')
   assert.equal(JSON.parse(refineRequest.body).id, recutId, 'the refine request names the saved meeting')
 
-  // An action that cannot run keeps its slot, disabled with the reason on hover.
+  // An action that cannot run keeps its slot, disabled with the reason on hover
+  // and for assistive technology; activating it anyway says the reason once.
   // Refinement is gated by the `refine` setting /state reports (not by a Whisper file).
   engineState.refine = false
   tree = render()
   await settle()
   tree = render()
-  const refineButton = buttons(tree).find(item => textOf(item).trim() === 'refine')
+  const refineButton = buttons(tree).find(item => item.props?.key === 'refine')
   assert.ok(refineButton, 'the refine slot survives a disabled setting')
   assert.equal(refineButton.props['aria-disabled'], 'true', 'the refine slot is disabled')
   assert.equal(refineButton.props.title, 'reasonRefineOff', 'the disabled slot explains itself')
-  assert.equal(refineButton.props.onClick, undefined, 'a disabled slot does nothing')
+  assert.ok(refineButton.props['aria-describedby'], 'the disabled slot points at its reason')
+  const described = refineButton.children.find(
+    child => child && child.props?.id === refineButton.props['aria-describedby'],
+  )
+  assert.equal(textOf(described).trim(), 'reasonRefineOff', 'the described reason is rendered for screen readers')
+  const refinePostsBefore = fetchBodies.filter(call => call.path === '/refine').length
+  assert.equal(typeof refineButton.props.onClick, 'function', 'a disabled slot still listens, to explain itself')
+  refineButton.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) }, target: {} })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.equal(
+    fetchBodies.filter(call => call.path === '/refine').length,
+    refinePostsBefore,
+    'explaining a blocked action posts nothing',
+  )
+  const blockedNotice = []
+  walk(tree, node => {
+    if (node.type === 'span' && node.props?.key === 'blockedAction') blockedNotice.push(textOf(node).trim())
+  })
+  assert.deepEqual(blockedNotice, ['reasonRefineOff ×'], 'a disabled control says its reason once on the notice board')
   engineState.refine = true
 
   // Minutes requested while viewing the re-cut must name the re-cut, not the
@@ -559,10 +668,25 @@ try {
   assert.ok(minutesRequest, 'the minutes button posts a request')
   assert.equal(JSON.parse(minutesRequest.body).id, recutId, 'the minutes request names the re-cut')
   tree = render()
-  const pendingMinutesButton = buttons(tree).find(item => textOf(item).trim() === 'minutesGenerating')
-  assert.ok(pendingMinutesButton, 'the clicked minutes button switches label before the engine poll catches up')
+  const pendingMinutesButton = buttons(tree).find(item => item.props?.key === 'generate')
+  assert.ok(pendingMinutesButton, 'the clicked minutes button keeps its slot')
+  assert.ok(
+    textOf(pendingMinutesButton).includes('minutesGenerating'),
+    'the clicked minutes button switches label before the engine poll catches up',
+  )
   assert.equal(pendingMinutesButton.props['aria-disabled'], 'true', 'local pending disables it immediately')
-  assert.equal(pendingMinutesButton.props.onClick, undefined)
+  const minutesPostsBefore = fetchBodies.filter(call => call.path === '/minutes/generate').length
+  pendingMinutesButton.props.onClick({
+    currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
+    target: {},
+  })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(
+    fetchBodies.filter(call => call.path === '/minutes/generate').length,
+    minutesPostsBefore,
+    'a disabled minutes button posts nothing',
+  )
+  tree = render()
 
   click(tree, 'openOriginal')
   tree = render()
@@ -657,9 +781,29 @@ try {
     buttons(tree).some(item => textOf(item).trim() === 'libraryReset'),
     'reset appears once a filter is active',
   )
-  click(tree, 'libraryReset')
+  // A refused search is an error line, never an empty "no match".
+  searchFails = true
+  const projectFilter = controls(
+    tree,
+    node => node.type === 'select' && node.props?.['aria-label'] === 'libraryProject',
+  )[0]
+  change(projectFilter, 'Roadmap')
   tree = render()
-  await settle()
+  await settleAll()
+  tree = render()
+  await settleAll()
+  tree = render()
+  assert.ok(textOf(tree).includes('librarySearchFailed'), 'a refused search is reported as an error')
+  assert.equal(textOf(tree).includes('libraryNoMatch'), false, 'a refused search is not shown as "no match"')
+  searchFails = false
+  click(tree, 'libraryReset')
+  // Reset clears the field at once; the debounced query follows after its window.
+  tree = render()
+  hooks.ran.clear()
+  runEffects()
+  await new Promise(resolve => setTimeout(resolve, 300))
+  tree = render()
+  await settleAll()
   tree = render()
   assert.equal(
     controls(tree, node => node.props?.placeholder === 'librarySearchPlaceholder')[0].props.value,
@@ -670,11 +814,23 @@ try {
   // Export: the menu offers four formats; each downloads through the bearer header.
   click(tree, 'exportMenu')
   tree = render()
-  const exportItems = buttons(tree).filter(item => item.props?.role === 'menuitem')
+  const exportToggle = buttons(tree).find(item => textOf(item).trim() === 'exportMenu')
+  assert.equal(exportToggle.props['aria-expanded'], 'true', 'the export toggle is expanded')
+  const exportGroups = []
+  walk(tree, node => {
+    if (node.props?.role === 'group' && node.props?.id === exportToggle.props['aria-controls']) exportGroups.push(node)
+  })
+  assert.equal(exportGroups.length, 1, 'the expanded toggle controls the format group')
+  const exportItems = buttons(exportGroups[0])
+  assert.equal(
+    buttons(tree).some(item => item.props?.role === 'menuitem'),
+    false,
+    'the export disclosure does not claim to be a menu',
+  )
   assert.deepEqual(
     exportItems.map(item => textOf(item).trim()),
     ['exportMd', 'exportJson', 'exportSrt', 'exportTxt'],
-    'the export menu offers Markdown, JSON, SRT and plain text',
+    'the export group offers Markdown, JSON, SRT and plain text',
   )
   const anchorCount = anchors.length
   exportItems[0].props.onClick()
@@ -687,14 +843,41 @@ try {
   assert.equal(anchors.at(-1).download, 'weekly.md', 'the file takes the Content-Disposition name')
   tree = render()
   assert.equal(
-    buttons(tree).some(item => item.props?.role === 'menuitem'),
+    buttons(tree).some(item => textOf(item).trim() === 'exportMd'),
     false,
-    'the export menu closes after a choice',
+    'the export disclosure closes after a choice',
   )
 
-  // Metadata editor: chips for tags, Enter commits a draft chip, Save PATCHes the engine.
+  // Metadata editor: it opens directly under the row being edited and is
+  // scrolled into view, so clicking Edit on a low row changes something visible.
+  const editorScrolls = []
+  const editorNode = { scrollIntoView: options => editorScrolls.push(options) }
+  documentIds.set('dshm-info-editor', editorNode)
   click(tree, 'editInfo')
   tree = render()
+  await settleAll()
+  // The row and its editor are siblings in one fragment: nothing sits between them.
+  const rowFragment = []
+  walk(tree, node => {
+    if (node.type === 'Fragment' && (node.children ?? []).some(child => child?.props?.id === 'dshm-info-editor'))
+      rowFragment.push(node)
+  })
+  assert.equal(rowFragment.length, 1, 'the editor is rendered')
+  assert.equal(rowFragment[0].children.length, 2, 'the fragment holds exactly the row and its editor')
+  assert.ok(
+    buttons(rowFragment[0].children[0]).some(item => item.props?.key === `edit-${originalId}`),
+    'the editor follows its library row',
+  )
+  assert.equal(
+    rowFragment[0].children[1].props.id,
+    'dshm-info-editor',
+    'nothing renders between the row and its editor',
+  )
+  assert.deepEqual(
+    editorScrolls.map(options => options.block),
+    ['nearest'],
+    'opening the editor scrolls it into view',
+  )
   const titleInput = controls(tree, node => node.props?.placeholder === 'infoTitlePlaceholder')[0]
   const projectInput = controls(tree, node => node.props?.placeholder === 'infoProjectPlaceholder')[0]
   const tagInput = controls(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'infoTags')[0]
@@ -744,6 +927,55 @@ try {
   await settle()
   tree = render()
   const recognitionText = textOf(tree)
+  // The page behind the modal is inert while the dialog is open.
+  let contentWrapper = null
+  walk(tree, node => {
+    if (node.type === 'div' && node.props?.inert !== undefined && !node.props?.role) contentWrapper = node
+  })
+  assert.ok(contentWrapper, 'the page content is marked inert behind the modal')
+  // Every number field is named after its row and commits on blur, so clearing it does not snap to the minimum.
+  const refineLimit = controls(tree, node => node.type === 'input' && node.props?.type === 'number')[0]
+  assert.equal(refineLimit.props['aria-label'], 'refineMax', 'a number field is named after its row')
+  assert.equal(refineLimit.props.onChange, undefined, 'a number field does not save per keystroke')
+  assert.equal(typeof refineLimit.props.onBlur, 'function', 'a number field commits on blur')
+  const refineToggle = []
+  walk(tree, node => {
+    if (node.type === 'label' && textOf(node).includes('refineLabel'))
+      walk(node, child => {
+        if (child.type === 'input' && child.props?.type === 'checkbox') refineToggle.push(child)
+      })
+  })
+  settingsFailNext = true
+  refineToggle[0].props.onChange({ target: { checked: true } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  await settle()
+  tree = render()
+  assert.ok(textOf(tree).includes('settingsSaveFailed'), 'a refused settings save is reported on the notice board')
+  // The raw engine answer is the tooltip on a notice's text.
+  const noticeTitle = key => {
+    let title
+    walk(tree, node => {
+      if (node.type === 'span' && node.props?.key === key)
+        walk(node, child => {
+          if (child !== node && child.type === 'span' && child.props?.title !== undefined) title = child.props.title
+        })
+    })
+    return title
+  }
+  assert.equal(
+    noticeTitle('settingsNotice'),
+    'bad-setting',
+    'the raw engine answer stays available as the notice tooltip',
+  )
+  const refineToggleAfter = []
+  walk(tree, node => {
+    if (node.type === 'label' && textOf(node).includes('refineLabel'))
+      walk(node, child => {
+        if (child.type === 'input' && child.props?.type === 'checkbox') refineToggleAfter.push(child)
+      })
+  })
+  assert.equal(refineToggleAfter[0].props.checked, false, 'the refused value rolls back to what the engine holds')
   const engineRadios = controls(tree, node => node.props?.type === 'radio' && node.props?.name === 'asrEngine')
   assert.deepEqual(
     engineRadios.map(node => node.props.value),
@@ -776,6 +1008,105 @@ try {
   refinePrompt.props.onBlur({ target: { value: 'People: Zhang, Li.' } })
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(settingsPayload.refinePrompt, 'People: Zhang, Li.', 'the refinement prompt is saved on blur')
+
+  // Closing with a field still focused must not lose its last edit: Escape blurs
+  // the focused control first (which flushes its save), then closes and puts
+  // focus back on the Settings button.
+  let dialog = null
+  walk(tree, node => {
+    if (node.props?.role === 'dialog' && node.props?.['aria-modal'] === 'true') dialog = node
+  })
+  assert.ok(dialog, 'the settings dialog is a modal dialog')
+  const promptNow = controls(
+    tree,
+    node => node.type === 'textarea' && node.props?.['aria-label'] === 'refinePromptLabel',
+  )[0]
+  let blurred = 0
+  let focused = 0
+  globalThis.document.activeElement = {
+    blur: () => {
+      blurred += 1
+      promptNow.props.onBlur({ target: { value: 'Typed, then Escape' } })
+    },
+  }
+  const settingsButton = buttons(tree).find(item => textOf(item).trim() === 'settings')
+  settingsButton.props.ref.current = {
+    focus: () => {
+      focused += 1
+    },
+  }
+  dialog.props.onKeyDown({ key: 'Escape' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  await settle()
+  tree = render()
+  assert.equal(blurred, 1, 'the focused field is blurred before the dialog unmounts')
+  assert.equal(settingsPayload.refinePrompt, 'Typed, then Escape', 'its pending save was flushed by that blur')
+  assert.equal(
+    buttons(tree).some(item => item.props?.role === 'dialog'),
+    false,
+    'the dialog is gone',
+  )
+  assert.equal(controls(tree, node => node.props?.role === 'dialog').length, 0, 'no dialog remains in the tree')
+  assert.equal(focused, 1, 'focus returns to the Settings button')
+  globalThis.document.activeElement = null
+  settingsButton.props.ref.current = null
+  let inertAfter = []
+  walk(tree, node => {
+    if (node.type === 'div' && node.props?.inert !== undefined) inertAfter.push(node)
+  })
+  assert.equal(inertAfter.length, 0, 'the page content is interactive again once the dialog is closed')
+
+  // A running re-cut blocks Start and names itself in the status line; a
+  // refused start shows the engine's code in words, and an unknown code as detail.
+  engineState.recutting = true
+  tree = render()
+  await settle()
+  tree = render()
+  const recordBusy = buttons(tree).find(item => textOf(item).trim().startsWith('start'))
+  assert.equal(recordBusy.props.title, 'reasonRecutting', 'a running re-cut blocks Start with its reason')
+  assert.ok(textOf(tree).includes('reasonRecutting'), 'the status line names the running job instead of idle')
+  engineState.recutting = false
+  tree = render()
+  await settle()
+  tree = render()
+  startAnswer = 'recutting'
+  click(tree, 'start')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    textOf(tree).includes('startFailed') && textOf(tree).includes('reasonRecutting'),
+    'a refused start is explained with the known code in words',
+  )
+  startAnswer = 'engine-restarted-twice'
+  click(tree, 'start')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.equal(
+    noticeTitle('startNotice'),
+    'engine-restarted-twice',
+    'the raw code stays available as the notice tooltip',
+  )
+
+  // The missing-model banner offers the way out: its button opens Settings on the Models tab.
+  engineState.recognition = { engine: 'sensevoice', ready: false, reason: 'no-model', baseUrl: '', model: '' }
+  tree = render()
+  await settle()
+  tree = render()
+  click(tree, 'openSettings')
+  tree = render()
+  await settle()
+  tree = render()
+  assert.ok(
+    buttons(tree).some(item => item.props?.key === 'models' && item.props?.['aria-current'] === 'page'),
+    'the banner opens Settings on the Models tab',
+  )
+  engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
+  // Back to the recognition tab for the server-field steps that follow.
+  click(tree, 'tabRecognition')
+  tree = render()
+  await settle()
+  tree = render()
 
   // Switching to the HTTP engine reveals the server fields and the connection test.
   engineRadios[1].props.onChange({})
@@ -852,7 +1183,7 @@ try {
     'the banner does not promise the 232 MB model under the HTTP engine',
   )
   assert.ok(notReadyText.includes('engineBadgeHttp'), 'the engine chip names the OpenAI-compatible engine')
-  const recordButton = buttons(tree).find(item => textOf(item).trim() === 'start')
+  const recordButton = buttons(tree).find(item => textOf(item).trim().startsWith('start'))
   assert.equal(recordButton.props['aria-disabled'], 'true', 'start is blocked while recognition is not ready')
   assert.equal(recordButton.props.title, 'reasonNoVadModel', 'the blocked start button explains itself')
   engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
@@ -1023,6 +1354,41 @@ try {
     'the microphone menu lists both microphone speakers',
   )
   assert.ok(!textOf(popover).includes('remoteSpeaker'), 'the microphone menu does not mix in remote speakers')
+  assert.ok(
+    buttons(popover).some(item => item.props?.autoFocus === true),
+    'focus moves into the popover when it opens',
+  )
+  // Escape closes it; a chip near the right edge of the panel is clamped inside the panel, not the window.
+  popover.props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  tree = render()
+  assert.equal(
+    buttons(tree).some(item => item.props?.key === 'rename'),
+    false,
+    'Escape closes the speaker popover',
+  )
+  const speakerChip = buttons(tree).find(item => textOf(item).trim() === 'micSpeaker')
+  speakerChip.props.onClick({
+    currentTarget: {
+      getBoundingClientRect: () => ({ left: 300, bottom: 200, right: 420 }),
+      closest: () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, right: 360, bottom: 600 }) }),
+    },
+    target: {},
+  })
+  tree = render()
+  popover = null
+  walk(tree, node => {
+    if (node.props?.style?.zIndex === 31) popover = node
+  })
+  assert.ok(popover, 'the popover reopens')
+  assert.equal(popover.props.style.left, 360 - 250 - 8, 'the popover is clamped to the page panel right edge')
+  popover.props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  tree = render()
+  speakerChip.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) }, target: {} })
+  tree = render()
+  popover = null
+  walk(tree, node => {
+    if (node.props?.style?.zIndex === 31) popover = node
+  })
   click(popover, 'renameSpeaker')
   tree = render()
   await settle()
@@ -1231,9 +1597,15 @@ try {
   await settle()
   tree = render()
   recutButton = buttons(tree).find(item => item.props?.key === 'recut')
-  assert.equal(textOf(recutButton).trim(), 'recutting', 'the busy label shows before the engine answers')
+  assert.ok(textOf(recutButton).trim().startsWith('recutting'), 'the busy label shows before the engine answers')
   assert.equal(recutButton.props['aria-disabled'], 'true', 'the re-cut button locks while the POST is in flight')
-  assert.equal(recutButton.props.onClick, undefined, 'a busy re-cut button does not start another request')
+  // A busy button keeps an onClick that only explains why it is blocked.
+  if (typeof recutButton.props.onClick === 'function') recutButton.props.onClick({ stopPropagation() {} })
+  assert.ok(
+    !fetchCalls.slice(-1)[0]?.includes('POST /recut') ||
+      fetchCalls.filter(call => call === 'POST /recut').length === beforeRecutCalls + 1,
+    'a busy re-cut button does not start another request',
+  )
   assert.equal(
     fetchCalls.filter(call => call === 'POST /recut').length - beforeRecutCalls,
     1,

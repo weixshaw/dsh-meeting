@@ -59,20 +59,31 @@ export function meetingDate(id, startedAt) {
   )
 }
 
-/** Short date and clock time for a list row, in the viewer's locale; the raw id when nothing parses. */
-export function meetingDateLabel(id, startedAt) {
+/**
+ * The locale dates are formatted in: the DSH page's own `<html lang>` when it
+ * sets one, else the browser's preferred language (what `undefined` would use).
+ */
+export function uiLocale() {
+  const document_ = typeof document !== 'undefined' ? document : null
+  const nav = typeof navigator !== 'undefined' ? navigator : null
+  const lang = document_ && document_.documentElement ? String(document_.documentElement.lang ?? '').trim() : ''
+  return lang || (nav && (nav.language || (nav.languages && nav.languages[0]))) || undefined
+}
+
+/** Short date and clock time for a list row, in the given locale; the raw id when nothing parses. */
+export function meetingDateLabel(id, startedAt, locale) {
   const when = meetingDate(id, startedAt)
   if (!when) return { date: String(id ?? ''), time: '', fallback: true }
   return {
-    date: when.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
-    time: when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    date: when.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }),
+    time: when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
     fallback: false,
   }
 }
 
 /** A date-based title for a meeting nobody has named yet. */
-export function meetingFallbackTitle(id, startedAt) {
+export function meetingFallbackTitle(id, startedAt, locale) {
   const when = meetingDate(id, startedAt)
   if (!when) return String(id ?? '')
-  return when.toLocaleString(undefined, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return when.toLocaleString(locale, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }

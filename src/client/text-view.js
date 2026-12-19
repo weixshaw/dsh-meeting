@@ -199,7 +199,8 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
               margin: '12px 0',
               border: `1px solid ${theme.border1}`,
               borderRadius: 6,
-              overflow: 'hidden',
+              overflowX: 'auto',
+              overflowY: 'hidden',
             },
           },
           rows.map((row, index) => {
@@ -213,7 +214,7 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
                 key: index,
                 style: {
                   display: 'grid',
-                  gridTemplateColumns: `repeat(${cells.length}, minmax(0,1fr))`,
+                  gridTemplateColumns: `repeat(${cells.length}, minmax(96px, 1fr))`,
                   gap: 10,
                   borderBottom: index < rows.length - 1 ? `1px solid ${theme.border1}` : 'none',
                   background: index === 0 ? theme.surface : 'transparent',
@@ -247,17 +248,18 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
         out.push(h('div', { key: key++, style: { height: 8 } }))
         continue
       }
+      // Real heading elements, one level down from the page's own title.
       if (line.startsWith('# '))
         out.push(
-          h('div', { key: key++, style: heading(type.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
+          h('h2', { key: key++, style: heading(type.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
         )
       else if (line.startsWith('## '))
         out.push(
-          h('div', { key: key++, style: heading(type.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
+          h('h3', { key: key++, style: heading(type.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
         )
       else if (line.startsWith('### '))
         out.push(
-          h('div', { key: key++, style: heading(type.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
+          h('h4', { key: key++, style: heading(type.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
         )
       else if (line.startsWith('> '))
         out.push(

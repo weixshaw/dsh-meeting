@@ -298,19 +298,25 @@
       Number(match[6]),
     )
   }
-  function meetingDateLabel(id, startedAt) {
+  function uiLocale() {
+    const document_ = typeof document !== 'undefined' ? document : null
+    const nav = typeof navigator !== 'undefined' ? navigator : null
+    const lang = document_ && document_.documentElement ? String(document_.documentElement.lang ?? '').trim() : ''
+    return lang || (nav && (nav.language || (nav.languages && nav.languages[0]))) || void 0
+  }
+  function meetingDateLabel(id, startedAt, locale) {
     const when = meetingDate(id, startedAt)
     if (!when) return { date: String(id ?? ''), time: '', fallback: true }
     return {
-      date: when.toLocaleDateString(void 0, { year: 'numeric', month: 'short', day: 'numeric' }),
-      time: when.toLocaleTimeString(void 0, { hour: '2-digit', minute: '2-digit' }),
+      date: when.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }),
+      time: when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
       fallback: false,
     }
   }
-  function meetingFallbackTitle(id, startedAt) {
+  function meetingFallbackTitle(id, startedAt, locale) {
     const when = meetingDate(id, startedAt)
     if (!when) return String(id ?? '')
-    return when.toLocaleString(void 0, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    return when.toLocaleString(locale, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })
   }
 
   // src/client/i18n.js
@@ -379,12 +385,12 @@
       removeName: '移除',
       speakerPlaceholder: '输入姓名',
       micExpectedSpeakers: '麦克风预计人数',
-      remoteExpectedSpeakers: '远程预计人数',
-      speakerTrackHint: '两条轨分别分组，只计实际讲话的人；0 为自动估计，填了就按这个人数分。',
+      remoteExpectedSpeakers: '系统声音预计人数',
+      speakerTrackHint: '麦克风与系统声音两条轨分别分组，只计实际讲话的人；0 为自动估计，填了就按这个人数分。',
       micSpeaker: '麦克风发言人 {n}',
       remoteSpeaker: '远程端发言人 {n}',
       sourceMic: '麦克风',
-      sourceRemote: '远程',
+      sourceRemote: '系统声音',
       autoLanguage: '自动（会议主导语言）',
       minutesModel: '纪要模型',
       minutesEffort: '纪要思考',
@@ -395,7 +401,7 @@
       effortLow: '低',
       effortHigh: '高',
       effortMax: '最高',
-      showRefined: '精修',
+      showRefined: '显示精修',
       refinedShort: '精',
       libraryEmpty: '还没有保存的会议。',
       librarySearchPlaceholder: '搜索标题、项目、标签或全文…',
@@ -570,9 +576,10 @@
       download: '下载',
       downloading: '下载中',
       translateTargets: '翻译目标',
-      remoteMeetingLabel: '远程会议（采集电脑内部声音）',
-      remoteMeetingHint: '开启后电脑输出单独记为远程轨，与麦克风分别识别、分别区分说话人；建议戴耳机。下一场会议生效。',
-      remoteMeetingOn: '远程会议 · 双轨',
+      remoteMeetingLabel: '系统声音（采集电脑内部声音）',
+      remoteMeetingHint:
+        '开启后电脑输出单独记为系统声音轨，与麦克风分别识别、分别区分说话人；建议戴耳机。下一场会议生效。',
+      remoteMeetingOn: '系统声音 · 双轨',
       remoteAudioStarting: '正在准备系统声音采集…首次使用需要允许「音频录制」。',
       remoteAudioReady: '系统声音采集已就绪',
       remoteAudioUnavailable: '此系统不支持系统声音采集（需要 macOS 14.2 或更高版本）。',
@@ -658,6 +665,12 @@
       startFailed: '无法开始会议：{reason}',
       deleteFailed: '删除失败：{reason}',
       dismissNotice: '关闭通知',
+      librarySearchFailed: '搜索失败：引擎没有应答，请稍后重试。',
+      trackSystemTitle: '系统声音轨',
+      trackMicTitle: '麦克风轨',
+      openSettings: '打开设置',
+      failedUnknown: '未知错误（{detail}）',
+      settingsSaveFailed: '设置未能保存：{reason}',
     },
     en: {
       title: 'Meeting',
@@ -726,13 +739,13 @@
       removeName: 'Remove',
       speakerPlaceholder: 'Name',
       micExpectedSpeakers: 'Microphone expected speakers',
-      remoteExpectedSpeakers: 'Remote expected speakers',
+      remoteExpectedSpeakers: 'System audio expected speakers',
       speakerTrackHint:
-        'The two tracks are grouped separately, counting only people who actually speak. 0 = automatic; a value is used as the exact count.',
+        'The microphone and system-audio tracks are grouped separately, counting only people who actually speak. 0 = automatic; a value is used as the exact count.',
       micSpeaker: 'Microphone speaker {n}',
       remoteSpeaker: 'Remote-end speaker {n}',
       sourceMic: 'Microphone',
-      sourceRemote: 'Remote',
+      sourceRemote: 'System audio',
       autoLanguage: 'Auto (meeting language)',
       minutesModel: 'Minutes model',
       minutesEffort: 'Minutes reasoning',
@@ -743,7 +756,7 @@
       effortLow: 'Low',
       effortHigh: 'High',
       effortMax: 'Max',
-      showRefined: 'Refined',
+      showRefined: 'Show refined',
       refinedShort: 'R',
       libraryEmpty: 'No saved meetings yet.',
       librarySearchPlaceholder: 'Search titles, projects, tags or text…',
@@ -798,9 +811,9 @@
       recutAiMissed:
         '{n} original AI corrections were not reapplied in the re-cut (its fresh raw text may already be correct, or the wording did not line up). The original keeps them.',
       recutFailed: 'Re-cut failed',
-      recutNoModel: 'segmentation model missing',
-      recutNoEngine: 'the re-cut component is not ready; download it in Settings',
-      recutNeedsRestart: 'model installed; restart DSH to use it',
+      recutNoModel: 'Segmentation model missing',
+      recutNoEngine: 'The re-cut component is not ready; download it in Settings',
+      recutNeedsRestart: 'Model installed; restart DSH to use it',
       recutHint:
         'Re-segments and re-transcribes the whole recording into the original meeting’s re-cut; a second run replaces it, the original is kept',
       openOriginal: 'Open original',
@@ -925,10 +938,10 @@
       download: 'Download',
       downloading: 'Downloading',
       translateTargets: 'Translation targets',
-      remoteMeetingLabel: 'Remote meeting (capture system audio)',
+      remoteMeetingLabel: 'System audio (capture computer output)',
       remoteMeetingHint:
-        'The computer output is recorded as a separate remote track, transcribed and separated independently from the microphone; headphones recommended. Applies to the next meeting.',
-      remoteMeetingOn: 'Remote meeting · two tracks',
+        'The computer output is recorded as a separate system-audio track, transcribed and separated independently from the microphone; headphones recommended. Applies to the next meeting.',
+      remoteMeetingOn: 'System audio · two tracks',
       remoteAudioStarting: 'Preparing system audio capture… the first use asks for Audio Recording permission.',
       remoteAudioReady: 'System audio capture is ready',
       remoteAudioUnavailable: 'System audio capture is not available on this OS (macOS 14.2 or later is required).',
@@ -963,7 +976,7 @@
       retryTranslate: 'Retry failed',
       retranslate: 'Retranslate',
       retranslateRunning: 'Retranslating {done}/{total}',
-      retranslateCancel: 'Cancel',
+      retranslateCancel: 'Cancel retranslation',
       retranslateFailed: '{n} retranslations failed',
       retranslateMissing: '{n} lines without a translation',
       retranslateModel: 'Retranslate model',
@@ -976,49 +989,55 @@
       retranslateHint:
         'A newly added language is not backfilled automatically; use Retranslate to cover the whole meeting.',
       retranslateNote: 'Retranslation did not start: {reason}',
-      retranslateRecording: 'the meeting is still being recorded',
-      retranslateNothing: 'no captions to retranslate',
-      retranslateNoTargets: 'pick a translation target first',
-      retranslateAlready: 'a retranslation is already running',
+      retranslateRecording: 'The meeting is still being recorded',
+      retranslateNothing: 'No captions to retranslate',
+      retranslateNoTargets: 'Pick a translation target first',
+      retranslateAlready: 'A retranslation is already running',
       engineOfflineHint:
         'The engine is not running, so models cannot be downloaded. Check engine.log in the plugin folder; for a source-directory install, run pnpm install --prod there first.',
       overlayOn: 'Floating captions on',
       overlayOff: 'Floating captions off',
       engineLabel: 'Engine 127.0.0.1:{port}',
-      reasonOff: 'refinement is off',
-      reasonNoModel: 'refinement model or server unavailable',
-      reasonTooLong: 'meeting is {minutes} min, over the {max} min limit',
-      reasonFailed: 'refinement failed',
+      reasonOff: 'Refinement is off',
+      reasonNoModel: 'Refinement model or server unavailable',
+      reasonTooLong: 'Meeting is {minutes} min, over the {max} min limit',
+      reasonFailed: 'Refinement failed',
       refineHint: 'Re-recognise and refine the meeting on screen with a second pass; saved meetings work too',
       refineNote: 'Refinement did not start: {reason}',
       refineDone: 'Refined {id}',
       refineDoneCurrent: 'Refined',
       refiningOn: 'Refining {id} {n}%',
-      refineAlready: 'a refinement is already running',
-      refineRecording: 'the meeting is still being recorded',
-      refineNoModel: 'the refinement model or server is unavailable',
-      refineNoAudio: 'this meeting has no recording',
-      refineNoCaptions: 'no captions to refine',
-      refineNoMeeting: 'meeting not found',
+      refineAlready: 'A refinement is already running',
+      refineRecording: 'The meeting is still being recorded',
+      refineNoModel: 'The refinement model or server is unavailable',
+      refineNoAudio: 'This meeting has no recording',
+      refineNoCaptions: 'No captions to refine',
+      refineNoMeeting: 'Meeting not found',
       refineFailed: 'refinement failed',
-      reasonRecording: 'recording; available after it stops',
-      reasonRefining: 'refinement is running',
-      reasonDiarizing: 'speaker separation is running',
-      reasonRecutting: 'a re-cut is running',
-      reasonRefineOff: 'refinement is off (enable it in Settings)',
-      reasonNoDiarization: 'speaker model or runtime is missing (download it in Settings)',
-      reasonNoCaptions: 'no captions yet',
-      reasonGenerating: 'minutes are being generated',
-      reasonNoMinutes: 'no minutes yet',
-      reasonBusy: 'a job is running',
-      reasonOffline: 'engine is not running',
-      reasonNoCoreModel: 'speech recognition model is missing',
-      reasonNoVadModel: 'speech segmentation model is missing',
-      reasonNoAsrUrl: 'the transcription server address is not set',
-      reasonSelectMeetings: 'select meetings first',
-      startFailed: 'could not start the meeting: {reason}',
-      deleteFailed: 'could not delete: {reason}',
+      reasonRecording: 'Recording; available after it stops',
+      reasonRefining: 'Refinement is running',
+      reasonDiarizing: 'Speaker separation is running',
+      reasonRecutting: 'A re-cut is running',
+      reasonRefineOff: 'Refinement is off (enable it in Settings)',
+      reasonNoDiarization: 'Speaker model or runtime is missing (download it in Settings)',
+      reasonNoCaptions: 'No captions yet',
+      reasonGenerating: 'Minutes are being generated',
+      reasonNoMinutes: 'No minutes yet',
+      reasonBusy: 'A job is running',
+      reasonOffline: 'Engine is not running',
+      reasonNoCoreModel: 'Speech recognition model is missing',
+      reasonNoVadModel: 'Speech segmentation model is missing',
+      reasonNoAsrUrl: 'The transcription server address is not set',
+      reasonSelectMeetings: 'Select meetings first',
+      startFailed: 'Could not start the meeting: {reason}',
+      deleteFailed: 'Could not delete: {reason}',
       dismissNotice: 'Dismiss notification',
+      librarySearchFailed: 'Search failed: the engine did not answer. Try again later.',
+      trackSystemTitle: 'System audio track',
+      trackMicTitle: 'Microphone track',
+      openSettings: 'Open settings',
+      failedUnknown: 'Unknown error ({detail})',
+      settingsSaveFailed: 'Settings could not be saved: {reason}',
     },
     ja: {
       title: '会議',
@@ -1031,7 +1050,7 @@
       stop: '停止',
       copyTranscript: '文字起こしをコピー',
       copyMinutes: '議事録をコピー',
-      refine: '精修',
+      refine: '再認識',
       transcript: '文字起こし',
       minutes: '議事録',
       library: 'ライブラリ',
@@ -1085,13 +1104,13 @@
       removeName: '削除',
       speakerPlaceholder: '名前',
       micExpectedSpeakers: 'マイクの想定人数',
-      remoteExpectedSpeakers: 'リモートの想定人数',
+      remoteExpectedSpeakers: 'システム音声の想定人数',
       speakerTrackHint:
-        '2 本のトラックを別々に分けます。数えるのは実際に話した人だけです。0 は自動、値を入れるとその人数で分けます。',
+        'マイクとシステム音声の 2 本のトラックを別々に分けます。数えるのは実際に話した人だけです。0 は自動、値を入れるとその人数で分けます。',
       micSpeaker: 'マイク側話者 {n}',
       remoteSpeaker: 'リモート話者 {n}',
       sourceMic: 'マイク',
-      sourceRemote: 'リモート',
+      sourceRemote: 'システム音声',
       autoLanguage: '自動（会議の言語）',
       minutesModel: '議事録モデル',
       minutesEffort: '議事録の思考',
@@ -1102,8 +1121,8 @@
       effortLow: '低',
       effortHigh: '高',
       effortMax: '最高',
-      showRefined: '精修',
-      refinedShort: '精',
+      showRefined: '再認識文を表示',
+      refinedShort: '再',
       libraryEmpty: '保存された会議はまだありません。',
       librarySearchPlaceholder: 'タイトル・プロジェクト・タグ・本文を検索…',
       libraryProject: 'プロジェクト',
@@ -1145,7 +1164,7 @@
       backToCurrent: '現在に戻る',
       badgeMinutes: '議事録',
       badgeMinutesRecut: '再分割版に議事録があります',
-      badgeRefined: '精修',
+      badgeRefined: '再認識',
       badgeSpeaker: '話者',
       badgeRecut: '再分割',
       badgeTranslated: '翻訳',
@@ -1251,12 +1270,12 @@
       recognitionStatus: '状態：{status}',
       engineBadgeHttp: 'OpenAI 互換 · {model}',
       engineModelAuto: '自動選択',
-      refineSection: '精修',
-      refineLabel: '会議後の再認識による精修',
+      refineSection: '再認識',
+      refineLabel: '会議後の再認識',
       refineSettingHint:
-        '「精修」ボタンで現在または保存済みの会議を再認識できます。OpenAI 互換エンジンでは同じサーバーを使います。',
-      refineMax: '精修の上限（分）',
-      refinePromptLabel: '精修プロンプト',
+        '「再認識」ボタンで現在または保存済みの会議を再認識して整えます。OpenAI 互換エンジンでは同じサーバーを使います。',
+      refineMax: '再認識の上限（分）',
+      refinePromptLabel: '再認識プロンプト',
       refinePromptHint: '文脈・人名・用語・修正要件。再認識のたびに送ります。',
       refinePromptPlaceholder:
         '製品レビューの会議です。参加者：張明、李娜。\n用語：Qwen3-ASR、VAD、再分割。\n同音異字を直し、人名の表記を統一してください。事実・数字は変えないでください。',
@@ -1283,10 +1302,10 @@
       download: 'ダウンロード',
       downloading: 'ダウンロード中',
       translateTargets: '翻訳先',
-      remoteMeetingLabel: 'リモート会議（システム音声を取得）',
+      remoteMeetingLabel: 'システム音声（PC の出力音声を取得）',
       remoteMeetingHint:
-        'PC の出力音声をリモート用トラックとして別に録音し、マイクとは別々に文字起こし・話者分離します。ヘッドホン推奨。次回の会議から有効です。',
-      remoteMeetingOn: 'リモート会議 · 2 トラック',
+        'PC の出力音声をシステム音声トラックとして別に録音し、マイクとは別々に文字起こし・話者分離します。ヘッドホン推奨。次回の会議から有効です。',
+      remoteMeetingOn: 'システム音声 · 2 トラック',
       remoteAudioStarting: 'システム音声の取得を準備中… 初回は「音声の録音」の許可が必要です。',
       remoteAudioReady: 'システム音声の取得準備完了',
       remoteAudioUnavailable: 'この OS ではシステム音声を取得できません（macOS 14.2 以降が必要です）。',
@@ -1311,8 +1330,8 @@
       missingVad: '音声区分モデルがありません',
       missingVadHint: 'OpenAI 互換エンジンでも音声の区分に必要です。設定からダウンロードしてください（約 2 MB）。',
       diarizing: '話者を分離中…',
-      refiningProgress: '精修中 {n}%',
-      skipped: '精修なし：{reason}',
+      refiningProgress: '再認識中 {n}%',
+      skipped: '再認識なし：{reason}',
       speaker: '話者 {n}',
       segments: '{n} 件',
       translatingPending: '翻訳を補完中 · 残り {n} 件',
@@ -1320,7 +1339,7 @@
       retryTranslate: '失敗を再試行',
       retranslate: '再翻訳',
       retranslateRunning: '再翻訳中 {done}/{total}',
-      retranslateCancel: '中止',
+      retranslateCancel: '再翻訳を中止',
       retranslateFailed: '再翻訳に失敗 {n} 件',
       retranslateMissing: '未翻訳 {n} 行',
       retranslateModel: '再翻訳モデル',
@@ -1341,27 +1360,27 @@
       overlayOn: 'フローティング字幕オン',
       overlayOff: 'フローティング字幕オフ',
       engineLabel: 'エンジン 127.0.0.1:{port}',
-      reasonOff: '精修がオフです',
-      reasonNoModel: '精修モデルまたはサーバーが利用できません',
+      reasonOff: '再認識がオフです',
+      reasonNoModel: '再認識モデルまたはサーバーが利用できません',
       reasonTooLong: '会議が {minutes} 分で上限 {max} 分を超えています',
-      reasonFailed: '精修に失敗しました',
-      refineHint: '画面上の会議を再認識して精修します。保存済みの会議にも使えます',
-      refineNote: '精修を開始できません：{reason}',
-      refineDone: '{id} を精修しました',
-      refineDoneCurrent: '精修しました',
-      refiningOn: '{id} を精修中 {n}%',
-      refineAlready: '精修タスクが実行中です',
-      refineRecording: '会議中です。終了後に精修できます',
-      refineNoModel: '精修に必要なモデルまたはサーバーが利用できません',
+      reasonFailed: '再認識に失敗しました',
+      refineHint: '画面上の会議を再認識して整えます。保存済みの会議にも使えます',
+      refineNote: '再認識を開始できません：{reason}',
+      refineDone: '{id} を再認識しました',
+      refineDoneCurrent: '再認識しました',
+      refiningOn: '{id} を再認識中 {n}%',
+      refineAlready: '再認識タスクが実行中です',
+      refineRecording: '会議中です。終了後に再認識できます',
+      refineNoModel: '再認識に必要なモデルまたはサーバーが利用できません',
       refineNoAudio: 'この会議には利用できる録音がありません',
-      refineNoCaptions: '精修する字幕がありません',
+      refineNoCaptions: '再認識する字幕がありません',
       refineNoMeeting: '会議が見つかりません',
-      refineFailed: '精修に失敗しました',
+      refineFailed: '再認識に失敗しました',
       reasonRecording: '録音中。終了後に使えます',
-      reasonRefining: '精修中です',
+      reasonRefining: '再認識中です',
       reasonDiarizing: '話者分離中です',
       reasonRecutting: '再分割中です',
-      reasonRefineOff: '精修がオフです（設定で有効にしてください）',
+      reasonRefineOff: '再認識がオフです（設定で有効にしてください）',
       reasonNoDiarization: '話者モデルまたはランタイムがありません（設定からダウンロード）',
       reasonNoCaptions: '字幕はまだありません',
       reasonGenerating: '議事録を生成中です',
@@ -1375,6 +1394,12 @@
       startFailed: '会議を開始できません：{reason}',
       deleteFailed: '削除できません：{reason}',
       dismissNotice: '通知を閉じる',
+      librarySearchFailed: '検索に失敗しました：エンジンが応答しませんでした。後でもう一度お試しください。',
+      trackSystemTitle: 'システム音声トラック',
+      trackMicTitle: 'マイクトラック',
+      openSettings: '設定を開く',
+      failedUnknown: '不明なエラー（{detail}）',
+      settingsSaveFailed: '設定を保存できませんでした：{reason}',
     },
   }
   var fallback = key => key
@@ -1577,7 +1602,8 @@
                 margin: '12px 0',
                 border: `1px solid ${theme.border1}`,
                 borderRadius: 6,
-                overflow: 'hidden',
+                overflowX: 'auto',
+                overflowY: 'hidden',
               },
             },
             rows.map((row, index) => {
@@ -1591,7 +1617,7 @@
                   key: index,
                   style: {
                     display: 'grid',
-                    gridTemplateColumns: `repeat(${cells.length}, minmax(0,1fr))`,
+                    gridTemplateColumns: `repeat(${cells.length}, minmax(96px, 1fr))`,
                     gap: 10,
                     borderBottom: index < rows.length - 1 ? `1px solid ${theme.border1}` : 'none',
                     background: index === 0 ? theme.surface : 'transparent',
@@ -1627,15 +1653,15 @@
         }
         if (line.startsWith('# '))
           out.push(
-            h('div', { key: key++, style: heading(type2.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
+            h('h2', { key: key++, style: heading(type2.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
           )
         else if (line.startsWith('## '))
           out.push(
-            h('div', { key: key++, style: heading(type2.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
+            h('h3', { key: key++, style: heading(type2.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
           )
         else if (line.startsWith('### '))
           out.push(
-            h('div', { key: key++, style: heading(type2.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
+            h('h4', { key: key++, style: heading(type2.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
           )
         else if (line.startsWith('> '))
           out.push(
@@ -1791,6 +1817,39 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     return ttl > 0 && now - at >= ttl
   }
 
+  // src/client/reasons.js
+  var REASON_KEYS = Object.freeze({
+    'meeting-busy': 'reasonBusy',
+    busy: 'reasonBusy',
+    'meeting-recording': 'reasonRecording',
+    'stop the meeting first': 'reasonRecording',
+    recutting: 'reasonRecutting',
+    'already-recutting': 'reasonRecutting',
+    refining: 'reasonRefining',
+    'already-refining': 'refineAlready',
+    diarizing: 'reasonDiarizing',
+    'already-diarizing': 'reasonDiarizing',
+    'models-missing': 'reasonNoCoreModel',
+    'no-model': 'reasonNoModel',
+    'refine-unavailable': 'refineNoModel',
+    'no-vad': 'reasonNoVadModel',
+    'no-url': 'reasonNoAsrUrl',
+    'no-such-meeting': 'refineNoMeeting',
+    'no-captions': 'reasonNoCaptions',
+    'no-audio': 'refineNoAudio',
+    'nothing-to-translate': 'retranslateNothing',
+    'no-targets': 'retranslateNoTargets',
+    'already-running': 'retranslateAlready',
+    'diarization-model-missing': 'diarizeNoModel',
+  })
+  var reasonText = (t, code, fallbackKey = 'reasonBusy') => {
+    const text = String(code ?? '').trim()
+    if (!text) return t(fallbackKey)
+    return REASON_KEYS[text] ? t(REASON_KEYS[text]) : t('failedUnknown', { detail: text })
+  }
+  var statusReason = (t, code, status) =>
+    String(code ?? '').trim() ? reasonText(t, code) : t('failedUnknown', { detail: `HTTP ${status}` })
+
   // src/client/resampler.js
   var RESAMPLE_TAPS = 96
   var RESAMPLE_PHASES = 256
@@ -1916,6 +1975,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     btnSecondary: () => btnSecondary,
     card: () => card,
     chip: () => chip,
+    chipName: () => chipName,
+    chipRemovable: () => chipRemovable,
     disabledStyle: () => disabledStyle,
     field: () => field,
     fieldRow: () => fieldRow,
@@ -1953,7 +2014,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   var mix = (color, percent, base = 'transparent') => `color-mix(in srgb, ${color} ${percent}%, ${base})`
   var COLORS = Object.freeze({
     accent: ACCENT,
-    accentText: mix(ACCENT, 86, T.label),
+    // Pulled well toward the label colour: a dark brick on paper, a light terracotta on ink, ≥ 4.5:1 in both.
+    accentText: mix(ACCENT, 62, T.label),
     accentTint: mix(ACCENT, 11),
     accentLine: mix(ACCENT, 55),
     highlight: mix(T.brand, 16),
@@ -1971,7 +2033,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     warnBg: mix(T.warn, 12),
     errorBg: mix(T.error, 10),
     infoBg: mix(T.label, 5),
-    overlayShadow: mix('CanvasText', 16),
+    // A shadow has to be dark in every theme; a CanvasText mix would glow white on dark.
+    overlayShadow: 'rgba(0,0,0,.28)',
     // Text-view surfaces: body text, card fills, hairlines and jump links.
     text: T.label,
     surface: T.bgLayer1,
@@ -2014,6 +2077,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
 }
 .${PAGE_CLASS} .dshm-hover-soft:hover {
   background: ${COLORS.infoBg};
+}
+.${PAGE_CLASS} .dshm-chipbox:focus-within {
+  border-color: ${T.brand};
 }
 .${PAGE_CLASS} .dshm-btn:hover {
   filter: brightness(0.96);
@@ -2062,9 +2128,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   })
   var optionStyle = Object.freeze({ background: T.bgOverlay, color: T.label })
   var chip = (variant = 'idle') => ({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 4,
+    display: 'inline-block',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    verticalAlign: 'bottom',
     fontSize: type.xs,
     lineHeight: 1.6,
     padding: '1px 8px',
@@ -2072,12 +2141,20 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     border: `1px solid ${T.border1}`,
     color: T.label2,
     background: 'transparent',
-    whiteSpace: 'nowrap',
     ...(variant === 'accent'
       ? { color: COLORS.accentText, borderColor: COLORS.accentLine, background: COLORS.accentTint }
       : {}),
     ...(variant === 'solid' ? { background: T.bgLayer2, color: T.label } : {}),
   })
+  var chipRemovable = (variant = 'solid') => ({
+    ...chip(variant),
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    overflow: 'visible',
+    textOverflow: 'clip',
+  })
+  var chipName = () => ({ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 })
   var btnPrimary = () => ({
     ...buttonBase,
     height: 30,
@@ -2224,6 +2301,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         actions: options.actions,
         ttl: options.ttl,
       })
+      const scrollOptions = block => {
+        const media = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null
+        const reduce = media && media('(prefers-reduced-motion: reduce)').matches
+        return { block, behavior: reduce ? 'auto' : 'smooth' }
+      }
       const engineStore = {
         state: { status: 'offline', captions: [], count: 0 },
         listeners: /* @__PURE__ */ new Set(),
@@ -2781,6 +2863,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         tabActive: tabActive2,
         tabIdle: tabIdle2,
         chip: chip2,
+        chipRemovable: chipRemovable2,
+        chipName: chipName2,
         card: card2,
         label2: label22,
         hint: hint2,
@@ -2795,18 +2879,23 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         ...extra,
       })
       const section = label => h('div', { style: sectionTitle2() }, label)
-      const settingRow = (label, control2, options = {}) =>
-        h(
+      const settingRow = (label, control2, options = {}) => {
+        const named =
+          control2 &&
+          control2.type === 'input' &&
+          control2.props &&
+          control2.props.type === 'number' &&
+          !control2.props['aria-label'] &&
+          typeof label === 'string'
+            ? { ...control2, props: { ...control2.props, 'aria-label': label } }
+            : control2
+        return h(
           'div',
           { key: options.key, style: fieldRow() },
           h('span', { style: label22() }, label),
-          h(
-            'div',
-            { style: { minWidth: 0 } },
-            control2,
-            options.hint ? h('div', { style: hint2() }, options.hint) : null,
-          ),
+          h('div', { style: { minWidth: 0 } }, named, options.hint ? h('div', { style: hint2() }, options.hint) : null),
         )
+      }
       const toggleRow = (label, checked, onchange, options = {}) =>
         h(
           'label',
@@ -2831,8 +2920,18 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           h('span', null, label),
         )
       const divider = () => h('span', { style: { width: 1, height: 18, background: T2.border1, flex: '0 0 auto' } })
+      const visuallyHidden = Object.freeze({
+        position: 'absolute',
+        width: 1,
+        height: 1,
+        overflow: 'hidden',
+        clipPath: 'inset(50%)',
+        whiteSpace: 'nowrap',
+      })
       const actionButton = (label, onClick, options = {}) => {
         const blocked = options.disabled === true
+        const reason = blocked ? (options.reason ?? options.title ?? null) : null
+        const reasonId = reason ? domKey('reason', options.key ?? label) : void 0
         const rest =
           options.size === 'small' ? { ...btnGhost2(), height: 22, fontSize: type2.xs, padding: '0 6px' } : btnGhost2()
         return h(
@@ -2840,17 +2939,55 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           {
             key: options.key,
             type: 'button',
-            onClick: blocked ? void 0 : onClick,
+            onClick: blocked ? (reason && options.onBlocked ? () => options.onBlocked(reason) : void 0) : onClick,
             'aria-disabled': blocked ? 'true' : void 0,
-            title: options.reason ?? options.title ?? options.ariaLabel,
+            'aria-describedby': reasonId,
+            'aria-expanded': options.expanded,
+            'aria-controls': options.controls,
+            title: reason ?? options.title ?? options.ariaLabel,
             'aria-label': options.ariaLabel,
             className: 'dshm-btn',
             style: { ...rest, ...(blocked ? disabledStyle2 : {}) },
           },
           label,
+          reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
         )
       }
       const smallButton = (label, onClick, key) => actionButton(label, onClick, { key, size: 'small' })
+      const trapTabKey = event => {
+        if (event.key !== 'Tab' || typeof event.currentTarget?.querySelectorAll !== 'function') return
+        const focusable = [
+          ...event.currentTarget.querySelectorAll(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter(node => !node.hasAttribute('aria-hidden'))
+        if (focusable.length === 0) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        if (event.shiftKey && (active === first || !event.currentTarget.contains(active))) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+      const tablistKeys = (values, onSelect) => event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        const current = event.target
+        const tabs =
+          typeof event.currentTarget?.querySelectorAll === 'function'
+            ? [...event.currentTarget.querySelectorAll('[role="tab"]')]
+            : []
+        const at = tabs.indexOf(current)
+        if (at < 0) return
+        event.preventDefault()
+        const step = event.key === 'ArrowRight' ? 1 : values.length - 1
+        const next = (at + step) % values.length
+        if (tabs[next] && typeof tabs[next].focus === 'function') tabs[next].focus()
+        onSelect(values[next])
+      }
       const pageTabButton = ({ label, value, active, onSelect }) =>
         h(
           'button',
@@ -2883,15 +3020,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         h('option', { key: 'auto', value: 'auto', style: optionStyle2 }, autoLabel),
         ...LANGS.map(lang => h('option', { key: lang.code, value: lang.code, style: optionStyle2 }, lang.name)),
       ]
-      const numberInput = (value, step, min, max, onchange, commitOnBlur = false) =>
+      const numberInput = (value, step, min, max, onchange, label = '') =>
         h('input', {
           type: 'number',
           step,
           min,
           max,
-          ...(commitOnBlur
-            ? { defaultValue: value, onBlur: event => onchange(Number(event.target.value)) }
-            : { value, onChange: event => onchange(Number(event.target.value)) }),
+          defaultValue: value,
+          'aria-label': label || void 0,
+          onBlur: event => onchange(Number(event.target.value)),
           style: { ...field(), width: 84 },
         })
       const modelRow = ({ t, modelKey, label, note, size, installed, offline, onDownload }) =>
@@ -3414,10 +3551,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         exportOpen,
         onToggleExport,
         onExport,
+        locale,
       }) {
         const info = item.info ?? {}
         const title = meetingTitleOf(item, t('untitled'))
-        const when = meetingDateLabel(item.id, item.startedAt)
+        const when = meetingDateLabel(item.id, item.startedAt, locale)
         const badges = []
         if (item.minutes || item.recutMinutes) {
           badges.push([t('badgeMinutes'), !item.minutes && item.recutMinutes ? t('badgeMinutesRecut') : void 0])
@@ -3492,7 +3630,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   },
                 },
                 h('span', null, when.fallback ? when.date : `${when.date} ${when.time}`),
-                item.durationSeconds ? h('span', null, fmtTime(item.durationSeconds)) : null,
+                // The same clock as the masthead: 12:34, or 1:02:03 past an hour.
+                item.durationSeconds ? h('span', null, fmtElapsed(item.durationSeconds)) : null,
                 h('span', null, t('segments', { n: item.captions })),
                 info.project ? h('span', { style: { color: T2.label } }, info.project) : null,
               ),
@@ -3530,15 +3669,18 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               actionButton(t('exportMenu'), () => onToggleExport(item.id), {
                 key: domKey('export', item.id),
                 title: t('exportMenu'),
-                'aria-expanded': exportOpen,
+                expanded: exportOpen ? 'true' : 'false',
+                controls: domKey('export-menu', item.id),
               }),
             ),
           ),
           exportOpen
             ? h(
                 'div',
+                // A disclosure, not a menu: the toggle carries aria-expanded/aria-controls.
                 {
-                  role: 'menu',
+                  id: domKey('export-menu', item.id),
+                  role: 'group',
                   'aria-label': t('exportMenu'),
                   style: {
                     display: 'flex',
@@ -3553,7 +3695,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     {
                       key: format,
                       type: 'button',
-                      role: 'menuitem',
                       className: 'dshm-btn',
                       onClick: () => onExport(item, format),
                       style: { ...btnSecondary2(), fontSize: type2.xs },
@@ -3574,6 +3715,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onFilter,
         facets,
         searching,
+        searchFailed,
         loaded,
         selected,
         onToggleSelected,
@@ -3582,7 +3724,29 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         exportMenuId,
         onToggleExport,
         onExport,
+        editor,
+        locale,
       }) {
+        const rowWithEditor = item =>
+          h(
+            React.Fragment,
+            { key: item.id },
+            h(LibraryRow, {
+              t,
+              item,
+              locale,
+              snippet: snippets.get(item.id) ?? null,
+              query,
+              selected: selected[item.id],
+              onToggleSelected,
+              onOpen,
+              onEdit,
+              exportOpen: exportMenuId === item.id,
+              onToggleExport,
+              onExport,
+            }),
+            editor && editor.item && editor.item.id === item.id ? h(MeetingInfoEditor, { t, ...editor }) : null,
+          )
         return h(
           'div',
           null,
@@ -3594,31 +3758,22 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             searching,
             count: rows?.length ?? 0,
           }),
-          // A search in flight with nothing to show yet is still loading, not "no match".
-          !loaded || (searching && rows.length === 0)
-            ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
-            : rows.length === 0
-              ? h(
-                  'div',
-                  { style: { ...label22(), padding: space2.xl, textAlign: 'center', lineHeight: 1.7 } },
-                  hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
-                )
-              : rows.map(item =>
-                  h(LibraryRow, {
-                    key: item.id,
-                    t,
-                    item,
-                    snippet: snippets.get(item.id) ?? null,
-                    query,
-                    selected: selected[item.id],
-                    onToggleSelected,
-                    onOpen,
-                    onEdit,
-                    exportOpen: exportMenuId === item.id,
-                    onToggleExport,
-                    onExport,
-                  }),
-                ),
+          searchFailed
+            ? h(
+                'div',
+                { role: 'alert', style: { ...label22(), color: T2.error, padding: space2.md, textAlign: 'center' } },
+                t('librarySearchFailed'),
+              )
+            : // A search in flight with nothing to show yet is still loading, not "no match".
+              !loaded || (searching && rows.length === 0)
+              ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
+              : rows.length === 0
+                ? h(
+                    'div',
+                    { style: { ...label22(), padding: space2.xl, textAlign: 'center', lineHeight: 1.7 } },
+                    hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
+                  )
+                : rows.map(rowWithEditor),
         )
       }
       function MeetingInfoEditor({ t, item, draft, saving, onDraft, onAddTag, onRemoveTag, onSave, onClose }) {
@@ -3626,7 +3781,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         return h(
           'div',
           {
-            key: 'infoEditor',
+            id: EDITOR_ID,
             role: 'group',
             'aria-label': t('editInfo'),
             style: {
@@ -3686,6 +3841,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             h(
               'div',
               {
+                className: 'dshm-chipbox',
                 style: {
                   ...field(),
                   display: 'flex',
@@ -3704,8 +3860,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               ...draft.tags.map((tag, index) =>
                 h(
                   'span',
-                  { key: `${tag}-${index}`, style: { ...chip2('solid'), alignSelf: 'center' } },
-                  tag,
+                  { key: `${tag}-${index}`, style: { ...chipRemovable2(), alignSelf: 'center', maxWidth: '100%' } },
+                  h('span', { style: chipName2() }, tag),
                   h(
                     'button',
                     {
@@ -3754,7 +3910,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   font: 'inherit',
                   fontSize: type2.sm,
                   padding: '0 2px',
-                  outline: 'none',
                 },
               }),
             ),
@@ -3773,6 +3928,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ),
         )
       }
+      const EDITOR_ID = 'dshm-info-editor'
       const tagsPlaceholder = (t, count) => (count === 0 ? t('infoTagsHint') : t('infoTagsAdd'))
       function SpeakerMenu({ t, menu, speakerIds, lookupSpeakerName, onClose, onAssign, onMerge, onRename }) {
         if (!menu) return null
@@ -3805,6 +3961,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             {
               role: 'dialog',
               'aria-label': current == null ? t('speakerUnknown') : labelFor(current),
+              // Focus lives inside the popover while it is open, so Escape reaches it.
+              onKeyDown: event => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation()
+                  close()
+                }
+              },
               style: {
                 position: 'fixed',
                 left: menu.x,
@@ -3832,6 +3995,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   type: 'button',
                   title: t('close'),
                   'aria-label': t('close'),
+                  autoFocus: true,
                   onClick: close,
                   style: {
                     border: 'none',
@@ -3901,8 +4065,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onRequestMinutes,
         onRefreshMinutes,
         onCopyMinutes,
+        onBlocked,
       }) {
         const buttons = []
+        const btn = (label, onClick, options) => actionButton(label, onClick, { onBlocked, ...options })
         if (tab === 'transcript') {
           const diarizeReason = recording
             ? t('reasonRecording')
@@ -3914,7 +4080,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   ? t('reasonRefining')
                   : null
           buttons.push(
-            actionButton(speakerIds.length > 0 ? t('diarizeAgain') : t('diarizeNow'), onDiarize, {
+            btn(speakerIds.length > 0 ? t('diarizeAgain') : t('diarizeNow'), onDiarize, {
               key: 'diarize',
               disabled: diarizeReason !== null,
               reason: diarizeReason,
@@ -3936,7 +4102,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         ? t('reasonRecutting')
                         : null
           buttons.push(
-            actionButton(t('matchVoiceprints'), onMatchVoiceprints, {
+            btn(t('matchVoiceprints'), onMatchVoiceprints, {
               key: 'matchVoiceprints',
               disabled: voiceprintReason !== null,
               reason: voiceprintReason,
@@ -3945,7 +4111,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           )
           if (!recording && supportsDiarize && speakerIds.length > 0) {
             buttons.push(
-              actionButton(t('diarizeDelete'), onAskDeleteDiarization, {
+              btn(t('diarizeDelete'), onAskDeleteDiarization, {
                 key: 'diarizeDelete',
                 disabled: state.diarizing,
                 reason: state.diarizing ? t('reasonDiarizing') : void 0,
@@ -3966,7 +4132,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       ? t('reasonNoCaptions')
                       : null
           buttons.push(
-            actionButton(t('refine'), onRefine, {
+            btn(t('refine'), onRefine, {
               key: 'refine',
               disabled: refineReason !== null,
               reason: refineReason,
@@ -3983,7 +4149,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   ? t('reasonRefining')
                   : null
           buttons.push(
-            actionButton(recutting ? t('recutting') : hasRecut ? t('recut') : t('recutCreate'), onRecut, {
+            btn(recutting ? t('recutting') : hasRecut ? t('recut') : t('recutCreate'), onRecut, {
               key: 'recut',
               disabled: recutReason !== null,
               reason: recutReason,
@@ -3998,7 +4164,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 ? t('retranslateNoTargets')
                 : null
           buttons.push(
-            actionButton(
+            btn(
               retranslateActive
                 ? t('retranslateRunning', { done: retranslate.done || 0, total: retranslate.total || 0 })
                 : t('retranslate'),
@@ -4012,7 +4178,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ),
           )
           buttons.push(
-            actionButton(t('copyTranscript'), onCopyTranscript, {
+            btn(t('copyTranscript'), onCopyTranscript, {
               key: 'copyTranscript',
               disabled: captions.length === 0,
               reason: captions.length === 0 ? t('reasonNoCaptions') : void 0,
@@ -4021,15 +4187,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         } else if (tab === 'minutes') {
           const generatingMinutes = minutesBusy === true || state.minutesGenerating === true
           buttons.push(
-            actionButton(generatingMinutes ? t('minutesGenerating') : t('generateMinutes'), onRequestMinutes, {
+            btn(generatingMinutes ? t('minutesGenerating') : t('generateMinutes'), onRequestMinutes, {
               key: 'generate',
               disabled: generatingMinutes,
               reason: generatingMinutes ? t('reasonGenerating') : void 0,
             }),
           )
-          buttons.push(actionButton(t('refresh'), onRefreshMinutes, { key: 'refresh' }))
+          buttons.push(btn(t('refresh'), onRefreshMinutes, { key: 'refresh' }))
           buttons.push(
-            actionButton(t('copyMinutes'), onCopyMinutes, {
+            btn(t('copyMinutes'), onCopyMinutes, {
               key: 'copyMinutes',
               disabled: !hasMinutes,
               reason: !hasMinutes ? t('reasonNoMinutes') : void 0,
@@ -4193,6 +4359,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
       }
       const mastheadChip = (label, title) => h('span', { title, style: chip2() }, label)
+      const PAGE_TABS = ['transcript', 'minutes', 'library']
       function MeetingMasthead({
         t,
         tab,
@@ -4206,15 +4373,20 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         tracks,
         captionCount,
         engineBadge,
+        hasRefined,
         showRefined,
         onSetShowRefined,
         onStart,
         onStop,
         startReason,
         stopReason,
+        onBlocked,
         onOpenSettings,
+        settingsButtonRef,
       }) {
         const blocked = recording ? stopReason !== null : startReason !== null
+        const reason = blocked ? (recording ? stopReason : startReason) : null
+        const reasonId = reason ? 'dshm-reason-record' : void 0
         return h(
           'div',
           {
@@ -4239,23 +4411,31 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             h('span', { style: { color: recording ? COLORS2.accentText : T2.label2 } }, statusText),
             recording && elapsed != null ? h('span', { style: { ...mono2, color: T2.label } }, elapsed) : null,
             h('span', { style: { flex: 1 } }),
-            // The refined-text switch: a small toggle that reads as pressed.
+            // The refined-text switch exists only once there is refined text to show.
+            hasRefined
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    'aria-pressed': showRefined ? 'true' : 'false',
+                    title: t('showRefined'),
+                    onClick: () => onSetShowRefined(!showRefined),
+                    className: 'dshm-btn',
+                    style: {
+                      ...chip2(showRefined ? 'accent' : 'idle'),
+                      cursor: 'pointer',
+                      font: 'inherit',
+                      height: 22,
+                    },
+                  },
+                  t('showRefined'),
+                )
+              : null,
             h(
               'button',
               {
                 type: 'button',
-                'aria-pressed': showRefined ? 'true' : 'false',
-                title: t('showRefined'),
-                onClick: () => onSetShowRefined(!showRefined),
-                className: 'dshm-btn',
-                style: { ...chip2(showRefined ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit', height: 22 },
-              },
-              t('showRefined'),
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
+                ref: settingsButtonRef,
                 className: 'dshm-btn',
                 title: t('settings'),
                 onClick: onOpenSettings,
@@ -4289,9 +4469,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               {
                 type: 'button',
                 className: 'dshm-btn',
-                title: blocked ? (recording ? stopReason : startReason) : void 0,
+                title: reason ?? void 0,
                 'aria-disabled': blocked ? 'true' : void 0,
-                onClick: blocked ? void 0 : recording ? onStop : onStart,
+                'aria-describedby': reasonId,
+                onClick: blocked
+                  ? reason && onBlocked
+                    ? () => onBlocked(reason)
+                    : void 0
+                  : recording
+                    ? onStop
+                    : onStart,
                 style: recording
                   ? { ...btnSecondary2(), height: 32, borderColor: COLORS2.accentLine, color: COLORS2.accentText }
                   : { ...btnPrimary2(), height: 32 },
@@ -4308,6 +4495,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 },
               }),
               t(recording ? 'stop' : 'start'),
+              reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
             ),
           ),
           h(
@@ -4315,22 +4503,25 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: space2.xs } },
             titleNote ? mastheadChip(titleNote) : null,
             ...(tracks || []).map(track =>
-              mastheadChip(t(track === 'mic' ? 'sourceMic' : 'audioSystem'), t('remoteMeetingLabel')),
+              mastheadChip(
+                t(track === 'mic' ? 'sourceMic' : 'audioSystem'),
+                t(track === 'mic' ? 'trackMicTitle' : 'trackSystemTitle'),
+              ),
             ),
             mastheadChip(t('segments', { n: captionCount })),
             engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
           ),
           h(
             'div',
-            { role: 'tablist', 'aria-label': t('meetingTitle'), style: { display: 'flex', marginTop: space2.sm } },
-            pageTabButton({
-              label: t('transcript'),
-              value: 'transcript',
-              active: tab === 'transcript',
-              onSelect: onSelectTab,
-            }),
-            pageTabButton({ label: t('minutes'), value: 'minutes', active: tab === 'minutes', onSelect: onSelectTab }),
-            pageTabButton({ label: t('library'), value: 'library', active: tab === 'library', onSelect: onSelectTab }),
+            {
+              role: 'tablist',
+              'aria-label': t('meetingTitle'),
+              onKeyDown: tablistKeys(PAGE_TABS, onSelectTab),
+              style: { display: 'flex', marginTop: space2.sm },
+            },
+            ...PAGE_TABS.map(value =>
+              pageTabButton({ label: t(value), value, active: tab === value, onSelect: onSelectTab }),
+            ),
           ),
         )
       }
@@ -4436,6 +4627,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               'aria-label': t('settings'),
               onKeyDown: event => {
                 if (event.key === 'Escape') onClose()
+                else trapTabKey(event)
               },
             },
             h(
@@ -4467,6 +4659,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               {
                 role: 'tablist',
                 'aria-label': t('settings'),
+                onKeyDown: tablistKeys(
+                  tabs.map(([id]) => id),
+                  onSelectTab,
+                ),
                 style: {
                   display: 'flex',
                   flexWrap: 'wrap',
@@ -5036,7 +5232,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     500,
                     32e3,
                     value => void onPatch({ retranslateBudget: value }),
-                    true,
                   ),
                   { hint: t('retranslateBudgetHint') },
                 ),
@@ -5361,8 +5556,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               : nameBook.map(name =>
                   h(
                     'span',
-                    { key: name, style: chip2('solid') },
-                    name,
+                    { key: name, style: { ...chipRemovable2(), maxWidth: '100%' } },
+                    h('span', { style: chipName2() }, name),
                     h(
                       'button',
                       {
@@ -5409,28 +5604,54 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const clear = React.useCallback(key => setEvents(previous => previous.filter(item => item.key !== key)), [])
         return React.useMemo(() => ({ events, push, clear }), [events, push, clear])
       }
-      function useSettings() {
+      function useSettings(t, notices) {
         const [settings, setSettings] = React.useState(initialClientSettings)
         React.useEffect(() => {
           void getJson('/settings').then(value => {
             if (value) setSettings(value)
           })
         }, [])
+        const settingsRef = React.useRef(settings)
+        settingsRef.current = settings
         const targets = Array.isArray(settings.translateTo)
           ? settings.translateTo
           : settings.translateTo && settings.translateTo !== 'off'
             ? [settings.translateTo]
             : []
         const patchSettings = async patch => {
-          setSettings(previous => ({ ...previous, ...patch }))
+          const previous = { ...settingsRef.current }
+          setSettings(current => ({ ...current, ...patch }))
           try {
             const response = await engineRequest('/settings', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify(patch),
             })
+            if (!response.ok) {
+              let detail = `HTTP ${response.status}`
+              try {
+                detail = (await response.json()).error || detail
+              } catch {}
+              throw Object.assign(new Error(reasonText(t, detail)), { detail })
+            }
             setSettings(await response.json())
-          } catch {}
+            return true
+          } catch (error) {
+            const rollback = {}
+            for (const key of Object.keys(patch)) rollback[key] = previous[key]
+            setSettings(current => ({ ...current, ...rollback }))
+            notices.push(
+              eventNotice(
+                'settingsNotice',
+                t('settingsSaveFailed', { reason: error.message || String(error) }),
+                'error',
+                {
+                  title: String(error.detail ?? error.message ?? error),
+                },
+              ),
+            )
+            return false
+          }
         }
         const toggleTarget = lang => {
           const next = targets.includes(lang) ? targets.filter(item => item !== lang) : [...targets, lang]
@@ -5449,11 +5670,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }, [])
         const loadMeeting = React.useCallback(
           async (id, options = {}) => {
+            setViewing({ id, loading: true, captions: [], minutes: '', audit: null, info: {}, title: null, tracks: [] })
             try {
               const response = await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
                 cache: 'no-store',
               })
-              if (!response.ok) return null
+              if (!response.ok) {
+                if (options.open === true) setTab('transcript')
+                return null
+              }
               const value = await response.json()
               const summary = (value.meeting && typeof value.meeting === 'object' ? value.meeting : {}) || {}
               const next = {
@@ -5481,6 +5706,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
         const saveInfo = async (id, patch) => {
           const before = history
+          const beforeViewing = viewing
           const apply = (list, info2) =>
             (list ?? []).map(item =>
               item.id === id
@@ -5505,11 +5731,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           const result = await patchMeetingInfo({ id, ...patch })
           if (!result.ok) {
             setHistory(before)
-            const reason =
-              result.data && result.data.error === 'meeting-busy'
-                ? t('reasonBusy')
-                : (result.data && result.data.error) || `HTTP ${result.status}`
-            notices.push(eventNotice('infoNotice', t('saveFailed', { reason }), 'error', { meetingId: id }))
+            setViewing(beforeViewing)
+            notices.push(
+              eventNotice(
+                'infoNotice',
+                t('saveFailed', { reason: statusReason(t, result.data && result.data.error, result.status) }),
+                'error',
+                { meetingId: id },
+              ),
+            )
             return false
           }
           const info = (result.data && result.data.info) || patch
@@ -5524,7 +5754,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           const result = await exportMeeting(item.id, format)
           if (!result.ok) {
             notices.push(
-              eventNotice('exportNotice', t('exportFailed', { reason: result.error || 'unknown' }), 'error', {
+              eventNotice('exportNotice', t('exportFailed', { reason: reasonText(t, result.error) }), 'error', {
                 meetingId: item.id,
               }),
             )
@@ -5537,8 +5767,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           if (ids.length === 0) return
           const result = await postJson('/meetings/delete', { ids })
           if (!result.ok) {
-            const code = String((result.data && result.data.error) || '')
-            const reason = /^stop the /.test(code) ? t('reasonBusy') : code || t('reasonBusy')
+            const reason = reasonText(t, result.data && result.data.error)
             notices.push(eventNotice('deleteNotice', t('deleteFailed', { reason }), 'error'))
             setConfirming(false)
             return
@@ -5591,6 +5820,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const [debouncedQ, setDebouncedQ] = React.useState('')
         const [results, setResults] = React.useState(null)
         const [searching, setSearching] = React.useState(false)
+        const [searchFailed, setSearchFailed] = React.useState(false)
         const requestSeq = React.useRef(0)
         const q = String(filter.q ?? '').trim()
         React.useEffect(() => {
@@ -5601,14 +5831,20 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         React.useEffect(() => {
           if (!active) {
             setResults(null)
+            setSearchFailed(false)
             return void 0
           }
           const seq = ++requestSeq.current
           setSearching(true)
+          setSearchFailed(false)
           void searchMeetings({ ...filter, q: debouncedQ }).then(value => {
             if (requestSeq.current !== seq) return
             setSearching(false)
-            setResults(value ? (value.meetings ?? []) : [])
+            if (value) setResults(value.meetings ?? [])
+            else {
+              setResults(null)
+              setSearchFailed(true)
+            }
           })
         }, [active, debouncedQ, filter.project, filter.tag, filter.from, filter.to])
         const rows = active ? (results ?? []) : (history ?? [])
@@ -5617,7 +5853,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         return {
           filter,
           setFilter,
-          searching: active && (searching || results === null),
+          searching: active && (searching || (results === null && !searchFailed)),
+          searchFailed: active && searchFailed,
           active,
           rows,
           snippets,
@@ -5752,7 +5989,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 detail = (await response.json()).error || ''
               } catch {}
               setPending(null)
-              pushNotice(eventNotice('minutesHint', detail || 'HTTP ' + response.status, 'error', { meetingId }))
+              pushNotice(eventNotice('minutesHint', statusReason(t, detail, response.status), 'error', { meetingId }))
               return
             }
           } catch (error) {
@@ -5827,7 +6064,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             void loadMinutes()
           }, 3e3)
           return () => clearInterval(id)
-        }, [tab, loadMinutes])
+        }, [tab, loadMinutes, viewing])
         return {
           minutes,
           audit,
@@ -5897,15 +6134,22 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const renameInput = React.useCallback(value => setRenaming(previous => ({ ...previous, value })), [])
         const cancelRename = React.useCallback(() => setRenaming(null), [])
         const openSpeakerMenu = React.useCallback((caption, event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
+          const current = event.currentTarget
+          const rect = current.getBoundingClientRect()
+          const root = typeof current.closest === 'function' ? current.closest(`.${PAGE_CLASS}`) : null
+          const bounds = root && root.getBoundingClientRect ? root.getBoundingClientRect() : null
           const width = 250
           const height = 200
+          const left = bounds ? bounds.left : 0
+          const right = bounds ? bounds.right : window.innerWidth || 1200
+          const top = bounds ? bounds.top : 0
+          const bottom = bounds ? bounds.bottom : window.innerHeight || 800
           setSpeakerMenu({
             id: caption.id,
             key: speakerKeyOf(caption),
             source: sourceOfCaption(caption),
-            x: Math.max(8, Math.min(rect.left, (window.innerWidth || 1200) - width - 8)),
-            y: Math.max(8, Math.min(rect.bottom + 4, (window.innerHeight || 800) - height - 8)),
+            x: Math.max(left + 8, Math.min(rect.left, right - width - 8)),
+            y: Math.max(top + 8, Math.min(rect.bottom + 4, bottom - height - 8)),
           })
         }, [])
         const diarizeNow = async () => {
@@ -6037,7 +6281,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             'no-meeting': t('refineNoCaptions'),
             'no-audio': t('refineNoAudio'),
             'no-such-meeting': t('refineNoMeeting'),
-          })[code] ?? String(code || 'engine error')
+          })[code] ?? reasonText(t, code, 'refineFailed')
         const refineNow = async () => {
           clearNotice('refineNotice')
           const target = viewing ? viewing.id : null
@@ -6087,7 +6331,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             'nothing-to-translate': t('retranslateNothing'),
             'no-targets': t('retranslateNoTargets'),
             'already-running': t('retranslateAlready'),
-          })[code] ?? String(code || 'engine error')
+          })[code] ?? reasonText(t, code, 'retranslateNothing')
         const startRetranslate = async () => {
           clearNotice('retranslateNote')
           const body = viewing ? { id: viewing.id, langs: targets } : { langs: targets }
@@ -6134,7 +6378,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             const payload = result.data
             if (payload.available === false) {
               const why = { restart: 'recutNeedsRestart', 'no-engine': 'recutNoEngine' }
-              pushNotice(eventNotice('recutNote', t(why[payload.reason] ?? 'recutNoModel'), 'warning', { meetingId }))
+              pushNotice(
+                eventNotice(
+                  'recutNote',
+                  why[payload.reason] ? t(why[payload.reason]) : reasonText(t, payload.reason, 'recutNoModel'),
+                  'warning',
+                  { meetingId },
+                ),
+              )
               return
             }
             if (!payload.id) {
@@ -6247,7 +6498,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           jumpTimers.current.push(
             setTimeout(() => {
               const node = document.getElementById(domKey('mtg', segmentId))
-              if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+              if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
             }, 60),
             setTimeout(() => setHighlight(null), 2200),
           )
@@ -6288,7 +6539,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         React.useEffect(() => {
           if (!query || occurrences.length === 0) return
           const node = document.getElementById(domKey('mtg', occurrences[safeMatchIndex].id))
-          if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
         }, [matchIndex, query])
         return {
           query,
@@ -6336,7 +6587,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const [tab, setTab] = React.useState('transcript')
         const noticeBoard = useNoticeBoard()
         const book = useMeetingBook(t, tab, setTab, noticeBoard)
-        const config = useSettings()
+        const config = useSettings(t, noticeBoard)
         const captions = book.viewing ? book.viewing.captions : state.captions || []
         const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
         const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
@@ -6422,16 +6673,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           noticeBoard.clear('startNotice')
           const result = await postControl('/start')
           if (!result.ok) {
-            const code = String((result.data && result.data.error) || '')
-            const reason =
-              code === 'models-missing'
-                ? t('reasonNoCoreModel')
-                : code === 'refining'
-                  ? t('reasonRefining')
-                  : code === 'diarizing'
-                    ? t('reasonDiarizing')
-                    : code || t('reasonOffline')
-            noticeBoard.push(eventNotice('startNotice', t('startFailed', { reason }), 'error'))
+            const reason = statusReason(t, result.data && result.data.error, result.status)
+            noticeBoard.push(
+              eventNotice('startNotice', t('startFailed', { reason }), 'error', {
+                title: String((result.data && result.data.error) || `HTTP ${result.status}`),
+              }),
+            )
             return
           }
           book.setViewing(null)
@@ -6453,37 +6700,47 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           : state.models && state.models.core === false
             ? t('reasonNoCoreModel')
             : null
+        const runningJob = state.refining
+          ? t('reasonRefining')
+          : state.diarizing
+            ? t('reasonDiarizing')
+            : state.recutting
+              ? t('reasonRecutting')
+              : null
         const startReason =
           state.status === 'offline'
             ? t('reasonOffline')
-            : recognitionMissing
-              ? recognitionMissing
-              : state.refining
-                ? t('reasonRefining')
-                : state.diarizing
-                  ? t('reasonDiarizing')
-                  : null
+            : runningJob
+              ? runningJob
+              : recognitionMissing
+                ? recognitionMissing
+                : null
         const stopReason = state.status === 'offline' ? t('reasonOffline') : null
         const offline = state.status === 'offline'
+        const locale = uiLocale()
         const statusText = recording
           ? t('recording')
           : offline
             ? t('reasonOffline')
-            : recognitionMissing
-              ? recognitionMissing
-              : state.dir
-                ? t('statusReady')
-                : t('statusIdle')
+            : runningJob
+              ? runningJob
+              : recognitionMissing
+                ? recognitionMissing
+                : state.dir
+                  ? t('statusReady')
+                  : t('statusIdle')
         const statusTone = offline || recognitionMissing ? 'error' : 'idle'
+        const reportBlocked = reason => noticeBoard.push(eventNotice('blockedAction', reason, 'info'))
         const liveSummary = (book.history || []).find(meeting => meeting.id === liveId)
         const titleSource =
           book.viewing || liveSummary || (state.dir ? { id: liveId, startedAt: state.startedAt } : null)
         const mastheadTitle = titleSource
           ? meetingTitleOf(
               titleSource,
-              meetingFallbackTitle(titleSource.id, titleSource.startedAt ?? state.startedAt),
+              meetingFallbackTitle(titleSource.id, titleSource.startedAt ?? state.startedAt, locale),
             ) || t('untitled')
           : t('meetingTitle')
+        const hasRefined = captions.some(caption => Boolean(caption && caption.refined))
         const titleNote = book.viewing ? t('viewingHistory') : null
         const tracks = book.viewing ? book.viewing.tracks : state.tracks || []
         const engineBadge = recognition
@@ -6497,12 +6754,17 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               title: recognition.baseUrl || void 0,
             }
           : null
-        const missingModelBanner =
-          !recognition && state.models && state.models.core === false
+        const missingModelBanner = !recognition
+          ? state.models && state.models.core === false
             ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
-            : recognition && recognition.ready === false && recognition.reason === 'no-vad'
+            : null
+          : recognition.ready !== false
+            ? null
+            : recognition.reason === 'no-vad'
               ? { kind: 'vad', text: t('missingVad'), hint: t('missingVadHint') }
-              : null
+              : recognition.reason === 'no-model'
+                ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
+                : null
         React.useEffect(() => {
           if (!book.viewing || !retranslate) return
           if (retranslate.meetingId !== book.viewing.id) return
@@ -6649,6 +6911,23 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               addDiarizeDetail(source, state.speakerTracks[source]?.quality, source)
           }
         }
+        if (
+          recording &&
+          state.remoteMeeting === true &&
+          state.remoteAudio &&
+          (state.remoteAudio.status === 'failed' || state.remoteAudio.status === 'unavailable')
+        ) {
+          const remote = state.remoteAudio
+          entries.push({
+            key: 'remoteAudioDown',
+            tone: 'warning',
+            text:
+              remote.status === 'unavailable'
+                ? t('remoteAudioMissing')
+                : t('remoteAudioFailed', { reason: remote.reason || 'unknown' }),
+            signature: `remote-audio:${remote.status}:${remote.reason ?? ''}`,
+          })
+        }
         if (jobs.recutting) {
           const percent = (state.recutProgress && state.recutProgress.percent) || 0
           entries.push({ key: 'recutting', tone: 'progress', text: `${t('recutting')} ${percent}%` })
@@ -6792,7 +7071,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           titleNote,
           tracks,
           engineBadge,
+          hasRefined,
           missingModelBanner,
+          locale,
           book,
           config,
           minutes,
@@ -6803,6 +7084,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           library,
           editor,
           recognitionTest,
+          reportBlocked,
         }
       }
       function MeetingPage(props) {
@@ -6837,7 +7119,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           titleNote,
           tracks,
           engineBadge,
+          hasRefined,
           missingModelBanner,
+          locale,
           book,
           config,
           minutes,
@@ -6848,8 +7132,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           library,
           editor,
           recognitionTest,
+          reportBlocked,
         } = session
         const listRef = React.useRef(null)
+        const settingsButtonRef = React.useRef(null)
+        const pinnedRef = React.useRef(true)
         const [exportMenuId, setExportMenuId] = React.useState(null)
         React.useEffect(() => {
           if (typeof document === 'undefined' || !document.head) return void 0
@@ -6862,10 +7149,39 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             if (style.parentNode) style.parentNode.removeChild(style)
           }
         }, [])
+        const onListScroll = event => {
+          const node = event.currentTarget
+          pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
+        }
+        const meetingKey = book.viewing ? book.viewing.id : state.dir
+        const lastAnchor = React.useRef({ tab, meetingKey })
         React.useEffect(() => {
           const node = listRef.current
-          if (node && tab === 'transcript' && !view.query) node.scrollTop = node.scrollHeight
-        }, [captions.length, tab])
+          if (!node || tab !== 'transcript') return
+          if (lastAnchor.current.tab !== tab || lastAnchor.current.meetingKey !== meetingKey) {
+            lastAnchor.current = { tab, meetingKey }
+            pinnedRef.current = true
+          }
+          if (view.query || !pinnedRef.current) return
+          node.scrollTop = node.scrollHeight
+        }, [captions.length, tab, meetingKey])
+        const editingId = editor.item ? editor.item.id : null
+        React.useEffect(() => {
+          if (!editingId || typeof document === 'undefined') return
+          const node = document.getElementById(EDITOR_ID)
+          if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView(scrollOptions('nearest'))
+        }, [editingId])
+        const closeSettings = () => {
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          if (active && typeof active.blur === 'function') active.blur()
+          panel.setShowSettings(false)
+          const button = settingsButtonRef.current
+          if (button && typeof button.focus === 'function') button.focus()
+        }
+        const openSettings = settingsTab => {
+          if (settingsTab) panel.setSettingsTab(settingsTab)
+          panel.setShowSettings(true)
+        }
         const rowVisible =
           tab === 'library' ? (library.rows?.length ?? 0) > 0 : Boolean(book.viewing) || captions.length > 0
         const pickedCount = Object.keys(book.selected).filter(id => book.selected[id]).length
@@ -6939,6 +7255,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 onRequestMinutes: minutes.requestMinutes,
                 onRefreshMinutes: minutes.refreshMinutes,
                 onCopyMinutes: minutes.copyMinutes,
+                onBlocked: reportBlocked,
               })
             : [
                 actionButton(
@@ -6948,6 +7265,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     key: 'selectAll',
                     disabled: historyCount === 0,
                     reason: historyCount === 0 ? t('libraryEmpty') : void 0,
+                    onBlocked: reportBlocked,
                   },
                 ),
                 actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
@@ -6958,6 +7276,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     key: 'deleteSelected',
                     disabled: pickedCount === 0,
                     reason: pickedCount === 0 ? t('reasonSelectMeetings') : void 0,
+                    onBlocked: reportBlocked,
                   },
                 ),
               ]
@@ -6978,21 +7297,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           setExportMenuId(null)
           void book.exportOne(item, format)
         }
-        return h(
-          'div',
-          {
-            className: PAGE_CLASS,
-            style: {
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              minHeight: 0,
-              position: 'relative',
-              background: T2.bgBase,
-              color: T2.label,
-              fontFamily: 'inherit',
-            },
-          },
+        const viewingLoading = Boolean(book.viewing && book.viewing.loading)
+        const content = [
           h(MeetingMasthead, {
             t,
             tab,
@@ -7006,16 +7312,19 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             tracks,
             captionCount: captions.length,
             engineBadge,
+            hasRefined,
             showRefined: view.showRefined,
             onSetShowRefined: view.setShowRefined,
             onStart: startMeeting,
             onStop: stopMeeting,
             startReason,
             stopReason,
-            onOpenSettings: () => panel.setShowSettings(true),
+            onBlocked: reportBlocked,
+            onOpenSettings: () => openSettings(),
+            settingsButtonRef,
           }),
           // Second row: the object this tab works on, its actions, and the search.
-          rowVisible ? h(MeetingActionBar, { context, actions, search }) : null,
+          rowVisible && !viewingLoading ? h(MeetingActionBar, { context, actions, search }) : null,
           h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
           missingModelBanner
             ? h(
@@ -7031,13 +7340,29 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     fontSize: type2.sm,
                     lineHeight: 1.6,
                     display: 'flex',
-                    alignItems: 'baseline',
+                    alignItems: 'center',
                     gap: space2.sm,
                     flexWrap: 'wrap',
                   },
                 },
-                h('span', { style: { fontWeight: 600, color: T2.label } }, missingModelBanner.text),
-                h('span', { style: label22() }, missingModelBanner.hint),
+                h(
+                  'div',
+                  { style: { flex: '1 1 160px', minWidth: 0 } },
+                  h('span', { style: { fontWeight: 600, color: T2.label } }, missingModelBanner.text),
+                  ' ',
+                  h('span', { style: label22() }, missingModelBanner.hint),
+                ),
+                // The banner offers the way out: Settings opens on its Models tab.
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dshm-btn',
+                    onClick: () => openSettings('models'),
+                    style: btnSecondary2(),
+                  },
+                  t('openSettings'),
+                ),
               )
             : null,
           h(
@@ -7057,52 +7382,39 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 lineHeight: 1.6,
               },
               ref: listRef,
+              onScroll: onListScroll,
             },
-            tab === 'transcript'
-              ? h(TranscriptView, {
-                  t,
-                  captions,
-                  status: state.status,
-                  query: view.query,
-                  highlight: view.highlight,
-                  currentMatchId: view.currentMatchId,
-                  playingId: view.playingId,
-                  speakerIds,
-                  renaming: speakers.renaming,
-                  showRefined: view.showRefined,
-                  openRefined: view.openRefined,
-                  onPlay: view.playCaption,
-                  onRenameInput: speakers.renameInput,
-                  onRenameCommit: speakers.commitRename,
-                  onRenameCancel: speakers.cancelRename,
-                  onOpenSpeakerMenu: speakers.openSpeakerMenu,
-                  onToggleRefined: view.toggleRefined,
-                })
-              : tab === 'minutes'
-                ? h(MinutesPane, {
+            viewingLoading
+              ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
+              : tab === 'transcript'
+                ? h(TranscriptView, {
                     t,
-                    minutes: minutes.minutes,
-                    audit: book.viewing ? book.viewing.audit : minutes.audit,
-                    viewing: book.viewing,
-                    onJump: view.jump,
+                    captions,
+                    status: state.status,
+                    query: view.query,
+                    highlight: view.highlight,
+                    currentMatchId: view.currentMatchId,
+                    playingId: view.playingId,
+                    speakerIds,
+                    renaming: speakers.renaming,
+                    showRefined: view.showRefined,
+                    openRefined: view.openRefined,
+                    onPlay: view.playCaption,
+                    onRenameInput: speakers.renameInput,
+                    onRenameCommit: speakers.commitRename,
+                    onRenameCancel: speakers.cancelRename,
+                    onOpenSpeakerMenu: speakers.openSpeakerMenu,
+                    onToggleRefined: view.toggleRefined,
                   })
-                : h(
-                    React.Fragment,
-                    null,
-                    editor.item
-                      ? h(MeetingInfoEditor, {
-                          t,
-                          item: editor.item,
-                          draft: editor.draft,
-                          saving: editor.saving,
-                          onDraft: editor.update,
-                          onAddTag: editor.addTag,
-                          onRemoveTag: editor.removeTag,
-                          onSave: () => void editor.save(),
-                          onClose: editor.close,
-                        })
-                      : null,
-                    h(LibraryPane, {
+                : tab === 'minutes'
+                  ? h(MinutesPane, {
+                      t,
+                      minutes: minutes.minutes,
+                      audit: book.viewing ? book.viewing.audit : minutes.audit,
+                      viewing: book.viewing,
+                      onJump: view.jump,
+                    })
+                  : h(LibraryPane, {
                       t,
                       rows: library.rows,
                       snippets: library.snippets,
@@ -7111,6 +7423,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       onFilter: library.setFilter,
                       facets: library.facets,
                       searching: library.searching,
+                      searchFailed: library.searchFailed,
                       loaded: library.active || book.history !== null,
                       selected: book.selected,
                       onToggleSelected: toggleSelected,
@@ -7119,8 +7432,38 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       exportMenuId,
                       onToggleExport: toggleExport,
                       onExport: exportRow,
+                      locale,
+                      editor: editor.item
+                        ? {
+                            item: editor.item,
+                            draft: editor.draft,
+                            saving: editor.saving,
+                            onDraft: editor.update,
+                            onAddTag: editor.addTag,
+                            onRemoveTag: editor.removeTag,
+                            onSave: () => void editor.save(),
+                            onClose: editor.close,
+                          }
+                        : null,
                     }),
-                  ),
+          ),
+          h(PageFooter, { t, state, settings: config.settings }),
+        ]
+        return h(
+          'div',
+          {
+            className: PAGE_CLASS,
+            style: { height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' },
+          },
+          // While the dialog is open the page behind it is inert, so focus and
+          // pointer events cannot wander behind the modal (the dialog also wraps Tab).
+          h(
+            'div',
+            {
+              inert: panel.showSettings ? true : void 0,
+              style: { display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 },
+            },
+            ...content,
           ),
           panel.showSettings
             ? h(SettingsDialog, {
@@ -7128,7 +7471,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 settings: config.settings,
                 settingsTab: panel.settingsTab,
                 onSelectTab: panel.setSettingsTab,
-                onClose: () => panel.setShowSettings(false),
+                onClose: closeSettings,
                 state,
                 targets: config.targets,
                 onToggleTarget: config.toggleTarget,
@@ -7158,7 +7501,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             onMerge: speakers.mergeSpeaker,
             onRename: speakers.startRename,
           }),
-          h(PageFooter, { t, state, settings: config.settings }),
         )
       }
       return {

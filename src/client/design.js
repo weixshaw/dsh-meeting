@@ -40,7 +40,8 @@ export const mix = (color, percent, base = 'transparent') => `color-mix(in srgb,
 /** Derived colours: tints and lines built from the tokens above. */
 export const COLORS = Object.freeze({
   accent: ACCENT,
-  accentText: mix(ACCENT, 86, T.label),
+  // Pulled well toward the label colour: a dark brick on paper, a light terracotta on ink, ≥ 4.5:1 in both.
+  accentText: mix(ACCENT, 62, T.label),
   accentTint: mix(ACCENT, 11),
   accentLine: mix(ACCENT, 55),
   highlight: mix(T.brand, 16),
@@ -58,7 +59,8 @@ export const COLORS = Object.freeze({
   warnBg: mix(T.warn, 12),
   errorBg: mix(T.error, 10),
   infoBg: mix(T.label, 5),
-  overlayShadow: mix('CanvasText', 16),
+  // A shadow has to be dark in every theme; a CanvasText mix would glow white on dark.
+  overlayShadow: 'rgba(0,0,0,.28)',
   // Text-view surfaces: body text, card fills, hairlines and jump links.
   text: T.label,
   surface: T.bgLayer1,
@@ -111,6 +113,9 @@ export const CSS = `
 }
 .${PAGE_CLASS} .dshm-hover-soft:hover {
   background: ${COLORS.infoBg};
+}
+.${PAGE_CLASS} .dshm-chipbox:focus-within {
+  border-color: ${T.brand};
 }
 .${PAGE_CLASS} .dshm-btn:hover {
   filter: brightness(0.96);
@@ -170,9 +175,12 @@ export const optionStyle = Object.freeze({ background: T.bgOverlay, color: T.lab
 
 /** A small pill label. `accent` is for the recording state, `solid` for a restful badge. */
 export const chip = (variant = 'idle') => ({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
+  display: 'inline-block',
+  maxWidth: '100%',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  verticalAlign: 'bottom',
   fontSize: type.xs,
   lineHeight: 1.6,
   padding: '1px 8px',
@@ -180,12 +188,27 @@ export const chip = (variant = 'idle') => ({
   border: `1px solid ${T.border1}`,
   color: T.label2,
   background: 'transparent',
-  whiteSpace: 'nowrap',
   ...(variant === 'accent'
     ? { color: COLORS.accentText, borderColor: COLORS.accentLine, background: COLORS.accentTint }
     : {}),
   ...(variant === 'solid' ? { background: T.bgLayer2, color: T.label } : {}),
 })
+
+/**
+ * A chip with a control inside (a × to remove it): the name ellipsizes in its
+ * own span so the control stays reachable at the edge.
+ */
+export const chipRemovable = (variant = 'solid') => ({
+  ...chip(variant),
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  overflow: 'visible',
+  textOverflow: 'clip',
+})
+
+/** The ellipsizing name inside a removable chip. */
+export const chipName = () => ({ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 })
 
 /** The primary action: warm accent tint, accent text, never a filled block. */
 export const btnPrimary = () => ({

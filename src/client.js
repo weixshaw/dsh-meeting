@@ -30,6 +30,7 @@ import {
   meetingDateLabel,
   meetingFallbackTitle,
   stripAnchors,
+  uiLocale,
 } from './client/format.js'
 import { DICT, tr } from './client/i18n.js'
 import { initialClientSettings } from './client/initial-settings.js'
@@ -37,6 +38,7 @@ import { createTextView } from './client/text-view.js'
 import { facetsOf, hasLibraryFilter, meetingTitleOf, parseTags, toggleTag } from './client/metadata.js'
 import { CAPTURE_WORKLET_SOURCE } from './client/capture-worklet.js'
 import { noticeExpired, noticeSignature, noticeTtl } from './client/notice-policy.js'
+import { statusReason, reasonText } from './client/reasons.js'
 import { createResampler } from './client/resampler.js'
 import { fullCaptionsStale } from './client/caption-cache.js'
 import {
@@ -160,6 +162,12 @@ window.__ModuleLoader__.load({
       ttl: options.ttl,
     })
 
+    /** `smooth` unless the reader asked for less motion; every scrollIntoView on the page goes through here. */
+    const scrollOptions = block => {
+      const media = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null
+      const reduce = media && media('(prefers-reduced-motion: reduce)').matches
+      return { block, behavior: reduce ? 'auto' : 'smooth' }
+    }
     // ── transport ──
     // One shared /state store for the whole page: the microphone keeper and the
     // meeting page subscribe to the same poller, requests never overlap, engine
@@ -827,6 +835,8 @@ window.__ModuleLoader__.load({
       tabActive,
       tabIdle,
       chip,
+      chipRemovable,
+      chipName,
       card,
       label2,
       hint,
@@ -847,13 +857,24 @@ window.__ModuleLoader__.load({
     const section = label => h('div', { style: sectionTitle() }, label)
 
     /** One settings row: a secondary label column, its control and an optional note beneath. */
-    const settingRow = (label, control, options = {}) =>
-      h(
+    const settingRow = (label, control, options = {}) => {
+      // A bare number field takes its accessible name from the row label.
+      const named =
+        control &&
+        control.type === 'input' &&
+        control.props &&
+        control.props.type === 'number' &&
+        !control.props['aria-label'] &&
+        typeof label === 'string'
+          ? { ...control, props: { ...control.props, 'aria-label': label } }
+          : control
+      return h(
         'div',
         { key: options.key, style: design.fieldRow() },
         h('span', { style: label2() }, label),
-        h('div', { style: { minWidth: 0 } }, control, options.hint ? h('div', { style: hint() }, options.hint) : null),
+        h('div', { style: { minWidth: 0 } }, named, options.hint ? h('div', { style: hint() }, options.hint) : null),
       )
+    }
 
     /** A settings toggle: a native checkbox inside its label, so the whole row is clickable. */
     const toggleRow = (label, checked, onchange, options = {}) =>
@@ -883,14 +904,29 @@ window.__ModuleLoader__.load({
     const divider = () => h('span', { style: { width: 1, height: 18, background: T.border1, flex: '0 0 auto' } })
 
     /**
+    /** Text for assistive technology only. */
+    const visuallyHidden = Object.freeze({
+      position: 'absolute',
+      width: 1,
+      height: 1,
+      overflow: 'hidden',
+      clipPath: 'inset(50%)',
+      whiteSpace: 'nowrap',
+    })
+
+    /**
      * One toolbar/menu button. `size: 'small'` is the speaker-menu variant;
      * `ariaLabel` is for glyph-only labels, where `title` is not announced.
+     *
+     * A blocked action keeps its slot. Native `disabled` would suppress the
+     * pointer events some engines need for a tooltip, so the reason is carried
+     * by `aria-disabled`, described by a hidden node, and — when the control is
+     * activated anyway — handed to `options.onBlocked`, so the page can say it once.
      */
     const actionButton = (label, onClick, options = {}) => {
-      // A blocked action keeps its hover title: native `disabled` suppresses the
-      // pointer events some engines need for a tooltip, so the reason is carried
-      // by `aria-disabled` and the button simply does nothing when activated.
       const blocked = options.disabled === true
+      const reason = blocked ? (options.reason ?? options.title ?? null) : null
+      const reasonId = reason ? domKey('reason', options.key ?? label) : undefined
       const rest =
         options.size === 'small' ? { ...btnGhost(), height: 22, fontSize: type.xs, padding: '0 6px' } : btnGhost()
       return h(
@@ -898,17 +934,66 @@ window.__ModuleLoader__.load({
         {
           key: options.key,
           type: 'button',
-          onClick: blocked ? undefined : onClick,
+          onClick: blocked ? (reason && options.onBlocked ? () => options.onBlocked(reason) : undefined) : onClick,
           'aria-disabled': blocked ? 'true' : undefined,
-          title: options.reason ?? options.title ?? options.ariaLabel,
+          'aria-describedby': reasonId,
+          'aria-expanded': options.expanded,
+          'aria-controls': options.controls,
+          title: reason ?? options.title ?? options.ariaLabel,
           'aria-label': options.ariaLabel,
           className: 'dshm-btn',
           style: { ...rest, ...(blocked ? disabledStyle : {}) },
         },
         label,
+        reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
       )
     }
     const smallButton = (label, onClick, key) => actionButton(label, onClick, { key, size: 'small' })
+
+    /**
+     * Keep Tab inside a modal dialog: wrap from the last focusable control to
+     * the first and back. The page content behind the dialog is inert as well;
+     * this is the fallback for a host without `inert`.
+     */
+    const trapTabKey = event => {
+      if (event.key !== 'Tab' || typeof event.currentTarget?.querySelectorAll !== 'function') return
+      const focusable = [
+        ...event.currentTarget.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter(node => !node.hasAttribute('aria-hidden'))
+      if (focusable.length === 0) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (event.shiftKey && (active === first || !event.currentTarget.contains(active))) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    /**
+     * Left/Right arrow keys on a tablist move between tabs, as the tab pattern
+     * expects; `values` lists the tabs in DOM order.
+     */
+    const tablistKeys = (values, onSelect) => event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      const current = event.target
+      const tabs =
+        typeof event.currentTarget?.querySelectorAll === 'function'
+          ? [...event.currentTarget.querySelectorAll('[role="tab"]')]
+          : []
+      const at = tabs.indexOf(current)
+      if (at < 0) return
+      event.preventDefault()
+      const step = event.key === 'ArrowRight' ? 1 : values.length - 1
+      const next = (at + step) % values.length
+      if (tabs[next] && typeof tabs[next].focus === 'function') tabs[next].focus()
+      onSelect(values[next])
+    }
 
     /** One page tab: quiet text, an underline for the active one. */
     const pageTabButton = ({ label, value, active, onSelect }) =>
@@ -949,19 +1034,19 @@ window.__ModuleLoader__.load({
     ]
 
     /**
-     * A number field. `commitOnBlur` is for values that are typed digit by
-     * digit: saving on every keystroke would send "1" and clamp it back,
-     * fighting the user.
+     * A number field. Every one commits on blur: saving per keystroke would send
+     * "1" and clamp it back, and clearing the field would snap to the minimum
+     * mid-typing. `label` names the field for assistive technology.
      */
-    const numberInput = (value, step, min, max, onchange, commitOnBlur = false) =>
+    const numberInput = (value, step, min, max, onchange, label = '') =>
       h('input', {
         type: 'number',
         step,
         min,
         max,
-        ...(commitOnBlur
-          ? { defaultValue: value, onBlur: event => onchange(Number(event.target.value)) }
-          : { value, onChange: event => onchange(Number(event.target.value)) }),
+        defaultValue: value,
+        'aria-label': label || undefined,
+        onBlur: event => onchange(Number(event.target.value)),
         style: { ...design.field(), width: 84 },
       })
 
@@ -1510,10 +1595,11 @@ window.__ModuleLoader__.load({
       exportOpen,
       onToggleExport,
       onExport,
+      locale,
     }) {
       const info = item.info ?? {}
       const title = meetingTitleOf(item, t('untitled'))
-      const when = meetingDateLabel(item.id, item.startedAt)
+      const when = meetingDateLabel(item.id, item.startedAt, locale)
       const badges = []
       if (item.minutes || item.recutMinutes) {
         badges.push([t('badgeMinutes'), !item.minutes && item.recutMinutes ? t('badgeMinutesRecut') : undefined])
@@ -1588,7 +1674,8 @@ window.__ModuleLoader__.load({
                 },
               },
               h('span', null, when.fallback ? when.date : `${when.date} ${when.time}`),
-              item.durationSeconds ? h('span', null, fmtTime(item.durationSeconds)) : null,
+              // The same clock as the masthead: 12:34, or 1:02:03 past an hour.
+              item.durationSeconds ? h('span', null, fmtElapsed(item.durationSeconds)) : null,
               h('span', null, t('segments', { n: item.captions })),
               info.project ? h('span', { style: { color: T.label } }, info.project) : null,
             ),
@@ -1624,15 +1711,18 @@ window.__ModuleLoader__.load({
             actionButton(t('exportMenu'), () => onToggleExport(item.id), {
               key: domKey('export', item.id),
               title: t('exportMenu'),
-              'aria-expanded': exportOpen,
+              expanded: exportOpen ? 'true' : 'false',
+              controls: domKey('export-menu', item.id),
             }),
           ),
         ),
         exportOpen
           ? h(
               'div',
+              // A disclosure, not a menu: the toggle carries aria-expanded/aria-controls.
               {
-                role: 'menu',
+                id: domKey('export-menu', item.id),
+                role: 'group',
                 'aria-label': t('exportMenu'),
                 style: {
                   display: 'flex',
@@ -1647,7 +1737,6 @@ window.__ModuleLoader__.load({
                   {
                     key: format,
                     type: 'button',
-                    role: 'menuitem',
                     className: 'dshm-btn',
                     onClick: () => onExport(item, format),
                     style: { ...btnSecondary(), fontSize: type.xs },
@@ -1670,6 +1759,7 @@ window.__ModuleLoader__.load({
       onFilter,
       facets,
       searching,
+      searchFailed,
       loaded,
       selected,
       onToggleSelected,
@@ -1678,7 +1768,30 @@ window.__ModuleLoader__.load({
       exportMenuId,
       onToggleExport,
       onExport,
+      editor,
+      locale,
     }) {
+      /** The editor sits directly under the row it edits, so the click that opened it is never far from the fields. */
+      const rowWithEditor = item =>
+        h(
+          React.Fragment,
+          { key: item.id },
+          h(LibraryRow, {
+            t,
+            item,
+            locale,
+            snippet: snippets.get(item.id) ?? null,
+            query,
+            selected: selected[item.id],
+            onToggleSelected,
+            onOpen,
+            onEdit,
+            exportOpen: exportMenuId === item.id,
+            onToggleExport,
+            onExport,
+          }),
+          editor && editor.item && editor.item.id === item.id ? h(MeetingInfoEditor, { t, ...editor }) : null,
+        )
       return h(
         'div',
         null,
@@ -1690,31 +1803,22 @@ window.__ModuleLoader__.load({
           searching,
           count: rows?.length ?? 0,
         }),
-        // A search in flight with nothing to show yet is still loading, not "no match".
-        !loaded || (searching && rows.length === 0)
-          ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
-          : rows.length === 0
-            ? h(
-                'div',
-                { style: { ...label2(), padding: space.xl, textAlign: 'center', lineHeight: 1.7 } },
-                hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
-              )
-            : rows.map(item =>
-                h(LibraryRow, {
-                  key: item.id,
-                  t,
-                  item,
-                  snippet: snippets.get(item.id) ?? null,
-                  query,
-                  selected: selected[item.id],
-                  onToggleSelected,
-                  onOpen,
-                  onEdit,
-                  exportOpen: exportMenuId === item.id,
-                  onToggleExport,
-                  onExport,
-                }),
-              ),
+        searchFailed
+          ? h(
+              'div',
+              { role: 'alert', style: { ...label2(), color: T.error, padding: space.md, textAlign: 'center' } },
+              t('librarySearchFailed'),
+            )
+          : // A search in flight with nothing to show yet is still loading, not "no match".
+            !loaded || (searching && rows.length === 0)
+            ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+            : rows.length === 0
+              ? h(
+                  'div',
+                  { style: { ...label2(), padding: space.xl, textAlign: 'center', lineHeight: 1.7 } },
+                  hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
+                )
+              : rows.map(rowWithEditor),
       )
     }
 
@@ -1728,7 +1832,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {
-          key: 'infoEditor',
+          id: EDITOR_ID,
           role: 'group',
           'aria-label': t('editInfo'),
           style: {
@@ -1788,6 +1892,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             {
+              className: 'dshm-chipbox',
               style: {
                 ...design.field(),
                 display: 'flex',
@@ -1806,8 +1911,8 @@ window.__ModuleLoader__.load({
             ...draft.tags.map((tag, index) =>
               h(
                 'span',
-                { key: `${tag}-${index}`, style: { ...chip('solid'), alignSelf: 'center' } },
-                tag,
+                { key: `${tag}-${index}`, style: { ...chipRemovable(), alignSelf: 'center', maxWidth: '100%' } },
+                h('span', { style: chipName() }, tag),
                 h(
                   'button',
                   {
@@ -1856,7 +1961,6 @@ window.__ModuleLoader__.load({
                 font: 'inherit',
                 fontSize: type.sm,
                 padding: '0 2px',
-                outline: 'none',
               },
             }),
           ),
@@ -1875,6 +1979,9 @@ window.__ModuleLoader__.load({
         ),
       )
     }
+
+    /** The editor's DOM id, so the page can scroll it into view when it opens. */
+    const EDITOR_ID = 'dshm-info-editor'
 
     /** The tag field's placeholder: how to add the first chip, or how to add more. */
     const tagsPlaceholder = (t, count) => (count === 0 ? t('infoTagsHint') : t('infoTagsAdd'))
@@ -1913,6 +2020,13 @@ window.__ModuleLoader__.load({
           {
             role: 'dialog',
             'aria-label': current == null ? t('speakerUnknown') : labelFor(current),
+            // Focus lives inside the popover while it is open, so Escape reaches it.
+            onKeyDown: event => {
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                close()
+              }
+            },
             style: {
               position: 'fixed',
               left: menu.x,
@@ -1940,6 +2054,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 title: t('close'),
                 'aria-label': t('close'),
+                autoFocus: true,
                 onClick: close,
                 style: {
                   border: 'none',
@@ -2011,8 +2126,11 @@ window.__ModuleLoader__.load({
       onRequestMinutes,
       onRefreshMinutes,
       onCopyMinutes,
+      onBlocked,
     }) {
       const buttons = []
+      // Every slot reports why it is blocked when activated anyway.
+      const btn = (label, onClick, options) => actionButton(label, onClick, { onBlocked, ...options })
       if (tab === 'transcript') {
         const diarizeReason = recording
           ? t('reasonRecording')
@@ -2024,7 +2142,7 @@ window.__ModuleLoader__.load({
                 ? t('reasonRefining')
                 : null
         buttons.push(
-          actionButton(speakerIds.length > 0 ? t('diarizeAgain') : t('diarizeNow'), onDiarize, {
+          btn(speakerIds.length > 0 ? t('diarizeAgain') : t('diarizeNow'), onDiarize, {
             key: 'diarize',
             disabled: diarizeReason !== null,
             reason: diarizeReason,
@@ -2046,7 +2164,7 @@ window.__ModuleLoader__.load({
                       ? t('reasonRecutting')
                       : null
         buttons.push(
-          actionButton(t('matchVoiceprints'), onMatchVoiceprints, {
+          btn(t('matchVoiceprints'), onMatchVoiceprints, {
             key: 'matchVoiceprints',
             disabled: voiceprintReason !== null,
             reason: voiceprintReason,
@@ -2057,7 +2175,7 @@ window.__ModuleLoader__.load({
         // one, and is not one of the fixed slots.
         if (!recording && supportsDiarize && speakerIds.length > 0) {
           buttons.push(
-            actionButton(t('diarizeDelete'), onAskDeleteDiarization, {
+            btn(t('diarizeDelete'), onAskDeleteDiarization, {
               key: 'diarizeDelete',
               disabled: state.diarizing,
               reason: state.diarizing ? t('reasonDiarizing') : undefined,
@@ -2080,7 +2198,7 @@ window.__ModuleLoader__.load({
                     ? t('reasonNoCaptions')
                     : null
         buttons.push(
-          actionButton(t('refine'), onRefine, {
+          btn(t('refine'), onRefine, {
             key: 'refine',
             disabled: refineReason !== null,
             reason: refineReason,
@@ -2099,7 +2217,7 @@ window.__ModuleLoader__.load({
                 ? t('reasonRefining')
                 : null
         buttons.push(
-          actionButton(recutting ? t('recutting') : hasRecut ? t('recut') : t('recutCreate'), onRecut, {
+          btn(recutting ? t('recutting') : hasRecut ? t('recut') : t('recutCreate'), onRecut, {
             key: 'recut',
             disabled: recutReason !== null,
             reason: recutReason,
@@ -2116,7 +2234,7 @@ window.__ModuleLoader__.load({
               ? t('retranslateNoTargets')
               : null
         buttons.push(
-          actionButton(
+          btn(
             retranslateActive
               ? t('retranslateRunning', { done: retranslate.done || 0, total: retranslate.total || 0 })
               : t('retranslate'),
@@ -2130,7 +2248,7 @@ window.__ModuleLoader__.load({
           ),
         )
         buttons.push(
-          actionButton(t('copyTranscript'), onCopyTranscript, {
+          btn(t('copyTranscript'), onCopyTranscript, {
             key: 'copyTranscript',
             disabled: captions.length === 0,
             reason: captions.length === 0 ? t('reasonNoCaptions') : undefined,
@@ -2139,15 +2257,15 @@ window.__ModuleLoader__.load({
       } else if (tab === 'minutes') {
         const generatingMinutes = minutesBusy === true || state.minutesGenerating === true
         buttons.push(
-          actionButton(generatingMinutes ? t('minutesGenerating') : t('generateMinutes'), onRequestMinutes, {
+          btn(generatingMinutes ? t('minutesGenerating') : t('generateMinutes'), onRequestMinutes, {
             key: 'generate',
             disabled: generatingMinutes,
             reason: generatingMinutes ? t('reasonGenerating') : undefined,
           }),
         )
-        buttons.push(actionButton(t('refresh'), onRefreshMinutes, { key: 'refresh' }))
+        buttons.push(btn(t('refresh'), onRefreshMinutes, { key: 'refresh' }))
         buttons.push(
-          actionButton(t('copyMinutes'), onCopyMinutes, {
+          btn(t('copyMinutes'), onCopyMinutes, {
             key: 'copyMinutes',
             disabled: !hasMinutes,
             reason: !hasMinutes ? t('reasonNoMinutes') : undefined,
@@ -2326,6 +2444,9 @@ window.__ModuleLoader__.load({
     /** A quiet label for the chips under the title. */
     const mastheadChip = (label, title) => h('span', { title, style: chip() }, label)
 
+    /** The page tabs in order; the tablist's arrow keys walk this list. */
+    const PAGE_TABS = ['transcript', 'minutes', 'library']
+
     /**
      * The editorial masthead. A status line with the pulsing dot and the clock;
      * the meeting's serif title beside the one primary action; the active
@@ -2345,15 +2466,20 @@ window.__ModuleLoader__.load({
       tracks,
       captionCount,
       engineBadge,
+      hasRefined,
       showRefined,
       onSetShowRefined,
       onStart,
       onStop,
       startReason,
       stopReason,
+      onBlocked,
       onOpenSettings,
+      settingsButtonRef,
     }) {
       const blocked = recording ? stopReason !== null : startReason !== null
+      const reason = blocked ? (recording ? stopReason : startReason) : null
+      const reasonId = reason ? 'dshm-reason-record' : undefined
       return h(
         'div',
         {
@@ -2378,23 +2504,26 @@ window.__ModuleLoader__.load({
           h('span', { style: { color: recording ? COLORS.accentText : T.label2 } }, statusText),
           recording && elapsed != null ? h('span', { style: { ...mono, color: T.label } }, elapsed) : null,
           h('span', { style: { flex: 1 } }),
-          // The refined-text switch: a small toggle that reads as pressed.
+          // The refined-text switch exists only once there is refined text to show.
+          hasRefined
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  'aria-pressed': showRefined ? 'true' : 'false',
+                  title: t('showRefined'),
+                  onClick: () => onSetShowRefined(!showRefined),
+                  className: 'dshm-btn',
+                  style: { ...chip(showRefined ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit', height: 22 },
+                },
+                t('showRefined'),
+              )
+            : null,
           h(
             'button',
             {
               type: 'button',
-              'aria-pressed': showRefined ? 'true' : 'false',
-              title: t('showRefined'),
-              onClick: () => onSetShowRefined(!showRefined),
-              className: 'dshm-btn',
-              style: { ...chip(showRefined ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit', height: 22 },
-            },
-            t('showRefined'),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
+              ref: settingsButtonRef,
               className: 'dshm-btn',
               title: t('settings'),
               onClick: onOpenSettings,
@@ -2428,9 +2557,16 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               className: 'dshm-btn',
-              title: blocked ? (recording ? stopReason : startReason) : undefined,
+              title: reason ?? undefined,
               'aria-disabled': blocked ? 'true' : undefined,
-              onClick: blocked ? undefined : recording ? onStop : onStart,
+              'aria-describedby': reasonId,
+              onClick: blocked
+                ? reason && onBlocked
+                  ? () => onBlocked(reason)
+                  : undefined
+                : recording
+                  ? onStop
+                  : onStart,
               style: recording
                 ? { ...btnSecondary(), height: 32, borderColor: COLORS.accentLine, color: COLORS.accentText }
                 : { ...btnPrimary(), height: 32 },
@@ -2447,6 +2583,7 @@ window.__ModuleLoader__.load({
               },
             }),
             t(recording ? 'stop' : 'start'),
+            reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
           ),
         ),
         h(
@@ -2454,22 +2591,25 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: space.xs } },
           titleNote ? mastheadChip(titleNote) : null,
           ...(tracks || []).map(track =>
-            mastheadChip(t(track === 'mic' ? 'sourceMic' : 'audioSystem'), t('remoteMeetingLabel')),
+            mastheadChip(
+              t(track === 'mic' ? 'sourceMic' : 'audioSystem'),
+              t(track === 'mic' ? 'trackMicTitle' : 'trackSystemTitle'),
+            ),
           ),
           mastheadChip(t('segments', { n: captionCount })),
           engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
         ),
         h(
           'div',
-          { role: 'tablist', 'aria-label': t('meetingTitle'), style: { display: 'flex', marginTop: space.sm } },
-          pageTabButton({
-            label: t('transcript'),
-            value: 'transcript',
-            active: tab === 'transcript',
-            onSelect: onSelectTab,
-          }),
-          pageTabButton({ label: t('minutes'), value: 'minutes', active: tab === 'minutes', onSelect: onSelectTab }),
-          pageTabButton({ label: t('library'), value: 'library', active: tab === 'library', onSelect: onSelectTab }),
+          {
+            role: 'tablist',
+            'aria-label': t('meetingTitle'),
+            onKeyDown: tablistKeys(PAGE_TABS, onSelectTab),
+            style: { display: 'flex', marginTop: space.sm },
+          },
+          ...PAGE_TABS.map(value =>
+            pageTabButton({ label: t(value), value, active: tab === value, onSelect: onSelectTab }),
+          ),
         ),
       )
     }
@@ -2579,6 +2719,7 @@ window.__ModuleLoader__.load({
             'aria-label': t('settings'),
             onKeyDown: event => {
               if (event.key === 'Escape') onClose()
+              else trapTabKey(event)
             },
           },
           h(
@@ -2610,6 +2751,10 @@ window.__ModuleLoader__.load({
             {
               role: 'tablist',
               'aria-label': t('settings'),
+              onKeyDown: tablistKeys(
+                tabs.map(([id]) => id),
+                onSelectTab,
+              ),
               style: {
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -3197,7 +3342,6 @@ window.__ModuleLoader__.load({
                   500,
                   32000,
                   value => void onPatch({ retranslateBudget: value }),
-                  true,
                 ),
                 { hint: t('retranslateBudgetHint') },
               ),
@@ -3518,8 +3662,8 @@ window.__ModuleLoader__.load({
             : nameBook.map(name =>
                 h(
                   'span',
-                  { key: name, style: chip('solid') },
-                  name,
+                  { key: name, style: { ...chipRemovable(), maxWidth: '100%' } },
+                  h('span', { style: chipName() }, name),
                   h(
                     'button',
                     {
@@ -3583,28 +3727,66 @@ window.__ModuleLoader__.load({
     }
 
     /** Engine settings, the derived translation targets, and the one writer. */
-    function useSettings() {
+    /**
+     * Engine settings, the derived translation targets, and the one writer.
+     *
+     * A patch is applied at once, then confirmed by the engine; a refused or
+     * failed save puts the previous values back and says so on the notice
+     * board, like every other writer on the page.
+     */
+    function useSettings(t, notices) {
       const [settings, setSettings] = React.useState(initialClientSettings)
       React.useEffect(() => {
         void getJson('/settings').then(value => {
           if (value) setSettings(value)
         })
       }, [])
+      // The pre-patch values, read synchronously when a save starts.
+      const settingsRef = React.useRef(settings)
+      settingsRef.current = settings
       const targets = Array.isArray(settings.translateTo)
         ? settings.translateTo
         : settings.translateTo && settings.translateTo !== 'off'
           ? [settings.translateTo]
           : []
       const patchSettings = async patch => {
-        setSettings(previous => ({ ...previous, ...patch }))
+        const previous = { ...settingsRef.current }
+        setSettings(current => ({ ...current, ...patch }))
         try {
           const response = await engineRequest('/settings', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(patch),
           })
+          if (!response.ok) {
+            let detail = `HTTP ${response.status}`
+            try {
+              detail = (await response.json()).error || detail
+            } catch {}
+            // The message is said in the page's language; the raw answer rides along.
+            throw Object.assign(new Error(reasonText(t, detail)), { detail })
+          }
           setSettings(await response.json())
-        } catch {}
+          return true
+        } catch (error) {
+          // Only the keys this patch touched go back; a later successful patch
+          // to another key is left alone.
+          const rollback = {}
+          for (const key of Object.keys(patch)) rollback[key] = previous[key]
+          setSettings(current => ({ ...current, ...rollback }))
+          // The raw engine answer rides along as the tooltip.
+          notices.push(
+            eventNotice(
+              'settingsNotice',
+              t('settingsSaveFailed', { reason: error.message || String(error) }),
+              'error',
+              {
+                title: String(error.detail ?? error.message ?? error),
+              },
+            ),
+          )
+          return false
+        }
       }
       const toggleTarget = lang => {
         const next = targets.includes(lang) ? targets.filter(item => item !== lang) : [...targets, lang]
@@ -3632,11 +3814,16 @@ window.__ModuleLoader__.load({
        */
       const loadMeeting = React.useCallback(
         async (id, options = {}) => {
+          // Shown at once, so opening a long meeting reads as "loading", not as an empty transcript.
+          setViewing({ id, loading: true, captions: [], minutes: '', audit: null, info: {}, title: null, tracks: [] })
           try {
             const response = await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
               cache: 'no-store',
             })
-            if (!response.ok) return null
+            if (!response.ok) {
+              if (options.open === true) setTab('transcript')
+              return null
+            }
             const value = await response.json()
             // The detail route also carries the list summary, so the masthead
             // and the metadata editor can name and date the meeting on screen.
@@ -3675,6 +3862,7 @@ window.__ModuleLoader__.load({
        */
       const saveInfo = async (id, patch) => {
         const before = history
+        const beforeViewing = viewing
         const apply = (list, info) =>
           (list ?? []).map(item =>
             item.id === id
@@ -3698,12 +3886,17 @@ window.__ModuleLoader__.load({
         )
         const result = await patchMeetingInfo({ id, ...patch })
         if (!result.ok) {
+          // The list and the meeting on screen both go back to what the engine still holds.
           setHistory(before)
-          const reason =
-            result.data && result.data.error === 'meeting-busy'
-              ? t('reasonBusy')
-              : (result.data && result.data.error) || `HTTP ${result.status}`
-          notices.push(eventNotice('infoNotice', t('saveFailed', { reason }), 'error', { meetingId: id }))
+          setViewing(beforeViewing)
+          notices.push(
+            eventNotice(
+              'infoNotice',
+              t('saveFailed', { reason: statusReason(t, result.data && result.data.error, result.status) }),
+              'error',
+              { meetingId: id },
+            ),
+          )
           return false
         }
         const info = (result.data && result.data.info) || patch
@@ -3720,7 +3913,7 @@ window.__ModuleLoader__.load({
         const result = await exportMeeting(item.id, format)
         if (!result.ok) {
           notices.push(
-            eventNotice('exportNotice', t('exportFailed', { reason: result.error || 'unknown' }), 'error', {
+            eventNotice('exportNotice', t('exportFailed', { reason: reasonText(t, result.error) }), 'error', {
               meetingId: item.id,
             }),
           )
@@ -3734,8 +3927,7 @@ window.__ModuleLoader__.load({
         if (ids.length === 0) return
         const result = await postJson('/meetings/delete', { ids })
         if (!result.ok) {
-          const code = String((result.data && result.data.error) || '')
-          const reason = /^stop the /.test(code) ? t('reasonBusy') : code || t('reasonBusy')
+          const reason = reasonText(t, result.data && result.data.error)
           notices.push(eventNotice('deleteNotice', t('deleteFailed', { reason }), 'error'))
           setConfirming(false)
           return
@@ -3807,6 +3999,8 @@ window.__ModuleLoader__.load({
       const [debouncedQ, setDebouncedQ] = React.useState('')
       const [results, setResults] = React.useState(null)
       const [searching, setSearching] = React.useState(false)
+      /** A refused or unreachable search: the list says so instead of showing an empty result. */
+      const [searchFailed, setSearchFailed] = React.useState(false)
       const requestSeq = React.useRef(0)
       const q = String(filter.q ?? '').trim()
 
@@ -3819,14 +4013,21 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!active) {
           setResults(null)
+          setSearchFailed(false)
           return undefined
         }
         const seq = ++requestSeq.current
         setSearching(true)
+        setSearchFailed(false)
         void searchMeetings({ ...filter, q: debouncedQ }).then(value => {
           if (requestSeq.current !== seq) return
           setSearching(false)
-          setResults(value ? (value.meetings ?? []) : [])
+          // null means the engine did not answer; an empty list is a real "no match".
+          if (value) setResults(value.meetings ?? [])
+          else {
+            setResults(null)
+            setSearchFailed(true)
+          }
         })
       }, [active, debouncedQ, filter.project, filter.tag, filter.from, filter.to])
 
@@ -3836,7 +4037,8 @@ window.__ModuleLoader__.load({
       return {
         filter,
         setFilter,
-        searching: active && (searching || results === null),
+        searching: active && (searching || (results === null && !searchFailed)),
+        searchFailed: active && searchFailed,
         active,
         rows,
         snippets,
@@ -4002,7 +4204,7 @@ window.__ModuleLoader__.load({
               detail = (await response.json()).error || ''
             } catch {}
             setPending(null)
-            pushNotice(eventNotice('minutesHint', detail || 'HTTP ' + response.status, 'error', { meetingId }))
+            pushNotice(eventNotice('minutesHint', statusReason(t, detail, response.status), 'error', { meetingId }))
             return
           }
           // The accepted request keeps `pending` until the engine reports the
@@ -4082,6 +4284,8 @@ window.__ModuleLoader__.load({
       }, [tab, viewing && viewing.id, state.minutesGenerating, loadMeeting])
 
       // Keep the minutes tab live while auto-generation runs.
+      // `viewing` is a dependency on purpose: leaving a saved meeting on the
+      // Minutes tab must restart the live refresh that was skipped while it was open.
       React.useEffect(() => {
         if (tab !== 'minutes' || viewing) return undefined
         void loadMinutes()
@@ -4089,7 +4293,7 @@ window.__ModuleLoader__.load({
           void loadMinutes()
         }, 3000)
         return () => clearInterval(id)
-      }, [tab, loadMinutes])
+      }, [tab, loadMinutes, viewing])
 
       return {
         minutes,
@@ -4177,17 +4381,27 @@ window.__ModuleLoader__.load({
       const renameInput = React.useCallback(value => setRenaming(previous => ({ ...previous, value })), [])
       const cancelRename = React.useCallback(() => setRenaming(null), [])
 
-      /** Open the popover under the chip that was pressed, inside the viewport. */
+      /**
+       * Open the popover under the chip that was pressed, kept inside the page
+       * panel (not the window, which the sidebar does not fill).
+       */
       const openSpeakerMenu = React.useCallback((caption, event) => {
-        const rect = event.currentTarget.getBoundingClientRect()
+        const current = event.currentTarget
+        const rect = current.getBoundingClientRect()
+        const root = typeof current.closest === 'function' ? current.closest(`.${design.PAGE_CLASS}`) : null
+        const bounds = root && root.getBoundingClientRect ? root.getBoundingClientRect() : null
         const width = 250
         const height = 200
+        const left = bounds ? bounds.left : 0
+        const right = bounds ? bounds.right : window.innerWidth || 1200
+        const top = bounds ? bounds.top : 0
+        const bottom = bounds ? bounds.bottom : window.innerHeight || 800
         setSpeakerMenu({
           id: caption.id,
           key: speakerKeyOf(caption),
           source: sourceOfCaption(caption),
-          x: Math.max(8, Math.min(rect.left, (window.innerWidth || 1200) - width - 8)),
-          y: Math.max(8, Math.min(rect.bottom + 4, (window.innerHeight || 800) - height - 8)),
+          x: Math.max(left + 8, Math.min(rect.left, right - width - 8)),
+          y: Math.max(top + 8, Math.min(rect.bottom + 4, bottom - height - 8)),
         })
       }, [])
 
@@ -4330,7 +4544,7 @@ window.__ModuleLoader__.load({
       const clearNotice = notices.clear
       const meetingId = viewing ? viewing.id : meetingKeyOf(state.dir)
 
-      /** Engine error codes, said in the page's language. */
+      /** Engine error codes, said in the page's language; an unknown code stays visible as detail. */
       const refineErrorText = code =>
         ({
           'already-refining': t('refineAlready'),
@@ -4341,7 +4555,7 @@ window.__ModuleLoader__.load({
           'no-meeting': t('refineNoCaptions'),
           'no-audio': t('refineNoAudio'),
           'no-such-meeting': t('refineNoMeeting'),
-        })[code] ?? String(code || 'engine error')
+        })[code] ?? reasonText(t, code, 'refineFailed')
 
       /** Refine the meeting on screen; a saved meeting is named by its id. */
       const refineNow = async () => {
@@ -4404,7 +4618,7 @@ window.__ModuleLoader__.load({
           'nothing-to-translate': t('retranslateNothing'),
           'no-targets': t('retranslateNoTargets'),
           'already-running': t('retranslateAlready'),
-        })[code] ?? String(code || 'engine error')
+        })[code] ?? reasonText(t, code, 'retranslateNothing')
 
       /**
        * Retranslate the meeting on screen with the retranslation model. This is
@@ -4468,7 +4682,14 @@ window.__ModuleLoader__.load({
           const payload = result.data
           if (payload.available === false) {
             const why = { restart: 'recutNeedsRestart', 'no-engine': 'recutNoEngine' }
-            pushNotice(eventNotice('recutNote', t(why[payload.reason] ?? 'recutNoModel'), 'warning', { meetingId }))
+            pushNotice(
+              eventNotice(
+                'recutNote',
+                why[payload.reason] ? t(why[payload.reason]) : reasonText(t, payload.reason, 'recutNoModel'),
+                'warning',
+                { meetingId },
+              ),
+            )
             return
           }
           if (!payload.id) {
@@ -4598,7 +4819,7 @@ window.__ModuleLoader__.load({
         jumpTimers.current.push(
           setTimeout(() => {
             const node = document.getElementById(domKey('mtg', segmentId))
-            if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
           }, 60),
           setTimeout(() => setHighlight(null), 2200),
         )
@@ -4647,7 +4868,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!query || occurrences.length === 0) return
         const node = document.getElementById(domKey('mtg', occurrences[safeMatchIndex].id))
-        if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
       }, [matchIndex, query])
 
       return {
@@ -4706,7 +4927,7 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = React.useState('transcript')
       const noticeBoard = useNoticeBoard()
       const book = useMeetingBook(t, tab, setTab, noticeBoard)
-      const config = useSettings()
+      const config = useSettings(t, noticeBoard)
       const captions = book.viewing ? book.viewing.captions : state.captions || []
       const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
       const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
@@ -4823,16 +5044,13 @@ window.__ModuleLoader__.load({
         noticeBoard.clear('startNotice')
         const result = await postControl('/start')
         if (!result.ok) {
-          const code = String((result.data && result.data.error) || '')
-          const reason =
-            code === 'models-missing'
-              ? t('reasonNoCoreModel')
-              : code === 'refining'
-                ? t('reasonRefining')
-                : code === 'diarizing'
-                  ? t('reasonDiarizing')
-                  : code || t('reasonOffline')
-          noticeBoard.push(eventNotice('startNotice', t('startFailed', { reason }), 'error'))
+          // The engine answers a code (models-missing, refining, diarizing, recutting); unknown ones stay visible.
+          const reason = statusReason(t, result.data && result.data.error, result.status)
+          noticeBoard.push(
+            eventNotice('startNotice', t('startFailed', { reason }), 'error', {
+              title: String((result.data && result.data.error) || `HTTP ${result.status}`),
+            }),
+          )
           return
         }
         // A new recording is the live meeting now: leave the saved-meeting view and
@@ -4858,38 +5076,55 @@ window.__ModuleLoader__.load({
         : state.models && state.models.core === false
           ? t('reasonNoCoreModel')
           : null
+      // A job that writes the live transcript (refine, speaker separation, re-cut)
+      // is one running thing; the status line names it and Start waits for it.
+      const runningJob = state.refining
+        ? t('reasonRefining')
+        : state.diarizing
+          ? t('reasonDiarizing')
+          : state.recutting
+            ? t('reasonRecutting')
+            : null
       const startReason =
         state.status === 'offline'
           ? t('reasonOffline')
-          : recognitionMissing
-            ? recognitionMissing
-            : state.refining
-              ? t('reasonRefining')
-              : state.diarizing
-                ? t('reasonDiarizing')
-                : null
+          : runningJob
+            ? runningJob
+            : recognitionMissing
+              ? recognitionMissing
+              : null
       const stopReason = state.status === 'offline' ? t('reasonOffline') : null
 
       // ── masthead: status line, title, tracks and engine badge ──
       const offline = state.status === 'offline'
+      // Dates follow the DSH page's language when it declares one.
+      const locale = uiLocale()
       const statusText = recording
         ? t('recording')
         : offline
           ? t('reasonOffline')
-          : recognitionMissing
-            ? recognitionMissing
-            : state.dir
-              ? t('statusReady')
-              : t('statusIdle')
+          : runningJob
+            ? runningJob
+            : recognitionMissing
+              ? recognitionMissing
+              : state.dir
+                ? t('statusReady')
+                : t('statusIdle')
       const statusTone = offline || recognitionMissing ? 'error' : 'idle'
+      /** A disabled control explains itself on the notice board when it is activated anyway. */
+      const reportBlocked = reason => noticeBoard.push(eventNotice('blockedAction', reason, 'info'))
       // The title on screen: the open meeting's own, else the live meeting's,
       // else a date, else the page's name while nothing has been recorded.
       const liveSummary = (book.history || []).find(meeting => meeting.id === liveId)
       const titleSource = book.viewing || liveSummary || (state.dir ? { id: liveId, startedAt: state.startedAt } : null)
       const mastheadTitle = titleSource
-        ? meetingTitleOf(titleSource, meetingFallbackTitle(titleSource.id, titleSource.startedAt ?? state.startedAt)) ||
-          t('untitled')
+        ? meetingTitleOf(
+            titleSource,
+            meetingFallbackTitle(titleSource.id, titleSource.startedAt ?? state.startedAt, locale),
+          ) || t('untitled')
         : t('meetingTitle')
+      // Refined text exists only after a second pass; the switch waits for it.
+      const hasRefined = captions.some(caption => Boolean(caption && caption.refined))
       const titleNote = book.viewing ? t('viewingHistory') : null
       const tracks = book.viewing ? book.viewing.tracks : state.tracks || []
       const engineBadge = recognition
@@ -4905,12 +5140,17 @@ window.__ModuleLoader__.load({
         : null
       // The missing-model banner follows the configured engine: SenseVoice
       // needs the full download, the HTTP engine only the small VAD.
-      const missingModelBanner =
-        !recognition && state.models && state.models.core === false
+      const missingModelBanner = !recognition
+        ? state.models && state.models.core === false
           ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
-          : recognition && recognition.ready === false && recognition.reason === 'no-vad'
+          : null
+        : recognition.ready !== false
+          ? null
+          : recognition.reason === 'no-vad'
             ? { kind: 'vad', text: t('missingVad'), hint: t('missingVadHint') }
-            : null
+            : recognition.reason === 'no-model'
+              ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
+              : null
 
       // A retranslation of a viewed meeting writes that meeting's own file, so the
       // page follows the job instead of waiting for the next manual refresh.
@@ -5070,6 +5310,25 @@ window.__ModuleLoader__.load({
           for (const source of ['mic', 'remote']) addDiarizeDetail(source, state.speakerTracks[source]?.quality, source)
         }
       }
+      // The system-audio helper dropping out mid-meeting is more than a chip: the
+      // second track is gone, so the reader is told in words.
+      if (
+        recording &&
+        state.remoteMeeting === true &&
+        state.remoteAudio &&
+        (state.remoteAudio.status === 'failed' || state.remoteAudio.status === 'unavailable')
+      ) {
+        const remote = state.remoteAudio
+        entries.push({
+          key: 'remoteAudioDown',
+          tone: 'warning',
+          text:
+            remote.status === 'unavailable'
+              ? t('remoteAudioMissing')
+              : t('remoteAudioFailed', { reason: remote.reason || 'unknown' }),
+          signature: `remote-audio:${remote.status}:${remote.reason ?? ''}`,
+        })
+      }
       if (jobs.recutting) {
         const percent = (state.recutProgress && state.recutProgress.percent) || 0
         entries.push({ key: 'recutting', tone: 'progress', text: `${t('recutting')} ${percent}%` })
@@ -5216,7 +5475,9 @@ window.__ModuleLoader__.load({
         titleNote,
         tracks,
         engineBadge,
+        hasRefined,
         missingModelBanner,
+        locale,
         book,
         config,
         minutes,
@@ -5227,6 +5488,7 @@ window.__ModuleLoader__.load({
         library,
         editor,
         recognitionTest,
+        reportBlocked,
       }
     }
 
@@ -5264,7 +5526,9 @@ window.__ModuleLoader__.load({
         titleNote,
         tracks,
         engineBadge,
+        hasRefined,
         missingModelBanner,
+        locale,
         book,
         config,
         minutes,
@@ -5275,14 +5539,20 @@ window.__ModuleLoader__.load({
         library,
         editor,
         recognitionTest,
+        reportBlocked,
       } = session
       const listRef = React.useRef(null)
+      /** The masthead's Settings button, focused again when the dialog closes. */
+      const settingsButtonRef = React.useRef(null)
+      /** Whether the reader sits at the tail of the transcript; new text follows only then. */
+      const pinnedRef = React.useRef(true)
       /** The library row whose export menu is open; one at a time. */
       const [exportMenuId, setExportMenuId] = React.useState(null)
 
       // The one stylesheet: the recording pulse, focus rings and hover tints.
-      // It is injected once and removed again when the page goes away, so an
-      // HMR re-evaluation never stacks copies.
+      // Injected once and removed again when the page goes away, so an HMR
+      // re-evaluation never stacks copies. A page that finds a sheet already
+      // present does not own it and must not remove it on unmount.
       React.useEffect(() => {
         if (typeof document === 'undefined' || !document.head) return undefined
         if (document.getElementById(design.PULSE_ID)) return undefined
@@ -5295,11 +5565,54 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      /** Track whether the reader is at the tail of the transcript. */
+      const onListScroll = event => {
+        const node = event.currentTarget
+        pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
+      }
+      // Follow new captions only while the reader is at the tail (within 48 px)
+      // and never during a search. Entering the tab or switching meetings
+      // re-anchors at the tail, so a reader who scrolled up is not pulled back.
+      const meetingKey = book.viewing ? book.viewing.id : state.dir
+      const lastAnchor = React.useRef({ tab, meetingKey })
       React.useEffect(() => {
         const node = listRef.current
-        // While a search is active the view follows the matches, not the tail.
-        if (node && tab === 'transcript' && !view.query) node.scrollTop = node.scrollHeight
-      }, [captions.length, tab])
+        if (!node || tab !== 'transcript') return
+        if (lastAnchor.current.tab !== tab || lastAnchor.current.meetingKey !== meetingKey) {
+          lastAnchor.current = { tab, meetingKey }
+          pinnedRef.current = true
+        }
+        if (view.query || !pinnedRef.current) return
+        node.scrollTop = node.scrollHeight
+      }, [captions.length, tab, meetingKey])
+
+      // Opening the editor scrolls it into view (it sits under its row, which may
+      // be low in the pane); the page root is what it must stay inside.
+      const editingId = editor.item ? editor.item.id : null
+      React.useEffect(() => {
+        if (!editingId || typeof document === 'undefined') return
+        const node = document.getElementById(EDITOR_ID)
+        if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView(scrollOptions('nearest'))
+      }, [editingId])
+
+      /**
+       * Close the settings dialog. A field that saves on blur (the prompts, the
+       * server URL and model) would lose its last edit here — the dialog
+       * unmounts inside this handler, so the blur never fires — so the focused
+       * control is blurred first, which flushes its save; then focus goes back
+       * to the Settings button.
+       */
+      const closeSettings = () => {
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        if (active && typeof active.blur === 'function') active.blur()
+        panel.setShowSettings(false)
+        const button = settingsButtonRef.current
+        if (button && typeof button.focus === 'function') button.focus()
+      }
+      const openSettings = settingsTab => {
+        if (settingsTab) panel.setSettingsTab(settingsTab)
+        panel.setShowSettings(true)
+      }
 
       // The action bar exists only when it has an object: a meeting to act on, or
       // a library list to manage. The masthead already carries the start button.
@@ -5375,6 +5688,7 @@ window.__ModuleLoader__.load({
               onRequestMinutes: minutes.requestMinutes,
               onRefreshMinutes: minutes.refreshMinutes,
               onCopyMinutes: minutes.copyMinutes,
+              onBlocked: reportBlocked,
             })
           : [
               actionButton(
@@ -5384,6 +5698,7 @@ window.__ModuleLoader__.load({
                   key: 'selectAll',
                   disabled: historyCount === 0,
                   reason: historyCount === 0 ? t('libraryEmpty') : undefined,
+                  onBlocked: reportBlocked,
                 },
               ),
               actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
@@ -5394,6 +5709,7 @@ window.__ModuleLoader__.load({
                   key: 'deleteSelected',
                   disabled: pickedCount === 0,
                   reason: pickedCount === 0 ? t('reasonSelectMeetings') : undefined,
+                  onBlocked: reportBlocked,
                 },
               ),
             ]
@@ -5414,22 +5730,10 @@ window.__ModuleLoader__.load({
         setExportMenuId(null)
         void book.exportOne(item, format)
       }
+      // A saved meeting that is still loading shows the loading line in place of its tab.
+      const viewingLoading = Boolean(book.viewing && book.viewing.loading)
 
-      return h(
-        'div',
-        {
-          className: design.PAGE_CLASS,
-          style: {
-            height: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            minHeight: 0,
-            position: 'relative',
-            background: T.bgBase,
-            color: T.label,
-            fontFamily: 'inherit',
-          },
-        },
+      const content = [
         h(MeetingMasthead, {
           t,
           tab,
@@ -5443,16 +5747,19 @@ window.__ModuleLoader__.load({
           tracks,
           captionCount: captions.length,
           engineBadge,
+          hasRefined,
           showRefined: view.showRefined,
           onSetShowRefined: view.setShowRefined,
           onStart: startMeeting,
           onStop: stopMeeting,
           startReason,
           stopReason,
-          onOpenSettings: () => panel.setShowSettings(true),
+          onBlocked: reportBlocked,
+          onOpenSettings: () => openSettings(),
+          settingsButtonRef,
         }),
         // Second row: the object this tab works on, its actions, and the search.
-        rowVisible ? h(MeetingActionBar, { context, actions, search }) : null,
+        rowVisible && !viewingLoading ? h(MeetingActionBar, { context, actions, search }) : null,
         h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
         missingModelBanner
           ? h(
@@ -5468,13 +5775,29 @@ window.__ModuleLoader__.load({
                   fontSize: type.sm,
                   lineHeight: 1.6,
                   display: 'flex',
-                  alignItems: 'baseline',
+                  alignItems: 'center',
                   gap: space.sm,
                   flexWrap: 'wrap',
                 },
               },
-              h('span', { style: { fontWeight: 600, color: T.label } }, missingModelBanner.text),
-              h('span', { style: label2() }, missingModelBanner.hint),
+              h(
+                'div',
+                { style: { flex: '1 1 160px', minWidth: 0 } },
+                h('span', { style: { fontWeight: 600, color: T.label } }, missingModelBanner.text),
+                ' ',
+                h('span', { style: label2() }, missingModelBanner.hint),
+              ),
+              // The banner offers the way out: Settings opens on its Models tab.
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  onClick: () => openSettings('models'),
+                  style: btnSecondary(),
+                },
+                t('openSettings'),
+              ),
             )
           : null,
         h(
@@ -5494,52 +5817,39 @@ window.__ModuleLoader__.load({
               lineHeight: 1.6,
             },
             ref: listRef,
+            onScroll: onListScroll,
           },
-          tab === 'transcript'
-            ? h(TranscriptView, {
-                t,
-                captions,
-                status: state.status,
-                query: view.query,
-                highlight: view.highlight,
-                currentMatchId: view.currentMatchId,
-                playingId: view.playingId,
-                speakerIds,
-                renaming: speakers.renaming,
-                showRefined: view.showRefined,
-                openRefined: view.openRefined,
-                onPlay: view.playCaption,
-                onRenameInput: speakers.renameInput,
-                onRenameCommit: speakers.commitRename,
-                onRenameCancel: speakers.cancelRename,
-                onOpenSpeakerMenu: speakers.openSpeakerMenu,
-                onToggleRefined: view.toggleRefined,
-              })
-            : tab === 'minutes'
-              ? h(MinutesPane, {
+          viewingLoading
+            ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+            : tab === 'transcript'
+              ? h(TranscriptView, {
                   t,
-                  minutes: minutes.minutes,
-                  audit: book.viewing ? book.viewing.audit : minutes.audit,
-                  viewing: book.viewing,
-                  onJump: view.jump,
+                  captions,
+                  status: state.status,
+                  query: view.query,
+                  highlight: view.highlight,
+                  currentMatchId: view.currentMatchId,
+                  playingId: view.playingId,
+                  speakerIds,
+                  renaming: speakers.renaming,
+                  showRefined: view.showRefined,
+                  openRefined: view.openRefined,
+                  onPlay: view.playCaption,
+                  onRenameInput: speakers.renameInput,
+                  onRenameCommit: speakers.commitRename,
+                  onRenameCancel: speakers.cancelRename,
+                  onOpenSpeakerMenu: speakers.openSpeakerMenu,
+                  onToggleRefined: view.toggleRefined,
                 })
-              : h(
-                  React.Fragment,
-                  null,
-                  editor.item
-                    ? h(MeetingInfoEditor, {
-                        t,
-                        item: editor.item,
-                        draft: editor.draft,
-                        saving: editor.saving,
-                        onDraft: editor.update,
-                        onAddTag: editor.addTag,
-                        onRemoveTag: editor.removeTag,
-                        onSave: () => void editor.save(),
-                        onClose: editor.close,
-                      })
-                    : null,
-                  h(LibraryPane, {
+              : tab === 'minutes'
+                ? h(MinutesPane, {
+                    t,
+                    minutes: minutes.minutes,
+                    audit: book.viewing ? book.viewing.audit : minutes.audit,
+                    viewing: book.viewing,
+                    onJump: view.jump,
+                  })
+                : h(LibraryPane, {
                     t,
                     rows: library.rows,
                     snippets: library.snippets,
@@ -5548,6 +5858,7 @@ window.__ModuleLoader__.load({
                     onFilter: library.setFilter,
                     facets: library.facets,
                     searching: library.searching,
+                    searchFailed: library.searchFailed,
                     loaded: library.active || book.history !== null,
                     selected: book.selected,
                     onToggleSelected: toggleSelected,
@@ -5556,8 +5867,39 @@ window.__ModuleLoader__.load({
                     exportMenuId,
                     onToggleExport: toggleExport,
                     onExport: exportRow,
+                    locale,
+                    editor: editor.item
+                      ? {
+                          item: editor.item,
+                          draft: editor.draft,
+                          saving: editor.saving,
+                          onDraft: editor.update,
+                          onAddTag: editor.addTag,
+                          onRemoveTag: editor.removeTag,
+                          onSave: () => void editor.save(),
+                          onClose: editor.close,
+                        }
+                      : null,
                   }),
-                ),
+        ),
+        h(PageFooter, { t, state, settings: config.settings }),
+      ]
+
+      return h(
+        'div',
+        {
+          className: design.PAGE_CLASS,
+          style: { height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' },
+        },
+        // While the dialog is open the page behind it is inert, so focus and
+        // pointer events cannot wander behind the modal (the dialog also wraps Tab).
+        h(
+          'div',
+          {
+            inert: panel.showSettings ? true : undefined,
+            style: { display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 },
+          },
+          ...content,
         ),
         panel.showSettings
           ? h(SettingsDialog, {
@@ -5565,7 +5907,7 @@ window.__ModuleLoader__.load({
               settings: config.settings,
               settingsTab: panel.settingsTab,
               onSelectTab: panel.setSettingsTab,
-              onClose: () => panel.setShowSettings(false),
+              onClose: closeSettings,
               state,
               targets: config.targets,
               onToggleTarget: config.toggleTarget,
@@ -5595,7 +5937,6 @@ window.__ModuleLoader__.load({
           onMerge: speakers.mergeSpeaker,
           onRename: speakers.startRename,
         }),
-        h(PageFooter, { t, state, settings: config.settings }),
       )
     }
 
