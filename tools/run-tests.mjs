@@ -35,6 +35,7 @@ const TESTS = [
   { name: 'translate-state', file: 'test-translate-state.mjs' },
   { name: 'minutes-state', file: 'test-minutes-state.mjs' },
   { name: 'refine-state', file: 'test-refine-state.mjs' },
+  { name: 'refine-pass', file: 'test-refine-pass.mjs' },
   { name: 'download-state', file: 'test-download-state.mjs' },
   { name: 'client-modules', file: 'test-client-modules.mjs' },
   { name: 'client-bundle', file: 'test-client-bundle.mjs' },
