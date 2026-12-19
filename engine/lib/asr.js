@@ -1,5 +1,16 @@
-/** Silero VAD segmentation + SenseVoice recognition, shared by the live engine and offline tests. */
+/**
+ * Silero VAD segmentation and the recognisers behind it, shared by the live
+ * engine, the re-cut worker and offline tests.
+ *
+ * Two recognisers implement the same `{ transcribe(samples, lang) }` shape:
+ * SenseVoice through sherpa-onnx-node (synchronous, CPU) and any
+ * OpenAI-compatible transcription server (asynchronous, HTTP). Callers await
+ * the result, which costs a SenseVoice caller one microtask and lets either
+ * engine be swapped without touching the pipeline.
+ */
+import { normalizeLang } from './caption.js'
 import { loadPackage } from './deps.js'
+import { pcm16Wav } from './wav.js'
 
 const SAMPLE_RATE = 16000
 const FRAME = 512
@@ -31,6 +42,183 @@ export function createRecognizer({ models, threads = 4, language = 'auto' }) {
       return { text: (result.text ?? '').trim(), lang: result.lang ?? null, raw: result }
     },
   }
+}
+
+/**
+ * Language names and tags a transcription server may report, as the plugin's
+ * bare codes. SenseVoice's wrapped tag and regional tags resolve too; a bare
+ * two- or three-letter code the table does not know is passed through, since
+ * it is already the shape every comparison here expects.
+ */
+const LANGUAGE_NAMES = Object.freeze({
+  zh: 'zh',
+  cmn: 'zh',
+  'zh-cn': 'zh',
+  chinese: 'zh',
+  mandarin: 'zh',
+  中文: 'zh',
+  汉语: 'zh',
+  en: 'en',
+  english: 'en',
+  ja: 'ja',
+  japanese: 'ja',
+  yue: 'yue',
+  cantonese: 'yue',
+  ko: 'ko',
+  korean: 'ko',
+  fr: 'fr',
+  french: 'fr',
+  de: 'de',
+  german: 'de',
+  es: 'es',
+  spanish: 'es',
+  pt: 'pt',
+  portuguese: 'pt',
+  ru: 'ru',
+  russian: 'ru',
+  it: 'it',
+  italian: 'it',
+  ar: 'ar',
+  arabic: 'ar',
+  hi: 'hi',
+  hindi: 'hi',
+  th: 'th',
+  thai: 'th',
+  vi: 'vi',
+  vietnamese: 'vi',
+})
+
+/**
+ * @param {unknown} value what the server reported, e.g. "Chinese", "zh-CN" or "<|ja|>"
+ * @returns {string|null} the bare code, or null when nothing usable was reported
+ */
+export function mapLanguageTag(value) {
+  const bare = normalizeLang(value)
+  if (!bare) return null
+  const lower = bare.toLowerCase()
+  if (LANGUAGE_NAMES[lower]) return LANGUAGE_NAMES[lower]
+  const base = lower.split(/[-_]/)[0]
+  return LANGUAGE_NAMES[base] ?? (/^[a-z]{2,3}$/.test(base) ? base : null)
+}
+
+/** Strip a trailing slash so `baseUrl` joins cleanly whichever way it was typed. */
+const joinUrl = (baseUrl, path) => `${String(baseUrl).replace(/\/+$/, '')}${path}`
+
+/**
+ * Ask `/v1/models` which model transcribes speech, for a server with one
+ * loaded. The first `audio_stt` entry wins; otherwise an id that names ASR,
+ * Whisper or STT. Null when the server cannot say, so the caller reports a
+ * missing `asrModel` instead of a request sent to the wrong model.
+ *
+ * @param {string} baseUrl
+ * @param {{fetchImpl?: typeof fetch, timeoutMs?: number}} [options]
+ * @returns {Promise<string|null>}
+ */
+export async function discoverTranscriptionModel(baseUrl, { fetchImpl = fetch, timeoutMs = 5_000 } = {}) {
+  try {
+    const response = await fetchImpl(joinUrl(baseUrl, '/v1/models'), { signal: AbortSignal.timeout(timeoutMs) })
+    if (!response.ok) return null
+    const json = await response.json()
+    const list = Array.isArray(json?.data) ? json.data : []
+    const pick =
+      list.find(item => item?.model_type === 'audio_stt') ??
+      list.find(item => /asr|whisper|stt|speech/i.test(String(item?.id ?? '')))
+    return pick?.id ? String(pick.id) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Recogniser backed by an OpenAI-compatible `POST /v1/audio/transcriptions`
+ * server (omlx, LM Studio, vLLM, ...), selected with `asrEngine: 'openai-http'`.
+ *
+ * Each VAD segment goes out as a 16 kHz WAV in one multipart request; the
+ * server answers `{text, language}`. `model` may be left empty for a server
+ * that lists its speech model at `/v1/models`; the answer is looked up once.
+ * The interface matches the SenseVoice recogniser except that `transcribe`
+ * is async, so the capture pipeline serialises its calls to keep captions in
+ * segment order however long the server takes.
+ *
+ * @param {{baseUrl: string, model?: string, language?: string, timeoutMs?: number,
+ *          fetchImpl?: typeof fetch}} options
+ */
+export function createHttpRecognizer({
+  baseUrl,
+  model = '',
+  language = 'auto',
+  timeoutMs = 60_000,
+  fetchImpl = fetch,
+}) {
+  if (!/^https?:\/\//i.test(String(baseUrl ?? ''))) throw new Error(`invalid transcription server address: ${baseUrl}`)
+  const endpoint = joinUrl(baseUrl, '/v1/audio/transcriptions')
+  /** undefined = not looked up yet, null = the server lists none. */
+  let discovered = undefined
+
+  async function resolveModel() {
+    if (model) return model
+    if (discovered === undefined) discovered = await discoverTranscriptionModel(baseUrl, { fetchImpl, timeoutMs })
+    if (!discovered) throw new Error(`no speech model listed by ${joinUrl(baseUrl, '/v1/models')}; set asrModel`)
+    return discovered
+  }
+
+  return {
+    get model() {
+      return model
+    },
+    get endpoint() {
+      return endpoint
+    },
+    /**
+     * @param {Float32Array} samples 16 kHz mono
+     * @param {string} [lang] `auto` sends no language hint
+     * @returns {Promise<{text: string, lang: string|null, raw: object|null}>}
+     */
+    async transcribe(samples, lang = language) {
+      if (!samples || samples.length === 0) return { text: '', lang: null, raw: null }
+      const name = await resolveModel()
+      const form = new FormData()
+      form.append('file', new Blob([pcm16Wav(samples, SAMPLE_RATE)], { type: 'audio/wav' }), 'segment.wav')
+      form.append('model', name)
+      if (lang && lang !== 'auto') form.append('language', lang)
+      form.append('response_format', 'json')
+      let response
+      try {
+        response = await fetchImpl(endpoint, {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      } catch (error) {
+        const reason =
+          error?.name === 'TimeoutError'
+            ? `no answer within ${Math.round(timeoutMs / 1000)}s`
+            : (error?.message ?? String(error))
+        throw new Error(`transcription server unreachable at ${endpoint}: ${reason}`, { cause: error })
+      }
+      if (!response.ok) {
+        throw new Error(`transcription server answered ${response.status}: ${(await response.text()).slice(0, 200)}`)
+      }
+      const json = await response.json()
+      return { text: String(json?.text ?? '').trim(), lang: mapLanguageTag(json?.language), raw: json }
+    },
+  }
+}
+
+/**
+ * The recogniser for the configured engine. `models` is always needed: both
+ * engines segment with the Silero VAD under it. The HTTP engine additionally
+ * takes the server settings.
+ *
+ * @param {'sensevoice'|'openai-http'} engine
+ * @param {{models: string, language?: string, baseUrl?: string, model?: string,
+ *          timeoutMs?: number, fetchImpl?: typeof fetch}} options
+ */
+export function createRecognizerFor(engine, { models, language = 'auto', baseUrl, model = '', timeoutMs, fetchImpl }) {
+  if (engine === 'openai-http') {
+    return createHttpRecognizer({ baseUrl, model, language, ...(timeoutMs ? { timeoutMs } : {}), fetchImpl })
+  }
+  return createRecognizer({ models, language })
 }
 
 /** Reported once if the installed sherpa build does not expose the segment origin. */

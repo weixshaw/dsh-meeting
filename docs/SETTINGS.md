@@ -36,5 +36,13 @@ Stored in `settings.json` in the user data directory (by default `$DSH_HOME/data
 | `overlayScale` | `1` | Overlay scale (0.6-1.5); lower it on small screens |
 | `overlayDrag` | `false` | Make the overlay draggable; this turns off click-through |
 | `overlayLines` | `3` | Number of overlay rows (2-5); more rows keep more captions eligible for live translation |
+| `asrEngine` | `sensevoice` | Speech recognition engine: `sensevoice` runs the local ONNX model; `openai-http` sends each VAD segment to an OpenAI-compatible transcription server |
+| `asrBaseUrl` | `http://127.0.0.1:8000` | Base URL of the transcription server for `openai-http` (omlx, LM Studio, vLLM, ...). http or https only; `/v1/audio/transcriptions` is appended |
+| `asrModel` | empty | Model name sent to the server. Empty asks `/v1/models` once and uses the first entry whose `model_type` is `audio_stt` (or whose id names ASR/Whisper/STT) |
+| `asrTimeoutSeconds` | `60` | Per-segment request timeout for `openai-http` (5-600 s). A server that is down fails fast; this bounds one that accepts and never answers |
 
 `auto` means the first model in the DSH catalogue; pick a concrete model in the dropdown to override it.
+
+## Recognition engine
+
+Both engines segment with the Silero VAD, so the "Speech recognition (required)" download is still needed with `openai-http`; it then fetches only the 2 MB VAD file instead of the 232 MB SenseVoice model. Each segment goes out as a 16 kHz mono WAV in one `POST {asrBaseUrl}/v1/audio/transcriptions` request (`file`, `model`, `language` unless `auto`, `response_format=json`) and the answer's `text` and `language` become the caption. Requests are serialised so captions land in segment order, and `stop` waits for the queue (at most 30 s) before the meeting is sealed. The engine, address and model can be changed while a meeting is recording; the next caption uses the new one. `/state` reports `recognition: {engine, ready, reason}` and the page gates Start on it.

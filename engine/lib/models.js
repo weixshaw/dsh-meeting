@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { downloadFile, downloadProblem, runCommand } from './download.js'
 import { diarizationAvailable, PRECISE_DIARIZATION_FILES } from './diarize-model.js'
 import { installOrt } from './ort-runtime.js'
+import { vadAvailable } from './vad-availability.js'
 import { whisperAvailable, whisperSupported } from './whisper.js'
 
 /**
@@ -31,7 +32,7 @@ export function modelStatus(models) {
   const core =
     existsSync(join(models, 'sensevoice', 'model.int8.onnx')) &&
     existsSync(join(models, 'sensevoice', 'tokens.txt')) &&
-    existsSync(join(models, 'vad', 'silero_vad.onnx'))
+    vadAvailable(models)
   const diarization = diarizationAvailable(models)
   const whisper = whisperAvailable(models)
   const segmentation = existsSync(join(models, 'segmentation', 'model.onnx'))
@@ -40,7 +41,7 @@ export function modelStatus(models) {
 
 /**
  * @param {{models: string, cacheRoot: string,
- *          want: {core?: boolean, diarization?: boolean, whisper?: boolean, segmentation?: boolean},
+ *          want: {core?: boolean, vad?: boolean, diarization?: boolean, whisper?: boolean, segmentation?: boolean},
  *          onProgress?: (progress: {label: string, received: number, total: number}) => void}} options
  */
 export async function downloadModels({ models, cacheRoot, want, onProgress = () => {} }) {
@@ -49,6 +50,10 @@ export async function downloadModels({ models, cacheRoot, want, onProgress = () 
   if (want.core) {
     files.push([`${SENSE_VOICE}/model.int8.onnx`, join(models, 'sensevoice', 'model.int8.onnx')])
     files.push([`${SENSE_VOICE}/tokens.txt`, join(models, 'sensevoice', 'tokens.txt')])
+  }
+  // The HTTP engine still segments with the Silero VAD; `core` would also fetch
+  // the SenseVoice model it never loads, so it asks for the VAD alone.
+  if (want.core || want.vad) {
     files.push([VAD, join(models, 'vad', 'silero_vad.onnx')])
   }
   if (want.diarization) {

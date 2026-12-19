@@ -3,7 +3,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { setHostModules } from './deps.js'
 import { loadOrt } from './ort-runtime.js'
 
-const { models, cacheRoot, tracks, audioPath, language, pinLanguage, hostModules } = workerData
+const { models, cacheRoot, tracks, audioPath, language, pinLanguage, asr, hostModules } = workerData
 
 setHostModules(hostModules)
 
@@ -21,6 +21,7 @@ try {
     audioPath,
     language,
     pinLanguage,
+    asr,
     onProgress: (phase, fraction) => {
       const percent = Math.max(1, Math.min(99, Math.round(fraction * 100)))
       if (phase === lastPhase && percent === lastPercent) return

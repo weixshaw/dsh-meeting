@@ -87,6 +87,7 @@ const capabilities = {
   whisper: { available: true },
   diarization: { available: true },
   models: { core: { installed: true } },
+  recognition: { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' },
 }
 const support = { platform: 'win32', arch: 'x64', whisper: true, recut: true, overlay: true, systemAudio: true }
 const translation = { pending: 2, failed: 1 }
@@ -143,6 +144,7 @@ assert.deepEqual(Object.keys(view), [
   'whisper',
   'diarization',
   'models',
+  'recognition',
   'support',
   'download',
   'translateTo',

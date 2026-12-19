@@ -18,6 +18,7 @@ English | [中文](README.md) | [日本語](README.ja.md)
 | Speaker separation | Runs pyannote community-1 over each track's full recording, then aligns frame-level turns to captions; labels, renames and merges stay within a track |
 | Local voiceprints | Voiceprints are enrolled only by pressing “Remember this voice”; optional live matching compares known voices asynchronously and prefixes matched overlay captions with a `[Name]` tag, and a separate “Match voiceprints” button becomes available after speaker separation; templates stay on this computer |
 | Replay and search | Plays one caption's audio on demand; keyword search moves between matches |
+| External recogniser | Live captions and re-cuts can use any local OpenAI-compatible transcription server (Qwen3-ASR on omlx, LM Studio, vLLM, ...) by setting `asrEngine`, `asrBaseUrl` and `asrModel` in `settings.json`; segmentation stays on the local Silero VAD and everything else is unchanged |
 | Refinement | Optional Whisper final pass, detected per language span and applied independently to each track |
 | Re-cut | Re-segments and re-transcribes the whole recording into the original's `recut/` directory while keeping the original; translations, minutes, speakers and refinement are separate, while live AI correction edits are carried to matching re-cut captions by text alignment |
 | Minutes | Brief, summary, decisions, action items and open questions, with transcript anchors |
@@ -82,6 +83,8 @@ See [Usage](docs/USAGE.md) for controls and page details. The Chinese [DETAIL.md
 ## Settings and data
 
 Settings live in `settings.json` in the user data directory. Keys, defaults and meanings are in the [Settings reference](docs/SETTINGS.md); the authoritative defaults are also defined in [contracts.js](lib/contracts.js).
+
+To use your own speech model, set `asrEngine` to `openai-http`, point `asrBaseUrl` at the server root (for example `http://127.0.0.1:8000`) and fill `asrModel`, or leave it empty to discover the model from `/v1/models`. The server must offer an OpenAI-style `POST /v1/audio/transcriptions`. In this mode "Speech recognition (required)" downloads only the 2 MB VAD segmentation model.
 
 Meetings, settings, speaker names, model cache and logs use separate directories under DSH home and survive plugin upgrades. See [Data formats](docs/DATA_FORMATS.md) for the meeting layout, settings migrations and legacy data import. Override roots with `DSH_MEETING_DATA`, `DSH_MEETING_CACHE` and `DSH_MEETING_STATE`.
 

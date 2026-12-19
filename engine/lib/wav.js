@@ -34,6 +34,34 @@ function pcm16Header(channels, sampleRate, bits, dataBytes, riffBytes) {
 }
 
 /**
+ * Float samples as little-endian PCM16, the one encoding every WAV here holds.
+ *
+ * @param {Float32Array} samples
+ * @returns {Buffer}
+ */
+function floatToPcm16(samples) {
+  const buf = Buffer.allocUnsafe(samples.length * 2)
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.max(-1, Math.min(1, samples[i]))
+    buf.writeInt16LE(Math.round(v * 32767), i * 2)
+  }
+  return buf
+}
+
+/**
+ * A self-contained 16 kHz mono PCM16 WAV holding `samples`, the shape every
+ * transcription server accepts in one request.
+ *
+ * @param {Float32Array} samples
+ * @param {number} [sampleRate]
+ * @returns {Buffer}
+ */
+export function pcm16Wav(samples, sampleRate = 16000) {
+  const data = floatToPcm16(samples)
+  return Buffer.concat([pcm16Header(1, sampleRate, 16, data.length, 36 + data.length), data])
+}
+
+/**
  * Random-access view of the bytes to parse.
  *
  * The clip reader works straight off a file descriptor so a long recording is
@@ -176,11 +204,7 @@ export class WavWriter {
 
   /** @param {Float32Array} samples */
   write(samples) {
-    const buf = Buffer.allocUnsafe(samples.length * 2)
-    for (let i = 0; i < samples.length; i++) {
-      const v = Math.max(-1, Math.min(1, samples[i]))
-      buf.writeInt16LE(Math.round(v * 32767), i * 2)
-    }
+    const buf = floatToPcm16(samples)
     writeSync(this.fd, buf)
     this.bytes += buf.length
   }

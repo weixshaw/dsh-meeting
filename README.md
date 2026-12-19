@@ -12,6 +12,7 @@
 |---|---|
 | 录音 | 麦克风与可选的电脑输出分别保存为 16 kHz 单声道 WAV，共用采集时间轴；系统声音不可用时本场只录麦克风 |
 | 实时字幕 | 本地语音活动检测与语音识别，支持中、日、英、粤、韩语；独立浮窗显示最近几句 |
+| 外部识别引擎 | 可把实时字幕与精切的识别改接到本机任意 OpenAI 兼容转写服务（如 omlx、LM Studio、vLLM 上的 Qwen3-ASR），只需在 `settings.json` 设置 `asrEngine`、`asrBaseUrl`、`asrModel`；分段仍用本地 Silero VAD，其余功能不变 |
 | AI校正（实验） | 默认关闭。原始转写先显示，再由所选模型按会议提示词异步校正，删除与新增内容以红绿 diff 显示；原文保留，翻译开启时校正与翻译合并为一次调用；纪要同时参考原文与校正文本并按语境核实 |
 | 翻译 | 每条字幕可翻译为多种语言，按语言标注；支持设置模型、思考档位和上文参考 |
 | 重新翻译 | 对整场会议重新翻译，可更换模型和思考档位，适用于补语言或提高质量 |
@@ -82,6 +83,8 @@ powershell -ExecutionPolicy Bypass -File scripts/download-models.ps1 -All
 ## 设置与数据
 
 设置保存在用户数据目录的 `settings.json`，键、默认值与作用见[设置参考](docs/SETTINGS.md)。完整默认值也由 [contracts.js](lib/contracts.js) 定义。
+
+想用自己部署的语音模型时，把 `asrEngine` 设为 `openai-http`，`asrBaseUrl` 指向服务的根地址（例如 `http://127.0.0.1:8000`），`asrModel` 填模型名或留空由 `/v1/models` 自动发现。服务需提供 OpenAI 风格的 `POST /v1/audio/transcriptions`。此模式下「语音识别（必需）」只下载 2 MB 的 VAD 分段模型。
 
 历史会议、设置、名字簿、模型缓存和日志存放在 DSH home 下的独立数据目录，不随插件升级被替换。会议目录结构、设置迁移和旧版数据迁移见[数据格式](docs/DATA_FORMATS.md)。可通过 `DSH_MEETING_DATA`、`DSH_MEETING_CACHE`、`DSH_MEETING_STATE` 调整根目录。
 

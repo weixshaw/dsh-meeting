@@ -26,6 +26,8 @@ export const settingsRoutes = [
         // (or its earlier lines) into automatic work.
         ctx.translate.retarget(previousTargets, previousAiCorrect)
         ctx.settingsStore.save()
+        // The engine settings decide what "ready" means, so /state must re-probe.
+        ctx.capabilities.invalidate()
         if ('remoteMeeting' in patch && process.platform === 'darwin') {
           // macOS keeps the system-audio helper warm while the feature is on;
           // turning it off stops capture immediately, not at the next meeting.

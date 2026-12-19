@@ -49,7 +49,7 @@ Other shared modules:
 
 | Service | Responsibility |
 |---|---|
-| `capture` | microphone/remote PCM ingest, live captions, final transcript, optional Whisper refinement |
+| `capture` | microphone/remote PCM ingest, the serial caption queue, live captions, final transcript, optional Whisper refinement |
 | `translate` | translation and live AI-correction queue, retries, automatic backfill window, stale-result guard and manual retranslation job state |
 | `diarization` | background pyannote community-1 frame-level separation per source track, owns separation activity/progress, and applies aligned caption speaker reports |
 | `voiceprints` | explicitly enrolled local speaker profiles, WeSpeaker embedding worker, opt-in low-priority newest-first live matching, and a separate match step for speakers already separated by diarization |
@@ -78,6 +78,14 @@ Concurrency rules:
 - Long background jobs publish progress through `runtime.broadcast` and `/state`, not through a request held open until completion.
 - Engine files use temporary paths and replace/rename for settings, minutes and re-cut output where a crash could otherwise leave a partial result.
 - `engine/meeting-files.js` reads raw and final transcripts as a union (final fields win per caption). `withLiveCaptions()` overlays the live objects, and full-file writers use it or the complete stored transcript; the bounded UI window is never the only input to a persistent rewrite. Translation and AI sidecars merge with what is already on disk and replace through `engine/lib/atomic-file.js`.
+
+### Recognition engines
+
+`engine/lib/asr.js` owns the recogniser seam. Both engines implement `{ transcribe(samples, lang) → {text, lang} }` behind the same Silero VAD segmenter: `createRecognizer` runs SenseVoice through sherpa-onnx-node, `createHttpRecognizer` posts each segment as a WAV to an OpenAI-compatible transcription server, and `createRecognizerFor` picks one from the engine settings. `transcribe` is awaited by every caller, so the pipeline never depends on it being synchronous.
+
+`engine/lib/recognition.js` is the engine-aware readiness the start gate, `/state` and the download plan read (`recognitionStatus`), while `modelStatus().core` stays a report about the SenseVoice files for the Models tab. `engine/lib/vad-availability.js` answers the one question both engines share, kept free of the download imports so a worker can ask it.
+
+The live pass queues segments in `capture.submit` and transcribes them one after another, so an HTTP server that answers out of order cannot reorder captions, and `stop` drains the queue before sealing the meeting. The re-cut worker receives a `recognizerConfig` snapshot through `workerData` and builds the same recogniser.
 
 ## Host responsibilities
 

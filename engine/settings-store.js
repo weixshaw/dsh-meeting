@@ -16,7 +16,7 @@
 import { closeSync, copyFileSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { DEFAULT_SETTINGS, defaultSettingsForPlatform } from '../lib/contracts.js'
+import { ASR_ENGINES, DEFAULT_SETTINGS, defaultSettingsForPlatform } from '../lib/contracts.js'
 
 export { DEFAULT_SETTINGS }
 
@@ -104,6 +104,31 @@ export function normalizeMicDeviceId(value) {
   return typeof value === 'string' ? value.slice(0, 256) : ''
 }
 
+/**
+ * The base URL of an OpenAI-compatible transcription server: http or https, no
+ * trailing slash, bounded. Anything else falls back, because the engine would
+ * otherwise build a request it can never send.
+ *
+ * @param {unknown} value
+ * @param {string} fallback
+ * @returns {string}
+ */
+export function normalizeBaseUrl(value, fallback) {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim().replace(/\/+$/, '')
+  if (trimmed === '') return fallback
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return fallback
+  } catch {
+    return fallback
+  }
+  return trimmed.slice(0, 512)
+}
+
+/** An unknown engine keeps the local default rather than a server that was never configured. */
+const normalizeAsrEngine = value => (ASR_ENGINES.includes(value) ? value : DEFAULT_SETTINGS.asrEngine)
+
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /** A real boolean, else the fallback; strings such as "false" must not flip a switch. */
@@ -187,6 +212,10 @@ function normalizeValues(stored, platform = process.platform) {
     remoteMeeting: normalizeBoolean(merged.remoteMeeting, defaults.remoteMeeting),
     micProcessing: normalizeMicProcessing(merged.micProcessing),
     micDeviceId: normalizeMicDeviceId(merged.micDeviceId),
+    asrEngine: normalizeAsrEngine(merged.asrEngine),
+    asrBaseUrl: normalizeBaseUrl(merged.asrBaseUrl, defaults.asrBaseUrl),
+    asrModel: normalizeModel(merged.asrModel, defaults.asrModel),
+    asrTimeoutSeconds: normalizeInteger(merged.asrTimeoutSeconds, defaults.asrTimeoutSeconds, 5, 600),
   }
 }
 

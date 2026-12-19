@@ -65,9 +65,10 @@ assert.deepEqual(autoMissing({ ...japanese, at: 1 }, ['ja', 'zh'], epochs), ['zh
 // The un-normalised tag is what used to slip through, which is why this is pinned.
 assert.deepEqual(missingTargets({ ...japanese, lang: '<|ja|>' }, ['ja']), ['ja'])
 
-// The live pass stores the same shape, and honours the same lock.
+// The live pass stores the same shape, and honours the same lock. A caption
+// is appended after an await, so the test waits for the one it feeds in.
 const dir = mkdtempSync(join(tmpdir(), 'dsh-meeting-lang-'))
-const liveLanguage = (settings, detected) => {
+const liveLanguage = async (settings, detected) => {
   const runtime = {
     root: dir,
     language: 'auto',
@@ -77,7 +78,7 @@ const liveLanguage = (settings, detected) => {
     recognizer: { transcribe: () => ({ text: 'はい。', lang: detected }) },
     broadcast: () => {},
   }
-  createCapture(runtime).emit({
+  await createCapture(runtime).emit({
     samples: Float32Array.from({ length: 1600 }, (_, i) => Math.sin(i / 8) * 0.1),
     t0: 0,
     t1: 1,
@@ -89,11 +90,11 @@ try {
   const log = console.log
   console.log = () => {}
   try {
-    assert.equal(liveLanguage({ meetingLanguage: 'auto' }, '<|ja|>'), 'ja')
+    assert.equal(await liveLanguage({ meetingLanguage: 'auto' }, '<|ja|>'), 'ja')
     // A lock wins over what the recogniser reported, exactly as before the refactor.
-    assert.equal(liveLanguage({ meetingLanguage: 'zh' }, '<|ja|>'), 'zh')
+    assert.equal(await liveLanguage({ meetingLanguage: 'zh' }, '<|ja|>'), 'zh')
     // An unusable tag falls back to the engine hint instead of storing an empty string.
-    assert.equal(liveLanguage({ meetingLanguage: 'auto' }, ''), 'auto')
+    assert.equal(await liveLanguage({ meetingLanguage: 'auto' }, ''), 'auto')
   } finally {
     console.log = log
   }

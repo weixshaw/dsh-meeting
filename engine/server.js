@@ -17,7 +17,7 @@ import { setHostModules, hostModulesDir, loadPackage } from './lib/deps.js'
 import { diarizationAvailable } from './lib/diarize-model.js'
 import { segmentationAvailable } from './lib/recut.js'
 import { loadOrt, ortInstalled } from './lib/ort-runtime.js'
-import { pcm16ToFloat } from './capture.js'
+import { DRAIN_TIMEOUT_MS, pcm16ToFloat } from './capture.js'
 import { parseTrackQuery } from './lib/tracks.js'
 import { allowedOrigin, bearerToken, corsHeadersFor, flattenRoutes, matchPattern, sameToken, sendJson } from './http.js'
 import { createRuntime } from './runtime.js'
@@ -222,7 +222,7 @@ function onIngestFrame(socket, data, isBinary, trackInfo = { legacy: true, track
   if (!isBinary) {
     try {
       const message = JSON.parse(data.toString())
-      if (message.type === 'stop') runtime.capture.stop()
+      if (message.type === 'stop') void runtime.capture.stop()
       if (message.type === 'start') runtime.capture.start()
       if (message.type === 'stats') {
         state.clientStats = message
@@ -261,7 +261,7 @@ function onIngestFrame(socket, data, isBinary, trackInfo = { legacy: true, track
   }
   state.receivedSamples = (state.receivedSamples ?? 0) + samples.length
   if (runtime.wavWriter) runtime.wavWriter.write(samples)
-  for (const segment of speech.segmenter.feed(samples)) runtime.capture.emit(segment)
+  for (const segment of speech.segmenter.feed(samples)) runtime.capture.submit(segment)
 }
 
 runtime.capture.loadLatestMeeting()
@@ -285,10 +285,16 @@ server.listen(PORT, ENGINE_HOST, () => {
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)
 
+let shuttingDown = false
+
 /** Close the recording properly, then exit; a signal must not leave a half-written WAV. */
-function shutdown() {
+async function shutdown() {
+  if (shuttingDown) return
+  shuttingDown = true
   try {
-    runtime.capture.stop()
+    // Captions still with the recogniser get a bounded moment to land; after
+    // that the meeting is sealed with what is on disk rather than never.
+    await Promise.race([runtime.capture.stop(), new Promise(resolve => setTimeout(resolve, DRAIN_TIMEOUT_MS))])
   } catch {}
   // The sidecars are separate processes: without this they outlive the engine and
   // keep drawing captions nobody can stop, because the page that owned the stop

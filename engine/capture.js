@@ -6,9 +6,9 @@
  */
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createSegmenter, createRecognizer } from './lib/asr.js'
+import { createRecognizerFor, createSegmenter } from './lib/asr.js'
 import { captionId, normalizeLang } from './lib/caption.js'
-import { modelStatus } from './lib/models.js'
+import { missingRecognitionMessage, recognitionStatus, recognizerConfig } from './lib/recognition.js'
 import { isMeaningfulText, segmentRms } from './lib/text-filter.js'
 import { assignRefined, whisperAvailable } from './lib/whisper.js'
 import { transcribeByLanguage } from './lib/whisper-refine.js'
@@ -52,6 +52,9 @@ export function pcm16ToFloat(buf) {
 /** Mic audio is 16 kHz mono; the byte-to-second conversion lives here. */
 const SAMPLE_RATE = 16000
 
+/** How long `stop` waits for queued captions before sealing the meeting anyway. */
+export const DRAIN_TIMEOUT_MS = 30_000
+
 /** The old worklet's limiter, kept for the compatibility mix written beside source tracks. */
 function softLimit(value) {
   const magnitude = value < 0 ? -value : value
@@ -70,17 +73,60 @@ export function createCapture(runtime) {
   /** Set by the first tracked frame: independent writers, segmenters and counts. */
   let tracked = null
   let warnedTrackMismatch = false
+  /**
+   * The caption queue. A recogniser may answer out of order (an HTTP server
+   * with several segments in flight) and captions may not land so: every
+   * segment is transcribed after the previous one has been appended, which
+   * also keeps `state.seq` and `transcript.jsonl` in one order.
+   */
+  let queue = Promise.resolve()
+  /** The in-flight `stop()`, so a second request joins it instead of racing. */
+  let stopping = null
+  /** The recogniser's configuration key; a settings change rebuilds it on the next caption. */
+  let recognizerKey = ''
+
+  /** Queue one segment; captions land in the order the VAD produced them. */
+  function submit(segment) {
+    queue = queue
+      .then(() => service.emit(segment))
+      .catch(error => {
+        console.error('[engine] caption failed:', error?.message ?? error)
+      })
+    return queue
+  }
+  service.submit = submit
 
   /** Speech models are loaded on first use so the engine can start before they exist. */
   service.ensureSpeech = () => {
-    if (!modelStatus(runtime.models).core) throw new Error('缺少语音识别模型')
     if (!runtime.segmenter) {
       runtime.segmenter = createSegmenter({ models: runtime.models, maxSegmentSeconds: runtime.segmentSeconds })
     }
-    if (!runtime.recognizer) {
-      runtime.recognizer = createRecognizer({ models: runtime.models, language: runtime.language })
+    return { segmenter: runtime.segmenter, recognizer: ensureRecognizer() }
+  }
+
+  /**
+   * The recogniser for the next caption: built on first use, and rebuilt when
+   * the engine settings change under a live meeting. A recogniser handed in
+   * from outside (a test double, another embedder) is kept as is; only one
+   * this service built follows the settings.
+   */
+  function ensureRecognizer() {
+    const config = recognizerConfig(runtime.settings)
+    const key = JSON.stringify(config)
+    const injected = Boolean(runtime.recognizer) && recognizerKey === ''
+    if (runtime.recognizer && (injected || recognizerKey === key)) return runtime.recognizer
+    const status = recognitionStatus({ models: runtime.models, settings: runtime.settings })
+    if (!status.ready) throw new Error(missingRecognitionMessage(status))
+    runtime.recognizer = createRecognizerFor(config.engine, {
+      models: runtime.models,
+      language: runtime.language,
+      ...config,
+    })
+    recognizerKey = key
+    if (config.engine === 'openai-http') {
+      console.log(`[engine] recogniser: ${config.baseUrl} (model ${config.model || 'auto'})`)
     }
-    return { segmenter: runtime.segmenter, recognizer: runtime.recognizer }
+    return runtime.recognizer
   }
 
   /**
@@ -94,12 +140,14 @@ export function createCapture(runtime) {
   service.start = () => {
     const { state, settings } = runtime
     if (state.status === 'recording') return
+    if (stopping) return
     // A post-meeting pass owns refinement/speaker separation; starting a recording now
     // would clear those flags while the job is still writing, so the HTTP route
     // refuses it first and this guard covers the WebSocket control frame too.
     if (runtime.refinement.isActive() || runtime.diarization.isActive() || runtime.recut.isActive()) return
-    if (!modelStatus(runtime.models).core) {
-      state.modelError = '缺少语音识别模型'
+    const recognition = recognitionStatus({ models: runtime.models, settings })
+    if (!recognition.ready) {
+      state.modelError = missingRecognitionMessage(recognition)
       return
     }
     state.modelError = null
@@ -151,8 +199,23 @@ export function createCapture(runtime) {
    * open the bounded backfill window.
    */
   service.stop = () => {
+    if (stopping) return stopping
     const { state } = runtime
-    if (state.status !== 'recording') return
+    if (state.status !== 'recording') return Promise.resolve()
+    stopping = stopRecording().finally(() => {
+      stopping = null
+    })
+    return stopping
+  }
+
+  /**
+   * The body of `stop`, run once per recording. Audio that arrives after the
+   * stop request is not recorded: the flushed tail below is the meeting's last
+   * audio, and the queue is drained before anything is sealed so the finalize
+   * pass reads a complete transcript.
+   */
+  async function stopRecording() {
+    const { state } = runtime
     const tail = []
     if (runtime.segmenter) for (const segment of runtime.segmenter.flush()) tail.push(segment)
     if (tracked) {
@@ -166,7 +229,8 @@ export function createCapture(runtime) {
       }
     }
     tail.sort((a, b) => a.t0 - b.t0)
-    for (const segment of tail) service.emit(segment)
+    for (const segment of tail) submit(segment)
+    await drainQueue()
     runtime.wavWriter?.close()
     runtime.wavWriter = null
     if (tracked) {
@@ -224,6 +288,23 @@ export function createCapture(runtime) {
   }
 
   /**
+   * Wait for every queued caption. The wait is bounded: a server that accepts
+   * requests and never answers would otherwise hold the stop for one timeout
+   * per queued segment, and those captions are lost either way.
+   */
+  async function drainQueue() {
+    let timer
+    const cap = new Promise(resolve => {
+      timer = setTimeout(() => {
+        console.error('[engine] caption queue did not drain in time; the last captions may be missing')
+        resolve()
+      }, DRAIN_TIMEOUT_MS)
+    })
+    await Promise.race([queue, cap])
+    clearTimeout(timer)
+  }
+
+  /**
    * Transcribe one VAD segment and, if it survives the noise and level gates,
    * append it to the meeting: memory, transcript.jsonl, and the page.
    *
@@ -237,11 +318,18 @@ export function createCapture(runtime) {
    *
    * @param {{samples: Float32Array, t0: number, t1: number}} segment
    */
-  service.emit = segment => {
+  service.emit = async segment => {
     const { state, settings } = runtime
     if (!state.dir) return
     const lockedLanguage = lockedMeetingLanguage(settings)
-    const result = runtime.recognizer.transcribe(segment.samples, lockedLanguage ?? runtime.language)
+    let recognizer
+    try {
+      recognizer = ensureRecognizer()
+    } catch (error) {
+      console.error(`[engine] caption dropped: ${error.message}`)
+      return
+    }
+    const result = await recognizer.transcribe(segment.samples, lockedLanguage ?? runtime.language)
     if (!result.text) return
     // The VAD can pass a noise burst; drop captions that carry no words or sit near silence.
     if (!isMeaningfulText(result.text)) {
@@ -284,7 +372,7 @@ export function createCapture(runtime) {
    */
   service.ingestTracks = (sources, data) => {
     const { state } = runtime
-    if (state.status !== 'recording' || !state.dir) return
+    if (state.status !== 'recording' || !state.dir || stopping) return
     const channels = pcm16Channels(data, sources.length)
     if (!channels) {
       console.warn(`[engine] dropped a ragged tracked frame (${data.byteLength} bytes, ${sources.length} channels)`)
@@ -343,7 +431,7 @@ export function createCapture(runtime) {
       }
       for (const segment of tracked.segmenters[source].feed(channels[channel])) {
         segment.source = source
-        service.emit(segment)
+        submit(segment)
       }
     }
   }

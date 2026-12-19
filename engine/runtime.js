@@ -160,7 +160,7 @@ export function createRuntime(options) {
   runtime.paginationLimit = (url, caps) => pageLimit(url, caps ?? runtime.caps)
 
   // The capability probes `/state` reports, cached so a poll is not six stats.
-  runtime.capabilities = createCapabilities(runtime.models, runtime.cacheRoot)
+  runtime.capabilities = createCapabilities(runtime.models, runtime.cacheRoot, undefined, runtime.settings)
   runtime.download = createDownloadService()
   runtime.meetingWork = createMeetingWork()
 

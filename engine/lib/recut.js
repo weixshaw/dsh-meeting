@@ -19,7 +19,7 @@
  */
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { createSegmenter, createRecognizer } from './asr.js'
+import { createRecognizerFor, createSegmenter } from './asr.js'
 import { captionId, normalizeLang } from './caption.js'
 import { loadOrt } from './ort-runtime.js'
 
@@ -206,9 +206,14 @@ export function buildSegments(regions, changePoints, options = {}) {
  * the meeting-language setting; without it the detected tag wins, exactly as it
  * does live.
  *
+ * The recogniser follows the configured engine (`asr`, from
+ * `recognizerConfig`): the local SenseVoice model or the transcription server.
+ *
  * @param {{models: string, samples: Float32Array,
  *          segments: Array<{t0: number, t1: number}>,
- *          language?: string, pinLanguage?: boolean, onProgress?: (fraction: number) => void}} options
+ *          language?: string, pinLanguage?: boolean,
+ *          asr?: {engine: string, baseUrl?: string, model?: string, timeoutMs?: number},
+ *          onProgress?: (fraction: number) => void}} options
  */
 export async function transcribeSegments({
   models,
@@ -216,14 +221,15 @@ export async function transcribeSegments({
   segments,
   language = 'auto',
   pinLanguage = false,
+  asr,
   onProgress = () => {},
 }) {
-  const recognizer = createRecognizer({ models, language })
+  const recognizer = createRecognizerFor(asr?.engine ?? 'sensevoice', { models, language, ...(asr ?? {}) })
   const captions = []
   for (const [index, segment] of segments.entries()) {
     const from = Math.max(0, Math.round(segment.t0 * RATE))
     const to = Math.min(samples.length, Math.round(segment.t1 * RATE))
-    const result = recognizer.transcribe(samples.subarray(from, to), language)
+    const result = await recognizer.transcribe(samples.subarray(from, to), language)
     if (!result.text) {
       onProgress((index + 1) / segments.length)
       await new Promise(resolve => setImmediate(resolve))
@@ -238,9 +244,10 @@ export async function transcribeSegments({
       lang: pinLanguage ? language : (normalizeLang(result.lang) ?? language),
     })
     onProgress((index + 1) / segments.length)
-    // Recognition is a blocking native call, and a whole meeting of them ran on
-    // the engine's only thread: /state could not answer for the entire second
-    // half of a re-cut, so the page sat at the phase boundary looking frozen.
+    // Recognition is a blocking native call for the local model, and a whole
+    // meeting of them ran on the engine's only thread: /state could not answer
+    // for the entire second half of a re-cut, so the page sat at the phase
+    // boundary looking frozen. The yield keeps that from coming back.
     await new Promise(resolve => setImmediate(resolve))
   }
   return captions

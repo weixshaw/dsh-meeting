@@ -84,6 +84,10 @@ assert.deepEqual(Object.keys(DEFAULT_SETTINGS), [
   'remoteMeeting',
   'micProcessing',
   'micDeviceId',
+  'asrEngine',
+  'asrBaseUrl',
+  'asrModel',
+  'asrTimeoutSeconds',
 ])
 assert.equal(Object.isFrozen(DEFAULT_SETTINGS), true)
 assert.equal(DEFAULT_SETTINGS.refine, false, 'automatic refinement is opt-in')

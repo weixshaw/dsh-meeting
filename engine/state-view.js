@@ -46,6 +46,7 @@ export function buildStateView({
     whisper: capabilities.whisper,
     diarization: capabilities.diarization,
     models: capabilities.models,
+    recognition: capabilities.recognition ?? null,
     support,
     download: downloadState ?? null,
     translateTo: settings.translateTo ?? 'off',

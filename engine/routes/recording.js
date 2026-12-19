@@ -9,8 +9,8 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { diarizationAvailable } from '../lib/diarize-model.js'
-import { modelStatus } from '../lib/models.js'
 import { ortInstalled, recutSupported } from '../lib/ort-runtime.js'
+import { recognitionStatus } from '../lib/recognition.js'
 import { segmentationAvailable } from '../lib/recut.js'
 import { whisperAvailable } from '../lib/whisper.js'
 import { readJsonBody, sendJson } from '../http.js'
@@ -131,12 +131,12 @@ export const recordingRoutes = [
   {
     method: '*',
     pattern: '/start',
-    handler: startOrStop,
+    handler: (ctx, req, res, params, url) => void startOrStop(ctx, req, res, params, url),
   },
   {
     method: '*',
     pattern: '/stop',
-    handler: startOrStop,
+    handler: (ctx, req, res, params, url) => void startOrStop(ctx, req, res, params, url),
   },
 ]
 
@@ -144,17 +144,33 @@ export const recordingRoutes = [
  * `/start` and `/stop` share their response shape. The capability is checked
  * once for every route in server.js; checking a query parameter again here would
  * reject the browser's Authorization header and break recording with bad-token.
+ *
+ * `stop` is awaited: the recogniser may still hold the last captions, and the
+ * response reports the status the meeting was left in.
  */
-function startOrStop(ctx, req, res, params, url) {
+async function startOrStop(ctx, req, res, params, url) {
+  try {
+    await startOrStopBody(ctx, req, res, url)
+  } catch (error) {
+    console.error('[engine] recording control failed:', error?.message ?? error)
+    sendJson(req, res, 500, { error: String(error?.message ?? error) })
+  }
+}
+
+async function startOrStopBody(ctx, req, res, url) {
   const { state } = ctx
   if (url.pathname === '/start') {
     if (ctx.refinement.isActive()) return sendJson(req, res, 409, { error: 'refining' })
     if (ctx.diarization.isActive()) return sendJson(req, res, 409, { error: 'diarizing' })
     if (ctx.recut.isActive()) return sendJson(req, res, 409, { error: 'recutting' })
-    if (!modelStatus(ctx.models).core) return sendJson(req, res, 400, { error: 'models-missing' })
+    // The gate follows the configured engine: a SenseVoice file check for the
+    // local model, the VAD file and a server address for the HTTP one.
+    if (!recognitionStatus({ models: ctx.models, settings: ctx.settings }).ready) {
+      return sendJson(req, res, 400, { error: 'models-missing' })
+    }
     ctx.capture.start()
   } else {
-    ctx.capture.stop()
+    await ctx.capture.stop()
   }
   return sendJson(req, res, 200, { status: state.status, dir: state.dir })
 }

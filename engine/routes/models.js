@@ -7,6 +7,8 @@
  */
 import { modelStatus, downloadModels } from '../lib/models.js'
 import { loadOrt, ortInstalled, recutSupported } from '../lib/ort-runtime.js'
+import { recognitionStatus } from '../lib/recognition.js'
+import { vadAvailable } from '../lib/vad-availability.js'
 import { whisperSupported } from '../lib/whisper.js'
 import { readJsonBody, sendJson } from '../http.js'
 
@@ -18,18 +20,23 @@ export const modelRoutes = [
       if (ctx.download.isActive()) return sendJson(req, res, 409, { error: 'busy' })
       readJsonBody(req, res, want => {
         const installed = modelStatus(ctx.models)
+        const recognition = recognitionStatus({ models: ctx.models, settings: ctx.settings })
+        // The HTTP engine still segments with the Silero VAD; "core" from the
+        // page then means that file alone, not the SenseVoice model it skips.
+        const vadOnly = recognition.engine === 'openai-http'
         const canUseOrt = recutSupported()
         const ortPresent = ortInstalled(ctx.cacheRoot)
         // The re-cut needs the segmentation model and its ONNX runtime; the panel
         // offers the download while either half is missing. Speaker separation
         // now needs the same runtime alongside its three community-1 files.
         const plan = {
-          core: want.core === true && !installed.core,
+          core: want.core === true && !vadOnly && !installed.core,
+          vad: want.core === true && vadOnly && !vadAvailable(ctx.models),
           diarization: want.diarization === true && canUseOrt && (!installed.diarization || !ortPresent),
           whisper: want.whisper === true && whisperSupported() && !installed.whisper,
           segmentation: want.segmentation === true && canUseOrt && (!installed.segmentation || !ortPresent),
         }
-        if (!plan.core && !plan.diarization && !plan.whisper && !plan.segmentation) {
+        if (!plan.core && !plan.vad && !plan.diarization && !plan.whisper && !plan.segmentation) {
           return sendJson(req, res, 400, { error: 'nothing-to-download' })
         }
         ctx.download.begin()

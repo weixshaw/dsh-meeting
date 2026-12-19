@@ -13,6 +13,7 @@ import { Worker } from 'node:worker_threads'
 import { carryAiCorrections } from './lib/ai-carry.js'
 import { hostModulesDir } from './lib/deps.js'
 import { segmentationAvailable } from './lib/recut.js'
+import { recognizerConfig } from './lib/recognition.js'
 import { MEETING_FILES, meetingIdOf, meetingTracks, readMeetingCaptions } from './meeting-files.js'
 import { lockedMeetingLanguage } from './settings-store.js'
 
@@ -154,6 +155,7 @@ export function createRecut(runtime) {
         audioPath: join(dir, MEETING_FILES.audio),
         language,
         pinLanguage,
+        asr: recognizerConfig(runtime.settings),
         onProgress: report,
       })
 
@@ -216,7 +218,7 @@ export function createRecut(runtime) {
  * finished captions back, so this thread stays available for `/state`, recording
  * and the rest of the HTTP surface while the VAD and recognisers work.
  */
-function runRecutWorker({ models, cacheRoot, tracks, audioPath, language, pinLanguage, onProgress }) {
+function runRecutWorker({ models, cacheRoot, tracks, audioPath, language, pinLanguage, asr, onProgress }) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./lib/recut-worker.js', import.meta.url), {
       workerData: {
@@ -226,6 +228,7 @@ function runRecutWorker({ models, cacheRoot, tracks, audioPath, language, pinLan
         audioPath,
         language,
         pinLanguage,
+        asr,
         hostModules: hostModulesDir(),
       },
     })

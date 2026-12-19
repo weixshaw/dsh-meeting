@@ -14,7 +14,7 @@ import { readWav } from './wav.js'
 /**
  * @param {{models: string, cacheRoot: string,
  *          tracks: Array<{source: string, path: string}>, audioPath: string,
- *          language?: string, pinLanguage?: boolean,
+ *          language?: string, pinLanguage?: boolean, asr?: object,
  *          onProgress?: (phase: string, fraction: number) => void}} options
  * @returns {Promise<{captions: Array<object>, regionCount: number, pointCount: number}>}
  */
@@ -25,6 +25,7 @@ export async function runRecutCore({
   audioPath,
   language = 'auto',
   pinLanguage = false,
+  asr,
   onProgress = () => {},
 }) {
   let captions = []
@@ -64,6 +65,7 @@ export async function runRecutCore({
         segments,
         language,
         pinLanguage,
+        asr,
         onProgress: fraction => onProgress('recut-transcribing', base + share * (0.5 + fraction * 0.48)),
       })
       for (const caption of own) caption.source = track.source
@@ -95,6 +97,7 @@ export async function runRecutCore({
       segments,
       language,
       pinLanguage,
+      asr,
       onProgress: fraction => onProgress('recut-transcribing', 0.5 + fraction * 0.48),
     })
   }

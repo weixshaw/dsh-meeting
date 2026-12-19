@@ -43,6 +43,7 @@ const runtime = {
     save: () => {},
   },
   translate: { retarget: () => {} },
+  capabilities: { invalidate: () => {} },
 }
 runtime.sidecars = createSidecars(runtime, { spawnProcess })
 

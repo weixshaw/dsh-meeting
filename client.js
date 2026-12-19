@@ -7,6 +7,7 @@
   var TRACKS_FILE = 'tracks.json'
   var MINUTES_FILE = 'minutes.md'
   var MINUTES_AUDIT_FILE = 'minutes.audit.json'
+  var ASR_ENGINES = Object.freeze(['sensevoice', 'openai-http'])
   var MEETING_FILES = Object.freeze({
     audio: 'audio.wav',
     tracks: TRACKS_FILE,
@@ -54,6 +55,10 @@
     remoteMeeting: true,
     micProcessing: 'clean',
     micDeviceId: '',
+    asrEngine: 'sensevoice',
+    asrBaseUrl: 'http://127.0.0.1:8000',
+    asrModel: '',
+    asrTimeoutSeconds: 60,
   })
 
   // src/client/api.js
@@ -438,6 +443,8 @@
       reasonBusy: '有任务进行中',
       reasonOffline: '引擎未启动',
       reasonNoCoreModel: '尚未安装语音识别模型',
+      reasonNoVadModel: '尚未安装语音分段模型',
+      reasonNoAsrUrl: '未配置语音识别服务地址',
       reasonSelectMeetings: '先选择会议',
       startBlocked: '后台任务进行中，完成后再开始',
       startFailed: '无法开始会议：{reason}',
@@ -730,6 +737,8 @@
       reasonBusy: 'a job is running',
       reasonOffline: 'engine is not running',
       reasonNoCoreModel: 'speech recognition model is missing',
+      reasonNoVadModel: 'speech segmentation model is missing',
+      reasonNoAsrUrl: 'the transcription server address is not set',
       reasonSelectMeetings: 'select meetings first',
       startBlocked: 'a background job is running; wait for it to finish',
       startFailed: 'could not start the meeting: {reason}',
@@ -1019,6 +1028,8 @@
       reasonBusy: 'タスクが実行中です',
       reasonOffline: 'エンジンが起動していません',
       reasonNoCoreModel: '音声認識モデルがありません',
+      reasonNoVadModel: '音声区分モデルがありません',
+      reasonNoAsrUrl: '文字起こしサーバーのアドレスが未設定です',
       reasonSelectMeetings: '先に会議を選択してください',
       startBlocked: 'バックグラウンドタスクの完了後に開始できます',
       startFailed: '会議を開始できません：{reason}',
@@ -4994,11 +5005,23 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           noticeBoard.clear('startNotice')
           void control('stop')
         }
+        const recognition = state.recognition
+        const recognitionMissing = recognition
+          ? recognition.ready === false
+            ? recognition.reason === 'no-vad'
+              ? t('reasonNoVadModel')
+              : recognition.reason === 'no-url'
+                ? t('reasonNoAsrUrl')
+                : t('reasonNoCoreModel')
+            : null
+          : state.models && state.models.core === false
+            ? t('reasonNoCoreModel')
+            : null
         const startReason =
           state.status === 'offline'
             ? t('reasonOffline')
-            : state.models && state.models.core === false
-              ? t('reasonNoCoreModel')
+            : recognitionMissing
+              ? recognitionMissing
               : state.refining
                 ? t('reasonRefining')
                 : state.diarizing

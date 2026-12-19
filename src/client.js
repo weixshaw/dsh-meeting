@@ -3939,11 +3939,25 @@ window.__ModuleLoader__.load({
         noticeBoard.clear('startNotice')
         void control('stop')
       }
+      // Readiness follows the configured engine when the engine reports it; an
+      // older engine without the field keeps the SenseVoice file check.
+      const recognition = state.recognition
+      const recognitionMissing = recognition
+        ? recognition.ready === false
+          ? recognition.reason === 'no-vad'
+            ? t('reasonNoVadModel')
+            : recognition.reason === 'no-url'
+              ? t('reasonNoAsrUrl')
+              : t('reasonNoCoreModel')
+          : null
+        : state.models && state.models.core === false
+          ? t('reasonNoCoreModel')
+          : null
       const startReason =
         state.status === 'offline'
           ? t('reasonOffline')
-          : state.models && state.models.core === false
-            ? t('reasonNoCoreModel')
+          : recognitionMissing
+            ? recognitionMissing
             : state.refining
               ? t('reasonRefining')
               : state.diarizing
