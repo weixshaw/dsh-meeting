@@ -1387,11 +1387,32 @@ window.__ModuleLoader__.load({
     const MemoCaptionRow = memo(CaptionRow)
 
     /** The caption list, or the reason there is none. */
+    /**
+     * Sources that the diarizer split into several speakers. On such a track a
+     * bare 我 / 对方 would hide that distinction, so the speaker number is shown.
+     */
+    function numberedSources(turns) {
+      const seen = new Map()
+      for (const turn of turns) {
+        if (turn.speaker === null || turn.speaker === undefined) continue
+        const key = turn.source ?? ''
+        if (!seen.has(key)) seen.set(key, new Set())
+        seen.get(key).add(String(turn.speaker))
+      }
+      return new Set([...seen].filter(([, speakers]) => speakers.size > 1).map(([key]) => key))
+    }
+
     /** Who a turn belongs to, as the reader should see it. */
-    function speakerLabelOf(t, turn) {
+    function speakerLabelOf(t, turn, numbered = new Set()) {
       if (turn && turn.name) return String(turn.name)
-      if (turn && turn.source === 'mic') return t('speakerMe')
-      if (turn && turn.source === 'remote') return t('speakerRemote')
+      const source = turn ? (turn.source ?? '') : ''
+      if (turn && turn.speaker !== null && turn.speaker !== undefined && numbered.has(source)) {
+        return source === 'remote'
+          ? t('speakerRemoteNumbered', { n: turn.speaker })
+          : t('speakerNumbered', { n: turn.speaker })
+      }
+      if (source === 'mic') return t('speakerMe')
+      if (source === 'remote') return t('speakerRemote')
       if (turn && turn.speaker !== null && turn.speaker !== undefined) return t('speakerNumbered', { n: turn.speaker })
       return t('speakerLabel')
     }
@@ -1428,7 +1449,7 @@ window.__ModuleLoader__.load({
      * translations sit beneath it. The left rule marks the turn; a search hit
      * tints it, and a hit inside the text is marked.
      */
-    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay }) {
+    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered }) {
       const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
       const playing = playingId === first.id
       const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
@@ -1458,7 +1479,11 @@ window.__ModuleLoader__.load({
               marginBottom: space.xs,
             },
           },
-          h('span', { style: { fontWeight: 600, fontSize: type.sm, color: T.label } }, speakerLabelOf(t, turn)),
+          h(
+            'span',
+            { style: { fontWeight: 600, fontSize: type.sm, color: T.label } },
+            speakerLabelOf(t, turn, numbered),
+          ),
           h(
             'button',
             {
@@ -1515,7 +1540,10 @@ window.__ModuleLoader__.load({
           ),
         )
       }
-      return turns.map(turn => h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay }))
+      const numbered = numberedSources(turns)
+      return turns.map(turn =>
+        h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered }),
+      )
     }
 
     function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {

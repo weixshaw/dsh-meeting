@@ -1707,6 +1707,51 @@ try {
   assert.deepEqual(turnMarks, ['Qwen3'], 'the hit inside a turn is marked, case-insensitively')
   change(transcriptSearch, '')
   await settle()
+  // A track the diarizer split into several speakers numbers them; a single
+  // speaker on a track keeps the plain 我 / 对方.
+  engineState.turns = [
+    {
+      id: 't0001',
+      source: 'mic',
+      speaker: 1,
+      name: null,
+      t0: 0,
+      t1: 2,
+      count: 1,
+      text: '我说一句',
+      captionIds: ['s0001'],
+      translations: {},
+    },
+    {
+      id: 't0002',
+      source: 'remote',
+      speaker: 1,
+      name: null,
+      t0: 3,
+      t1: 5,
+      count: 1,
+      text: '远端甲',
+      captionIds: ['s0002'],
+      translations: {},
+    },
+    {
+      id: 't0003',
+      source: 'remote',
+      speaker: 2,
+      name: null,
+      t0: 6,
+      t1: 8,
+      count: 1,
+      text: '远端乙',
+      captionIds: ['s0003'],
+      translations: {},
+    },
+  ]
+  tree = render()
+  const numberedText = textOf(tree)
+  assert.ok(numberedText.includes('speakerMe'), 'the microphone track is still 我')
+  assert.ok(numberedText.includes('speakerRemoteNumbered'), 'a split remote track numbers its speakers')
+  assert.ok(!numberedText.includes('speakerRemote '), 'a split remote track no longer shows a bare 对方')
   // Without turns (an older engine) the caption rows come back.
   engineState.turns = undefined
   tree = render()

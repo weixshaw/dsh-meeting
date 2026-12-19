@@ -26,22 +26,26 @@ through the engine and replaced atomically:
 - `project` and `tag` filter on exact values (`tag` ignoring case); `from`/`to` are `YYYY-MM-DD` ISO days compared against `startedAt`.
 - → `{ meetings: Hit[], facets: { projects: string[], tags: string[] } }`, `Hit = Summary & { matches: number, snippet: string|null }`, newest first, at most `limit` (1-200, default 50). `snippet` is the first caption containing `q` with about 40 characters on each side. `facets` lists the distinct projects and tags across all saved meetings for the filter controls. A request without any filter lists meetings without hit counts.
 
+## Turns
+
+`/state.turns` and the detail response's `turns` come from `engine/meeting-turns.js`: consecutive captions with the same speaker key (speaker, else recording track) merge while the pause stays under 45 s. A turn is `{ id: 't0001', source, speaker, name, t0, t1, count, text, captionIds, translations }`; `text` prefers an accepted AI revision and closes up CJK spacing.
+
 ## Export
 
 `GET /meetings/export?id=&format=md|json|srt|txt` → a download:
 
 - `Content-Disposition: attachment; filename="<ascii fallback>"; filename*=UTF-8''<encoded>`; the file name is the sanitised title (or the id) plus the extension.
-- `md`: title, date, duration, project, tags, speakers and notes, then transcript lines `[m:ss] Speaker: text` with the display text (AI-corrected, else refined, else raw) and translation lines beneath when present, then the minutes when present.
-- `json`: `{ id, info, startedAt, durationSeconds, meta, speakers, captions, minutes }` with the same caption list the page shows (names, translations and AI corrections applied).
+- `md`: title, date, duration, project, tags, speakers and notes, then the dialogue — one `**[m:ss] Speaker** paragraph` block per turn (display text, translations beneath) with a blank line between turns — then the minutes when present.
+- `json`: `{ id, info, startedAt, durationSeconds, meta, speakers, captions, turns, minutes }` with the same caption list the page shows (names, translations and AI corrections applied) and its turn grouping.
 - `srt`: one cue per caption (`HH:MM:SS,mmm`) carrying the raw `text`.
-- `txt`: `[m:ss] Speaker: text` lines with the raw `text`.
+- `txt`: one `[m:ss] Speaker: paragraph` line per turn (display text).
 
 ## Recognition
 
 | Route | Shape |
 |---|---|
 | `POST /recognition/test` | body `{ baseUrl?, model? }` (fall back to settings) → `{ ok: true, models: [{id, model_type}], picked: string\|null, ms }` or `{ ok: false, error, ms }` with HTTP 200 so the page can show the message. `picked` is the explicit `model` when given, else the auto-discovered one |
-| `GET /state` | `recognition: { engine, ready, reason, baseUrl, model }` and `refine: boolean`, the capability flag the page gates the Refine button on (it replaces the former model-specific flag) |
+| `GET /state` | `recognition: { engine, ready, reason, baseUrl, model }`, `refine: boolean` (the Refine capability) and `turns: Turn[]`, the live meeting's captions grouped into speaker turns |
 
 ## Refinement
 

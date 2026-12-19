@@ -1,6 +1,6 @@
 # dsh-meeting
 
-A local meeting recorder for DeepSeek Harness (macOS only). It captures the microphone and the computer's audio, shows live captions and translations in a floating overlay, stores track-aware transcripts with speaker labels, and creates minutes that link back to the source transcript. Speech recognition and speaker separation run locally by default (recognition can be pointed at an OpenAI-compatible transcription server); translation and minutes use models configured in DSH.
+A local meeting recorder for DeepSeek Harness (macOS only). It captures the microphone and the computer's audio (Tencent Meeting and the like) and turns a recording into a **multi-speaker dialogue**: consecutive lines by one speaker become a turn, speakers are separated automatically after the meeting, translation is optional, and minutes link back to the source transcript. Speech recognition and speaker separation run locally by default (recognition can be pointed at an OpenAI-compatible transcription server); translation and minutes use models configured in DSH.
 
 English | [中文](README.md) | [日本語](README.ja.md)
 
@@ -11,7 +11,8 @@ English | [中文](README.md) | [日本語](README.ja.md)
 | Capability | Details |
 |---|---|
 | Recording | Saves microphone and computer-output tracks as separate 16 kHz mono WAVs on one capture timeline; falls back to microphone-only when system audio is unavailable |
-| Live captions | Local voice-activity detection and speech recognition for Chinese, Japanese, English, Cantonese and Korean; a separate overlay shows the latest lines |
+| Dialogue record | Local voice-activity detection and speech recognition (Chinese, Japanese, English, Cantonese, Korean); consecutive lines by one speaker merge into a turn, read and exported as a multi-speaker dialogue. On two tracks the record reads as Me / Other side until separation runs |
+| Automatic speaker separation | Runs after the meeting by default and regroups turns by speaker; several participants on the remote track are numbered separately. Can be switched off or re-run by hand |
 | External recogniser | Live captions, re-cuts and refinement can use any local OpenAI-compatible transcription server (Qwen3-ASR on omlx, LM Studio, vLLM, ...) by setting `asrEngine`, `asrBaseUrl` and `asrModel` in `settings.json`; segmentation stays on the local Silero VAD and everything else is unchanged |
 | AI correction (experimental) | Off by default. The raw caption appears first, then the selected model asynchronously revises it using a meeting prompt, with removed and added text shown as a red/green diff. The raw wording is kept; when translation is on, one call does both; minutes use both readings and verify them in context |
 | Translation | Per-caption translation into selected languages, with model, reasoning level and context settings |
@@ -50,7 +51,7 @@ Open **Meeting → ⚙ Settings → Local models** and download the components y
 
 ### macOS
 
-- macOS is the only supported platform. macOS 12 or later records microphone meetings and shows the overlay; computer audio needs macOS 14.2 or later (a Core Audio process tap). Re-cut and speaker separation are limited to Apple Silicon; live captions, translation and minutes also work on Intel Macs.
+- macOS is the only supported platform. macOS 12 or later records microphone meetings (the caption overlay is optional and off by default); computer audio needs macOS 14.2 or later (a Core Audio process tap). Re-cut and speaker separation are limited to Apple Silicon; live captions, translation and minutes also work on Intel Macs.
 - Fresh installs enable Remote meeting: the computer output is saved as a separate remote track, recognised and separated independently from the microphone; turn it off under Settings → Audio. Notifications, music and other non-meeting audio also enter that track, so headphones are recommended.
 - Uses the AppKit overlay `MeetingOverlay.app` and the Core Audio helper `SystemAudio.app` under `sidecar/macos/`; the helper is launched through LaunchServices so it owns its permission identity.
 - The first remote-track recording asks for `DSH Meeting System Audio` recording permission, under System Settings → Privacy & Security → Screen & System Audio Recording (Audio Recording on macOS 14). If permission is denied or the helper is not ready, that meeting records the microphone only and Settings shows the reason and a retry action.

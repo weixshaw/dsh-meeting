@@ -337,6 +337,7 @@
       transcript: '对话',
       speakerMe: '我',
       speakerRemote: '对方',
+      speakerRemoteNumbered: '对方 {n}',
       speakerNumbered: '发言人 {n}',
       speakerLabel: '发言人',
       turnCount: '{n} 句',
@@ -693,6 +694,7 @@
       transcript: 'Dialogue',
       speakerMe: 'Me',
       speakerRemote: 'Other side',
+      speakerRemoteNumbered: 'Other side {n}',
       speakerNumbered: 'Speaker {n}',
       speakerLabel: 'Speaker',
       turnCount: '{n} lines',
@@ -1065,6 +1067,7 @@
       transcript: '対話',
       speakerMe: '自分',
       speakerRemote: '相手',
+      speakerRemoteNumbered: '相手 {n}',
       speakerNumbered: '発言者 {n}',
       speakerLabel: '発言者',
       turnCount: '{n} 行',
@@ -3371,10 +3374,26 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
       }
       const MemoCaptionRow = memo(CaptionRow)
-      function speakerLabelOf(t, turn) {
+      function numberedSources(turns) {
+        const seen = /* @__PURE__ */ new Map()
+        for (const turn of turns) {
+          if (turn.speaker === null || turn.speaker === void 0) continue
+          const key = turn.source ?? ''
+          if (!seen.has(key)) seen.set(key, /* @__PURE__ */ new Set())
+          seen.get(key).add(String(turn.speaker))
+        }
+        return new Set([...seen].filter(([, speakers]) => speakers.size > 1).map(([key]) => key))
+      }
+      function speakerLabelOf(t, turn, numbered = /* @__PURE__ */ new Set()) {
         if (turn && turn.name) return String(turn.name)
-        if (turn && turn.source === 'mic') return t('speakerMe')
-        if (turn && turn.source === 'remote') return t('speakerRemote')
+        const source = turn ? (turn.source ?? '') : ''
+        if (turn && turn.speaker !== null && turn.speaker !== void 0 && numbered.has(source)) {
+          return source === 'remote'
+            ? t('speakerRemoteNumbered', { n: turn.speaker })
+            : t('speakerNumbered', { n: turn.speaker })
+        }
+        if (source === 'mic') return t('speakerMe')
+        if (source === 'remote') return t('speakerRemote')
         if (turn && turn.speaker !== null && turn.speaker !== void 0) return t('speakerNumbered', { n: turn.speaker })
         return t('speakerLabel')
       }
@@ -3402,7 +3421,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         if (at < source.length) out.push(source.slice(at))
         return out
       }
-      function DialogueTurn({ t, turn, playingId, highlight, query, onPlay }) {
+      function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered }) {
         const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
         const playing = playingId === first.id
         const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
@@ -3432,7 +3451,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 marginBottom: space2.xs,
               },
             },
-            h('span', { style: { fontWeight: 600, fontSize: type2.sm, color: T2.label } }, speakerLabelOf(t, turn)),
+            h(
+              'span',
+              { style: { fontWeight: 600, fontSize: type2.sm, color: T2.label } },
+              speakerLabelOf(t, turn, numbered),
+            ),
             h(
               'button',
               {
@@ -3483,7 +3506,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ),
           )
         }
-        return turns.map(turn => h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay }))
+        const numbered = numberedSources(turns)
+        return turns.map(turn =>
+          h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered }),
+        )
       }
       function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {
         if (captions.length === 0) {
