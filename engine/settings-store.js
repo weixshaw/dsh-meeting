@@ -181,6 +181,7 @@ function normalizeValues(stored, platform = process.platform) {
   const merged = { ...defaults, ...(isPlainObject(stored) ? stored : {}) }
   return {
     refine: normalizeBoolean(merged.refine, defaults.refine),
+    refinePrompt: normalizeCorrectionPrompt(merged.refinePrompt, defaults.refinePrompt),
     refineMaxMinutes: normalizeInteger(merged.refineMaxMinutes, defaults.refineMaxMinutes, 5, 240),
     threads: normalizeInteger(merged.threads, defaults.threads, 1, 32),
     translateTo: normalizeTargets(merged.translateTo),

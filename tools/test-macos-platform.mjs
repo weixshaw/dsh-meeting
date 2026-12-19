@@ -9,11 +9,8 @@ import { recutSupported } from '../engine/lib/ort-runtime.js'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const fixtureRoot = '/plugin'
 
-// Windows keeps the existing WPF binaries. macOS gets the app bundle paths.
-const win = sidecarPaths(fixtureRoot, 'win32')
-assert.equal(win.overlay, join(fixtureRoot, 'sidecar', 'MeetingOverlay.exe'))
-assert.equal(win.systemAudio, join(fixtureRoot, 'sidecar', 'SystemAudio.exe'))
-const mac = sidecarPaths(fixtureRoot, 'darwin')
+// macOS ships the app bundles; this fork supports no other platform.
+const mac = sidecarPaths(fixtureRoot)
 assert.equal(
   mac.overlay,
   join(fixtureRoot, 'sidecar', 'macos', 'MeetingOverlay.app', 'Contents', 'MacOS', 'MeetingOverlay'),
@@ -50,7 +47,7 @@ assert.equal(
 // The onnxruntime-node release carried by the plugin has no darwin/x64 binding.
 assert.equal(recutSupported('darwin', 'arm64'), true)
 assert.equal(recutSupported('darwin', 'x64'), false)
-assert.equal(recutSupported('win32', 'x64'), true)
+assert.equal(recutSupported('linux', 'x64'), false, 'only Apple Silicon macOS is supported')
 
 // The two helpers must keep the protocol and arguments the engine passes today.
 const overlay = readFileSync(join(ROOT, 'sidecar', 'macos', 'MeetingOverlay', 'MeetingOverlay.swift'), 'utf8')

@@ -5,8 +5,39 @@
  * reason this route touches a process: the sidecar reads its flags once, at spawn.
  */
 import { readJsonBody, sendJson } from '../http.js'
+import { listTranscriptionModels } from '../lib/asr.js'
+import { recognizerConfig } from '../lib/recognition.js'
 
 export const settingsRoutes = [
+  {
+    // The settings page's "test connection": what the server lists, and which
+    // model would be picked. Answered with 200 either way so the page shows
+    // the message instead of treating an unreachable server as a failed call.
+    method: 'POST',
+    pattern: '/recognition/test',
+    handler: (ctx, req, res) => {
+      readJsonBody(req, res, async payload => {
+        const current = recognizerConfig(ctx.settings)
+        const baseUrl =
+          typeof payload.baseUrl === 'string' && payload.baseUrl.trim() ? payload.baseUrl.trim() : current.baseUrl
+        const model = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : ''
+        if (!/^https?:\/\//i.test(baseUrl))
+          return sendJson(req, res, 200, { ok: false, error: 'invalid address', models: [], picked: null, ms: 0 })
+        try {
+          const listing = await listTranscriptionModels(baseUrl, { timeoutMs: 5000 })
+          return sendJson(req, res, 200, { ...listing, picked: model || listing.picked })
+        } catch (error) {
+          return sendJson(req, res, 200, {
+            ok: false,
+            error: error?.message ?? String(error),
+            models: [],
+            picked: null,
+            ms: 0,
+          })
+        }
+      })
+    },
+  },
   {
     method: 'GET',
     pattern: '/settings',

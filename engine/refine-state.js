@@ -1,6 +1,6 @@
 /**
- * Whisper refinement job state: reservation before finalization, progress,
- * skipped/failed reason and the completion revision used by page notices.
+ * Refinement job state: reservation before finalization, progress, skipped/failed
+ * reason and the completion revision used by page notices.
  */
 export function createRefinementService() {
   const service = {}

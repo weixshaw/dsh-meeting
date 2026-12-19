@@ -9,7 +9,6 @@ import { modelStatus, downloadModels } from '../lib/models.js'
 import { loadOrt, ortInstalled, recutSupported } from '../lib/ort-runtime.js'
 import { recognitionStatus } from '../lib/recognition.js'
 import { vadAvailable } from '../lib/vad-availability.js'
-import { whisperSupported } from '../lib/whisper.js'
 import { readJsonBody, sendJson } from '../http.js'
 
 export const modelRoutes = [
@@ -33,10 +32,9 @@ export const modelRoutes = [
           core: want.core === true && !vadOnly && !installed.core,
           vad: want.core === true && vadOnly && !vadAvailable(ctx.models),
           diarization: want.diarization === true && canUseOrt && (!installed.diarization || !ortPresent),
-          whisper: want.whisper === true && whisperSupported() && !installed.whisper,
           segmentation: want.segmentation === true && canUseOrt && (!installed.segmentation || !ortPresent),
         }
-        if (!plan.core && !plan.vad && !plan.diarization && !plan.whisper && !plan.segmentation) {
+        if (!plan.core && !plan.vad && !plan.diarization && !plan.segmentation) {
           return sendJson(req, res, 400, { error: 'nothing-to-download' })
         }
         ctx.download.begin()

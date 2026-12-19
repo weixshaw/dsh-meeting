@@ -12,6 +12,8 @@ import { readWavClip } from '../lib/wav.js'
 import { normalizeSource } from '../lib/tracks.js'
 import { corsHeadersFor, decodeSegment, readJsonBody, sendJson } from '../http.js'
 import { meetingAudioFile, readMinutesAudit } from '../meeting-files.js'
+import { readMeetingMeta } from '../meeting-files.js'
+import { contentDisposition, renderExport } from '../meeting-export.js'
 
 const MEETINGS_PREFIX = '/meetings/'
 const CLIP_SUFFIX = '/clip'
@@ -35,6 +37,80 @@ export const meetingRoutes = [
     handler: (ctx, req, res) => {
       const ids = ctx.store.listIds()
       return sendJson(req, res, 200, { meetings: ids.sort().reverse().map(id => ctx.store.summary(id)) })
+    },
+  },
+  // The three routes below sit in front of the greedy `/meetings/<id>` detail
+  // route, which would otherwise read `search`, `export` and `info` as ids.
+  {
+    method: 'GET',
+    pattern: '/meetings/search',
+    handler: (ctx, req, res, params, url) => {
+      const query = {
+        q: url.searchParams.get('q') ?? '',
+        project: url.searchParams.get('project') ?? '',
+        tag: url.searchParams.get('tag') ?? '',
+        from: url.searchParams.get('from') ?? '',
+        to: url.searchParams.get('to') ?? '',
+        limit: url.searchParams.get('limit') ?? undefined,
+      }
+      const meetings = ctx.store.search(query)
+      return sendJson(req, res, 200, { meetings, facets: ctx.store.facets() })
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/meetings/export',
+    handler: (ctx, req, res, params, url) => {
+      const id = decodeSegment(url.searchParams.get('id') ?? '')
+      const format = String(url.searchParams.get('format') ?? 'md')
+      if (!id) return sendJson(req, res, 400, { error: 'bad-meeting-id' })
+      const dir = ctx.store.meetingDir(id)
+      if (!dir) return sendJson(req, res, 404, { error: 'no-such-meeting' })
+      let minutes = null
+      try {
+        minutes = readFileSync(join(dir, ctx.files.minutes), 'utf8')
+      } catch {}
+      const captions = ctx.store.readCaptions(dir)
+      ctx.diarization.applyNames(dir, captions)
+      ctx.translate.applyTo(dir, captions)
+      const report = ctx.store.readSpeakerReport(dir)
+      try {
+        const file = renderExport(format, {
+          summary: ctx.store.summary(id),
+          captions,
+          minutes,
+          speakers: report,
+          meta: readMeetingMeta(ctx.root, id),
+        })
+        res.writeHead(200, {
+          'content-type': file.contentType,
+          'content-length': Buffer.byteLength(file.body),
+          'content-disposition': contentDisposition(file.filename),
+          ...corsHeadersFor(req),
+          'cache-control': 'no-store',
+        })
+        return res.end(file.body)
+      } catch (error) {
+        return sendJson(req, res, 400, { error: error.message })
+      }
+    },
+  },
+  {
+    method: 'PATCH',
+    pattern: '/meetings/info',
+    handler: (ctx, req, res) => {
+      readJsonBody(req, res, payload => {
+        const id = typeof payload.id === 'string' ? payload.id : ''
+        const dir = id ? ctx.store.meetingDir(id) : null
+        if (!dir) return sendJson(req, res, 404, { error: 'no-such-meeting' })
+        // A job holding the meeting may be rewriting its transcript; the info
+        // file is separate, but the list the page refreshes would be torn.
+        if (ctx.meetingWork.isBusy(dir)) return sendJson(req, res, 409, { error: 'meeting-busy' })
+        const { id: _ignored, ...patch } = payload
+        const info = ctx.store.writeInfo(id, patch)
+        console.log(`[engine] meeting info updated: ${id}`)
+        return sendJson(req, res, 200, { ok: true, info })
+      })
     },
   },
   {

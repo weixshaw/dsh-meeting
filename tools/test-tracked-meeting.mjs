@@ -239,38 +239,6 @@ try {
     renameSync(join(dir, 'remote.wav.away'), join(dir, 'remote.wav'))
   }
 
-  // Optional Whisper refinement also works per source when its model is here.
-  // Its segments carry the source that produced them, so overlapping lines on
-  // the other track cannot receive a refined text from the wrong recording.
-  if (
-    existsSync(join(MODELS, 'whisper', 'Release', 'whisper-cli.exe')) &&
-    existsSync(join(MODELS, 'whisper', 'ggml-large-v3-turbo-q5_0.bin'))
-  ) {
-    const beforeRefine = await getState()
-    response = await fetch(`${BASE}/refine`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id }),
-    })
-    assert.equal(response.status, 202, await response.text())
-    await waitUntil(
-      'per-track Whisper refinement',
-      async () => {
-        const next = await getState()
-        return !next.refining && next.refineRev > beforeRefine.refineRev
-      },
-      1200,
-    )
-    const refinedState = await getState()
-    assert.equal(refinedState.skipped?.code, undefined, JSON.stringify(refinedState.skipped))
-    const whisperSegments = readFileSync(join(dir, 'transcript.whisper.jsonl'), 'utf8')
-      .trim()
-      .split('\n')
-      .map(line => JSON.parse(line))
-    assert(whisperSegments.length > 0)
-    assert(whisperSegments.every(segment => segment.source === 'mic' || segment.source === 'remote'))
-  }
-
   // Same local number, different names. The namespaced map must not collide.
   for (const [source, name] of [
     ['mic', '本地甲'],

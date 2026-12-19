@@ -1,7 +1,7 @@
 /** Unit checks for the source-track wire contract and speaker namespaces. */
 import assert from 'node:assert/strict'
 import { pcm16Channels, parseSpeakerKey, parseTrackQuery, speakerKey } from '../engine/lib/tracks.js'
-import { assignRefined } from '../engine/lib/whisper.js'
+import { assignRefined } from '../engine/lib/refine.js'
 
 // The absent parameter is the old mono stream; a present malformed one must be
 // refused rather than silently downgraded.

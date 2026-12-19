@@ -12,6 +12,7 @@ import { MEETING_FILES, TRACKS_FILE } from '../lib/contracts.js'
 import { MINUTES_AUDIT_VERSION, correctionsDigest, textDigest, transcriptDigest } from '../lib/minutes-verify.js'
 import { writeFileAtomic } from './lib/atomic-file.js'
 import { normalizeSource, TRACK_FILES, TRACK_IDS } from './lib/tracks.js'
+import { readMeetingInfo } from './meeting-info.js'
 
 export { MEETING_FILES }
 
@@ -226,6 +227,8 @@ export function listDirNames(root) {
 export function meetingSummary(root, id) {
   const dir = join(root, id)
   const meta = readMeetingMeta(root, id)
+  // The user's own title outranks whatever heading the minutes carry.
+  const info = readMeetingInfo(root, id)
   // A re-cut is a subdirectory of its original, so only a top-level meeting can
   // have one; the page uses this id to offer "open re-cut" without a second scan.
   const recutId = MEETING_ID.test(id) && existsSync(join(dir, 'recut', MEETING_FILES.transcript)) ? `${id}/recut` : null
@@ -236,9 +239,13 @@ export function meetingSummary(root, id) {
   const recutMinutesDir = recutId ? join(dir, 'recut') : null
   const recutHasMinutes = recutMinutesDir ? existsSync(join(recutMinutesDir, MEETING_FILES.minutes)) : false
   const title =
-    (hasMinutes ? readMinutesTitle(dir) : null) ?? (recutHasMinutes ? readMinutesTitle(recutMinutesDir) : null)
+    info.title ||
+    (hasMinutes ? readMinutesTitle(dir) : null) ||
+    (recutHasMinutes ? readMinutesTitle(recutMinutesDir) : null) ||
+    null
   return {
     id,
+    info,
     startedAt: meta.startedAt ?? id,
     durationSeconds: meta.durationSeconds ?? null,
     captions: readJsonl(join(dir, MEETING_FILES.transcript)).length,

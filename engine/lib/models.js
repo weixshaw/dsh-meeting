@@ -1,19 +1,16 @@
 /** Model files: availability checks and downloads that go through the system proxy. */
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { downloadFile, downloadProblem, runCommand } from './download.js'
+import { downloadFile, downloadProblem } from './download.js'
 import { diarizationAvailable, PRECISE_DIARIZATION_FILES } from './diarize-model.js'
 import { installOrt } from './ort-runtime.js'
 import { vadAvailable } from './vad-availability.js'
-import { whisperAvailable, whisperSupported } from './whisper.js'
 
 /**
- * The one place the download locations live. `scripts/download-models.ps1` reads
- * the same file, so a moved or re-pinned model cannot drift between the panel
- * download and the script download.
+ * The one place the download locations live.
  *
  * @type {{senseVoice: string, vad: string, diarization: Record<string, {url: string, sha256: string}>,
- *         whisperBin: string, whisperModel: string, segmentation: string,
+ *         segmentation: string,
  *         onnxRuntime: {version: string, node: string, common: string}}}
  */
 const URLS = JSON.parse(readFileSync(new URL('./model-urls.json', import.meta.url), 'utf8'))
@@ -23,8 +20,6 @@ const URLS = JSON.parse(readFileSync(new URL('./model-urls.json', import.meta.ur
 const SENSE_VOICE = URLS.senseVoice
 const VAD = URLS.vad
 const DIARIZATION = URLS.diarization
-const WHISPER_BIN = URLS.whisperBin
-const WHISPER_MODEL = URLS.whisperModel
 const SEGMENTATION = URLS.segmentation
 
 /** @param {string} models */
@@ -34,14 +29,13 @@ export function modelStatus(models) {
     existsSync(join(models, 'sensevoice', 'tokens.txt')) &&
     vadAvailable(models)
   const diarization = diarizationAvailable(models)
-  const whisper = whisperAvailable(models)
   const segmentation = existsSync(join(models, 'segmentation', 'model.onnx'))
-  return { core, diarization, whisper, segmentation }
+  return { core, diarization, segmentation }
 }
 
 /**
  * @param {{models: string, cacheRoot: string,
- *          want: {core?: boolean, vad?: boolean, diarization?: boolean, whisper?: boolean, segmentation?: boolean},
+ *          want: {core?: boolean, vad?: boolean, diarization?: boolean, segmentation?: boolean},
  *          onProgress?: (progress: {label: string, received: number, total: number}) => void}} options
  */
 export async function downloadModels({ models, cacheRoot, want, onProgress = () => {} }) {
@@ -65,11 +59,6 @@ export async function downloadModels({ models, cacheRoot, want, onProgress = () 
   if (want.segmentation) {
     files.push([SEGMENTATION, join(models, 'segmentation', 'model.onnx')])
   }
-  if (want.whisper) {
-    if (!whisperSupported()) throw new Error('Whisper refinement is not available on this platform')
-    files.push([WHISPER_BIN, join(models, 'whisper', 'whisper-blas.zip')])
-    files.push([WHISPER_MODEL, join(models, 'whisper', 'ggml-large-v3-turbo-q5_0.bin')])
-  }
 
   for (const [url, target, sha256] of files) {
     // A file already in place is skipped only when it passes the same content
@@ -78,23 +67,6 @@ export async function downloadModels({ models, cacheRoot, want, onProgress = () 
     const name = target.split(/[\\/]/).pop()
     if (existsSync(target) && !downloadProblem(target, name, sha256)) continue
     await downloadFile(url, target, onProgress, sha256)
-  }
-
-  if (want.whisper) {
-    const zip = join(models, 'whisper', 'whisper-blas.zip')
-    if (existsSync(zip)) {
-      await runCommand(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${join(models, 'whisper')}' -Force`,
-        ],
-        '解压 whisper.cpp',
-      )
-      rmSync(zip, { force: true })
-    }
   }
 
   // The accuracy-first speaker pipeline and the re-cut both need the generic

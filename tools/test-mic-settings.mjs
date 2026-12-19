@@ -44,17 +44,17 @@ const remotePath = join(mkdtempSync(join(tmpdir(), 'dsh-meeting-remote-settings-
 assert.equal(
   loadSettings(remotePath, 'win32').remoteMeeting,
   true,
-  'a missing settings file keeps the Windows new-install default',
+  'a missing settings file keeps the new-install default',
 )
 assert.equal(
   loadSettings(remotePath, 'darwin').remoteMeeting,
-  false,
-  'a fresh macOS install keeps the not-yet-hardware-verified remote capture opt-in',
+  true,
+  'a fresh macOS install captures computer output by default',
 )
 writeFileSync(remotePath, JSON.stringify({ remoteMeeting: false }))
 assert.equal(loadSettings(remotePath, 'win32').remoteMeeting, false, 'an existing opt-out survives the default change')
 writeFileSync(remotePath, JSON.stringify({ remoteMeeting: true }))
-assert.equal(loadSettings(remotePath, 'darwin').remoteMeeting, true, 'an explicit macOS opt-in is preserved')
+assert.equal(loadSettings(remotePath, 'darwin').remoteMeeting, true, 'an explicit opt-in is preserved')
 const optedOut = { ...DEFAULT_SETTINGS }
 applySettingsPatch(optedOut, { remoteMeeting: false })
 assert.equal(optedOut.remoteMeeting, false, 'remote meeting can be turned off')

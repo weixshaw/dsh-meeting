@@ -55,7 +55,8 @@ function stopDarwinHelper(pidFile) {
 
 /**
  * Kill sidecars left behind by an engine that died without a shutdown: a hard kill
- * skips every exit path, and Windows does not reap a child with its parent.
+ * skips every exit path, and macOS does not reap the LaunchServices-launched
+ * helper with its parent either.
  *
  * Only processes whose command line names this engine's own port are touched, so
  * a second instance on another port is never affected.
@@ -63,44 +64,23 @@ function stopDarwinHelper(pidFile) {
  * @param {number} port the port this engine is about to listen on
  */
 export function killStaleSidecars(port) {
-  if (process.platform === 'darwin') {
-    // macOS does not reap a child when a hard-killed engine dies either. Match the
-    // same port-scoped contract as the Windows sweep, without PowerShell/WMI.
-    try {
-      const table = spawnSync('ps', ['-axo', 'pid=,command='], {
-        encoding: 'utf8',
-        timeout: 10000,
-      })
-      if (table.error || !table.stdout) return
-      for (const line of table.stdout.split('\n')) {
-        const match = line.trim().match(/^(\d+)\s+(.+)$/)
-        if (!match) continue
-        const [, pid, command] = match
-        if (!isStaleSidecarCommand(command, port, Number(pid), process.pid)) continue
-        try {
-          process.kill(Number(pid), 'SIGTERM')
-        } catch {}
-      }
-    } catch {
-      // A restricted ps is not fatal: the helpers also watch /state and leave by themselves.
-    }
-    return
-  }
-  if (process.platform !== 'win32') return
-  const ownsPort = `$_.CommandLine -match '--(?:port|engine-port) ${port}(?![0-9])'`
-  const script =
-    "Get-CimInstance Win32_Process -Filter \"Name='MeetingOverlay.exe' or Name='SystemAudio.exe'\" | " +
-    `Where-Object { ${ownsPort} } | ` +
-    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'
   try {
-    spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      stdio: 'ignore',
-      windowsHide: true,
+    const table = spawnSync('ps', ['-axo', 'pid=,command='], {
+      encoding: 'utf8',
       timeout: 10000,
     })
+    if (table.error || !table.stdout) return
+    for (const line of table.stdout.split('\n')) {
+      const match = line.trim().match(/^(\d+)\s+(.+)$/)
+      if (!match) continue
+      const [, pid, command] = match
+      if (!isStaleSidecarCommand(command, port, Number(pid), process.pid)) continue
+      try {
+        process.kill(Number(pid), 'SIGTERM')
+      } catch {}
+    }
   } catch {
-    // No PowerShell is a normal Windows-with-restrictions case; a stale overlay is
-    // then closed by hand, which is what happened before this sweep existed.
+    // A restricted ps is not fatal: the helpers also watch /state and leave by themselves.
   }
 }
 
@@ -188,8 +168,7 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
    */
   service.ensureSystemAudio = running => {
     const { state } = runtime
-    const isDarwin = process.platform === 'darwin'
-    const pidFile = isDarwin ? darwinPidFile(runtime.port) : ''
+    const pidFile = darwinPidFile(runtime.port)
     if (!runtime.systemAudioPath || !existsSync(runtime.systemAudioPath)) {
       remoteAudioPort = null
       remoteAudioToken = null
@@ -200,60 +179,47 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
       // Shared only between this engine and the helper it just launched. It is
       // exposed through /state, which the loopback-only engine already trusts.
       const token = randomBytes(24).toString('base64url')
-      let child
-      if (isDarwin) {
-        // LaunchServices gives the helper its own responsible-process identity, which
-        // the Audio Recording TCC permission requires; a direct child would be
-        // attributed to the DSH app and its Info.plist instead.
-        try {
-          rmSync(pidFile, { force: true })
-        } catch {}
-        child = spawnProcess(
-          '/usr/bin/open',
-          [
-            '-n',
-            '-W',
-            '-a',
-            runtime.systemAudioPath,
-            '--args',
-            '--port',
-            String(runtime.port + 1),
-            '--engine-port',
-            String(runtime.port),
-            '--pid-file',
-            pidFile,
-            '--token',
-            token,
-          ],
-          { stdio: 'ignore' },
-        )
-        runtime.systemAudioPidFile = pidFile
-      } else {
-        child = spawnProcess(
+      // LaunchServices gives the helper its own responsible-process identity, which
+      // the Audio Recording TCC permission requires; a direct child would be
+      // attributed to the DSH app and its Info.plist instead.
+      try {
+        rmSync(pidFile, { force: true })
+      } catch {}
+      const child = spawnProcess(
+        '/usr/bin/open',
+        [
+          '-n',
+          '-W',
+          '-a',
           runtime.systemAudioPath,
-          ['--port', String(runtime.port + 1), '--engine-port', String(runtime.port), '--token', token],
-          { stdio: 'ignore', windowsHide: true },
-        )
-      }
+          '--args',
+          '--port',
+          String(runtime.port + 1),
+          '--engine-port',
+          String(runtime.port),
+          '--pid-file',
+          pidFile,
+          '--token',
+          token,
+        ],
+        { stdio: 'ignore' },
+      )
+      runtime.systemAudioPidFile = pidFile
       runtime.systemAudioProcess = child
       remoteAudioPort = runtime.port + 1
       remoteAudioToken = token
-      // macOS reports starting -> ready/failed from the helper itself. The
-      // Windows helper's protocol is unchanged, so it is usable as soon as the
-      // process exists, exactly as before.
-      setRemoteAudio(isDarwin ? 'starting' : 'ready')
+      // The helper reports starting -> ready/failed itself.
+      setRemoteAudio('starting')
       runtime.broadcast({ type: 'status', status: state.status, dir: state.dir })
       child.on('error', error => {
         if (runtime.systemAudioProcess !== child) return
         runtime.systemAudioProcess = null
         remoteAudioPort = null
         remoteAudioToken = null
-        if (isDarwin) {
-          runtime.systemAudioPidFile = null
-          try {
-            rmSync(pidFile, { force: true })
-          } catch {}
-        }
+        runtime.systemAudioPidFile = null
+        try {
+          rmSync(pidFile, { force: true })
+        } catch {}
         setRemoteAudio('failed', `spawn-failed: ${error.message}`)
         console.error(`[engine] system audio could not start: ${error.message}`)
         runtime.broadcast({ type: 'status', status: state.status, dir: state.dir })
@@ -264,24 +230,18 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
         runtime.systemAudioProcess = null
         remoteAudioPort = null
         remoteAudioToken = null
-        if (isDarwin) {
-          runtime.systemAudioPidFile = null
-          try {
-            rmSync(pidFile, { force: true })
-          } catch {}
-        }
+        runtime.systemAudioPidFile = null
+        try {
+          rmSync(pidFile, { force: true })
+        } catch {}
         const reported = remoteAudio
         // Keep a more specific failure the helper already reported (denied
         // permission, missing OS support, a tap error) instead of replacing it
         // with a generic exit code.
         if (reported?.status !== 'failed') {
-          // On macOS this handler only runs for an unexpected exit: an explicit
-          // stop clears the process first, so even exit code 0 is a failure.
-          const clean = !isDarwin && code === 0
-          setRemoteAudio(
-            clean ? 'off' : 'failed',
-            clean ? undefined : `${isDarwin ? 'helper' : 'process'}-exited-${code ?? 'unknown'}`,
-          )
+          // This handler only runs for an unexpected exit: an explicit stop
+          // clears the process first, so even exit code 0 is a failure.
+          setRemoteAudio('failed', `helper-exited-${code ?? 'unknown'}`)
         }
         if (code !== 0) console.error(`[engine] system audio exited (${code})`)
         runtime.broadcast({ type: 'status', status: state.status, dir: state.dir })
@@ -296,10 +256,8 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
           child.kill()
         } catch {}
       }
-      if (isDarwin) {
-        stopDarwinHelper(runtime.systemAudioPidFile ?? pidFile)
-        runtime.systemAudioPidFile = null
-      }
+      stopDarwinHelper(runtime.systemAudioPidFile ?? pidFile)
+      runtime.systemAudioPidFile = null
       setRemoteAudio('off')
       runtime.broadcast({ type: 'status', status: state.status, dir: state.dir })
     }

@@ -34,6 +34,7 @@ assert.deepEqual(Object.keys(MEETING_FILES), [
   'whisperTranscript',
   'aiCorrections',
   'meta',
+  'info',
   'translations',
   'speakers',
   'speakerNames',
@@ -53,6 +54,7 @@ assert.strictEqual(ENGINE_DEFAULTS, DEFAULT_SETTINGS)
 
 assert.deepEqual(Object.keys(DEFAULT_SETTINGS), [
   'refine',
+  'refinePrompt',
   'refineMaxMinutes',
   'threads',
   'translateTo',
@@ -93,9 +95,13 @@ assert.equal(Object.isFrozen(DEFAULT_SETTINGS), true)
 assert.equal(DEFAULT_SETTINGS.refine, false, 'automatic refinement is opt-in')
 assert.equal(DEFAULT_SETTINGS.aiCorrect, false, 'AI correction is opt-in')
 assert.equal(DEFAULT_SETTINGS.aiCorrectEffort, 'off', 'AI correction defaults to no extra thinking')
-assert.equal(DEFAULT_SETTINGS.remoteMeeting, true, 'Windows/Linux fresh installs default remote audio on')
-assert.equal(defaultSettingsForPlatform('win32'), DEFAULT_SETTINGS)
-assert.equal(defaultSettingsForPlatform('darwin').remoteMeeting, false, 'macOS fresh installs default remote audio off')
+assert.equal(
+  DEFAULT_SETTINGS.remoteMeeting,
+  true,
+  'computer-output capture is on by default: the macOS tap is wired and verified',
+)
+assert.equal(defaultSettingsForPlatform('darwin'), DEFAULT_SETTINGS)
+assert.equal(defaultSettingsForPlatform('darwin').remoteMeeting, true, 'macOS defaults remote audio on')
 assert.equal(defaultSettingsForPlatform('darwin').refine, DEFAULT_SETTINGS.refine)
 assert.equal(DEFAULT_SETTINGS.remoteMeeting, true, 'platform defaults must not mutate the shared object')
 

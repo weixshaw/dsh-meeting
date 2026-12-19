@@ -16,7 +16,6 @@
 import { existsSync } from 'node:fs'
 import { sendJson } from '../http.js'
 import { recutSupported } from '../lib/ort-runtime.js'
-import { whisperSupported } from '../lib/whisper.js'
 import { buildStateView } from '../state-view.js'
 
 /** The `/state` body: status, per-job progress, settings the panel mirrors, captions. */
@@ -30,7 +29,6 @@ function viewFor(ctx) {
     support: {
       platform: process.platform,
       arch: process.arch,
-      whisper: whisperSupported(),
       recut: recutSupported(),
       overlay: Boolean(ctx.overlayPath && existsSync(ctx.overlayPath)),
       systemAudio: Boolean(ctx.systemAudioPath && existsSync(ctx.systemAudioPath)),

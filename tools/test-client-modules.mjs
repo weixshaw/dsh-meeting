@@ -1,10 +1,23 @@
 /** Browser-free contracts for the source modules that feed the client bundle. */
 import assert from 'node:assert/strict'
-import { createEngineApi } from '../src/client/api.js'
+import { createEngineApi, filenameFromDisposition } from '../src/client/api.js'
 import { fullCaptionsStale } from '../src/client/caption-cache.js'
-import { LANGS, LANG_TAGS, displayText, domKey, fmtTime, stripAnchors } from '../src/client/format.js'
+import * as design from '../src/client/design.js'
+import {
+  LANGS,
+  LANG_TAGS,
+  displayText,
+  domKey,
+  fmtElapsed,
+  fmtTime,
+  meetingDateLabel,
+  meetingDay,
+  meetingFallbackTitle,
+  stripAnchors,
+} from '../src/client/format.js'
 import { DICT, tr } from '../src/client/i18n.js'
 import { initialClientSettings } from '../src/client/initial-settings.js'
+import { facetsOf, hasLibraryFilter, joinTags, meetingTitleOf, parseTags, searchParams, toggleTag } from '../src/client/metadata.js'
 import {
   autoSpeakerLabel,
   captionSpeakerLabel,
@@ -38,13 +51,54 @@ for (const language of Object.keys(DICT)) {
 }
 assert.equal(tr({ t: (key, value) => `${key}:${value.n}` })('caption', { n: 3 }), 'caption:3')
 assert.equal(tr({})('title'), 'title', 'a missing translator falls back to the key')
+// The page renders the recognition and refinement tabs before /settings answers,
+// so their defaults must be present from the start.
 assert.deepEqual(initialClientSettings(), {
   autoMinutes: true,
+  refine: false,
   refineMaxMinutes: 30,
+  refinePrompt: '',
+  threads: 14,
+  meetingLanguage: 'auto',
+  asrEngine: 'sensevoice',
+  asrBaseUrl: 'http://127.0.0.1:8000',
+  asrModel: '',
+  asrTimeoutSeconds: 60,
   translateTo: [],
   overlayEnabled: true,
 })
 assert.notEqual(initialClientSettings().translateTo, initialClientSettings().translateTo, 'each call owns its array')
+
+// —— Design system ——
+// Theme tokens only, with adaptive fallbacks: never a literal white or black,
+// and never a forced dark colour scheme (the page must follow the host theme).
+const serialized = JSON.stringify(design.T) + JSON.stringify(design.COLORS) + design.CSS
+assert.doesNotMatch(serialized, /#fff\b|#000\b|#ffffff|#000000/i, 'no hardcoded white or black')
+assert.doesNotMatch(serialized, /color-scheme/i, 'the page never forces a colour scheme')
+assert.equal(design.ACCENT, '#b4533c', 'the one warm accent is a deliberate constant')
+for (const token of Object.values(design.T)) {
+  assert.match(token, /^var\(--dsw-/, `${token} is a DSH theme token`)
+  assert.match(token, /,\s*(Canvas|AccentColor|color-mix\()/, `${token} has an adaptive fallback`)
+}
+assert.equal(design.SERIF.includes('Songti SC'), true, 'the serif stack covers CJK on macOS')
+assert.deepEqual({ ...design.type }, { xs: 12, sm: 12.5, md: 14, lg: 17, xl: 22 })
+assert.deepEqual({ ...design.mono }, { fontVariantNumeric: 'tabular-nums' })
+assert.deepEqual({ ...design.space }, { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 })
+// One animation, gated for reduced motion, plus the focus ring inline styles cannot express.
+assert.match(design.CSS, /@keyframes dsh-meeting-pulse/)
+assert.match(design.CSS, /prefers-reduced-motion: reduce/)
+assert.match(design.CSS, /:focus-visible/)
+assert.doesNotMatch(design.CSS, /@keyframes(?! dsh-meeting-pulse)/, 'the pulse is the only keyframe animation')
+// Factories return fresh objects so a view can extend its style in place.
+assert.notEqual(design.chip(), design.chip())
+assert.equal(design.chip('accent').color, design.COLORS.accentText)
+assert.equal(design.btnPrimary().background, design.COLORS.accentTint)
+assert.equal(design.tabIdle().borderBottomColor, 'transparent')
+assert.equal(design.optionStyle.background, design.T.bgOverlay, 'options follow the panel colours, not a dark palette')
+// Derived colours are mixes over tokens, so they flip with the theme too.
+assert.match(design.COLORS.accentTint, /^color-mix\(in srgb, #b4533c 11%, transparent\)$/)
+assert.equal(design.COLORS.ins, design.T.success)
+assert.equal(design.COLORS.translation, design.T.label2, 'translations use the secondary label token')
 
 // —— Display helpers ——
 assert.deepEqual(

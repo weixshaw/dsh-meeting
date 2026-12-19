@@ -34,7 +34,7 @@ assert.deepEqual(missingSidecars.view(), {
 
 const root = mkdtempSync(join(tmpdir(), 'dsh-meeting-system-audio-'))
 try {
-  const helper = join(root, 'system-audio.exe')
+  const helper = join(root, 'SystemAudio.app')
   writeFileSync(helper, '')
   const child = new EventEmitter()
   child.kill = () => {}
@@ -52,12 +52,14 @@ try {
 
   sidecars.ensureSystemAudio(true)
   const launched = sidecars.view()
-  assert.equal(spawned.command, helper)
-  assert.deepEqual(spawned.args.slice(0, 4), ['--port', '43001', '--engine-port', '43000'])
+  // The helper is launched through LaunchServices so it keeps its own TCC identity.
+  assert.equal(spawned.command, '/usr/bin/open')
+  assert.deepEqual(spawned.args.slice(0, 5), ['-n', '-W', '-a', helper, '--args'])
+  assert.deepEqual(spawned.args.slice(5, 9), ['--port', '43001', '--engine-port', '43000'])
   assert.equal(launched.port, 43001)
   assert.equal(typeof launched.token, 'string')
   assert.ok(launched.token.length >= 24, 'a fresh per-launch token is published')
-  assert.equal(launched.audio.status, process.platform === 'darwin' ? 'starting' : 'ready')
+  assert.equal(launched.audio.status, 'starting', 'the helper reports readiness itself')
   assert.equal(sidecars.acceptsToken('wrong'), false)
   assert.equal(sidecars.acceptsToken(''), false)
   assert.equal(sidecars.acceptsToken(undefined), false)

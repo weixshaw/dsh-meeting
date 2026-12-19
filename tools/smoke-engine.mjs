@@ -91,15 +91,17 @@ try {
   const state = await request('/state')
   check('GET /state answers 200', state.status === 200, `status=${state.status}`)
   const freshState = JSON.parse(state.body)
-  const expectedRemoteMeeting = process.platform !== 'darwin'
   check(
-    process.platform === 'darwin'
-      ? 'a fresh macOS install keeps remote meeting opt-in'
-      : 'a fresh install has remote meeting enabled',
-    freshState.remoteMeeting === expectedRemoteMeeting,
+    'a fresh install has remote meeting enabled',
+    freshState.remoteMeeting === true,
     `remoteMeeting=${freshState.remoteMeeting}`,
   )
-  check('the state exposes the remote-audio readiness object', freshState.remoteAudio?.status === 'off')
+  // The sandbox ships no helper, so the engine that now starts one on macOS reports it missing.
+  check(
+    'the state exposes the remote-audio readiness object',
+    freshState.remoteAudio?.status === 'unavailable' && freshState.remoteAudio?.reason === 'helper-missing',
+    `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
+  )
 
   // ——— a re-cut is one child directory, not a second history entry ———
   const originalId = '20260101-000000'
@@ -231,7 +233,7 @@ try {
   })
   check(
     'refine reaches a saved meeting and reports the missing model',
-    refineSaved.status === 400 && JSON.parse(refineSaved.body).error === 'whisper-missing',
+    refineSaved.status === 400 && JSON.parse(refineSaved.body).error === 'refine-unavailable',
     `status=${refineSaved.status} body=${refineSaved.body}`,
   )
   const refineNothing = await request('/refine', {
@@ -384,22 +386,27 @@ try {
 
   // ——— /state reuses a capability probe for a moment ———
   // The models directory can change under a running engine, but /state is polled
-  // constantly and must not stat it on every request. A whisper install appears,
-  // is observed, then loses half its files: the report keeps the old answer until
-  // the TTL runs out, then corrects itself.
+  // constantly and must not stat it on every request. A SenseVoice install
+  // appears, is observed, then loses half its files: the report keeps the old
+  // answer until the TTL runs out, then corrects itself.
   const stateOf = async () => JSON.parse((await request('/state')).body)
-  const whisperDir = join(sandbox, 'whisper')
-  const whisperModel = join(whisperDir, 'ggml-large-v3-turbo-q5_0.bin')
-  mkdirSync(join(whisperDir, 'Release'), { recursive: true })
-  writeFileSync(join(whisperDir, 'Release', 'whisper-cli.exe'), '')
-  writeFileSync(whisperModel, '')
+  const senseDir = join(sandbox, 'sensevoice')
+  const vadDir = join(sandbox, 'vad')
+  mkdirSync(senseDir, { recursive: true })
+  mkdirSync(vadDir, { recursive: true })
+  writeFileSync(join(senseDir, 'tokens.txt'), '')
+  writeFileSync(join(vadDir, 'silero_vad.onnx'), '')
   await sleep(CAPABILITY_TTL_MS + 250)
-  check('whisper is reported once its model files exist', (await stateOf()).whisper === true)
+  check('the core models are reported missing until every file exists', (await stateOf()).models.core === false)
+  const senseModel = join(senseDir, 'model.int8.onnx')
+  writeFileSync(senseModel, '')
+  await sleep(CAPABILITY_TTL_MS + 250)
+  check('core is reported once its model files exist', (await stateOf()).models.core === true)
 
-  rmSync(whisperModel, { force: true })
-  check('a model that vanishes is not reported within the TTL', (await stateOf()).whisper === true)
+  rmSync(senseModel, { force: true })
+  check('a model that vanishes is not reported within the TTL', (await stateOf()).models.core === true)
   await sleep(CAPABILITY_TTL_MS + 250)
-  check('and is reported gone once the TTL has passed', (await stateOf()).whisper === false)
+  check('and is reported gone once the TTL has passed', (await stateOf()).models.core === false)
 } finally {
   child.kill()
   await new Promise(resolve => child.on('exit', resolve))

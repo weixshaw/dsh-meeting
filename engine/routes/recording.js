@@ -11,8 +11,8 @@ import { basename, dirname, join } from 'node:path'
 import { diarizationAvailable } from '../lib/diarize-model.js'
 import { ortInstalled, recutSupported } from '../lib/ort-runtime.js'
 import { recognitionStatus } from '../lib/recognition.js'
+import { refineAvailable } from '../lib/refine.js'
 import { segmentationAvailable } from '../lib/recut.js'
-import { whisperAvailable } from '../lib/whisper.js'
 import { readJsonBody, sendJson } from '../http.js'
 import { meetingAudioFile } from '../meeting-files.js'
 
@@ -26,7 +26,7 @@ export const recordingRoutes = [
         if (ctx.refinement.isActive()) return sendJson(req, res, 409, { error: 'already-refining' })
         if (ctx.diarization.isActive()) return sendJson(req, res, 409, { error: 'already-diarizing' })
         if (ctx.recut.isActive()) return sendJson(req, res, 409, { error: 'already-recutting' })
-        // A recording owns the microphone and the CPU; a heavy Whisper pass
+        // A recording owns the microphone and the recogniser; a second pass
         // alongside it would degrade the live captions and the meeting's state.
         if (state.status === 'recording') return sendJson(req, res, 409, { error: 'meeting-recording' })
         // The live meeting and any saved one are addressed the same way: the id
@@ -43,8 +43,10 @@ export const recordingRoutes = [
         const sources = ctx.store.trackIds(dir)
         const missingTrack = sources.some(source => !meetingAudioFile(dir, source))
         if (!existsSync(meetingAudioFile(dir)) || missingTrack) return sendJson(req, res, 400, { error: 'no-audio' })
-        if (!whisperAvailable(ctx.models)) return sendJson(req, res, 400, { error: 'whisper-missing' })
-        void ctx.capture.runWhisperRefine(dir, captions)
+        if (!refineAvailable({ models: ctx.models, settings: ctx.settings })) {
+          return sendJson(req, res, 400, { error: 'refine-unavailable' })
+        }
+        void ctx.capture.runRefine(dir, captions)
         return sendJson(req, res, 202, { started: true })
       })
     },

@@ -36,14 +36,13 @@ const ARCHIVES = {
 /**
  * onnxruntime-node 1.31.1 ships napi-v6 binaries for darwin/arm64 but not
  * darwin/x64, so the re-cut (which needs that runtime) is unavailable on Intel
- * Macs. The Windows x64 build, and every other platform this plugin supports,
- * is unchanged.
+ * Macs.
  *
  * @param {NodeJS.Platform} [platform]
  * @param {string} [arch]
  */
 export function recutSupported(platform = process.platform, arch = process.arch) {
-  return !(platform === 'darwin' && arch !== 'arm64')
+  return platform === 'darwin' && arch === 'arm64'
 }
 
 /** Where the runtime lives: `<data>/ort/<version>/node_modules/<package>`. */

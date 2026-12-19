@@ -1,14 +1,13 @@
 /**
- * One downloaded file, through the system proxy, with progress and a content check.
+ * One downloaded file, with progress and a content check.
  *
- * Windows' own HTTP stack honours the system proxy, which Node's fetch does not, so
- * the download itself runs in PowerShell there. Both the model files and the ONNX
- * Runtime the re-cut needs come through here.
+ * Both the model files and the ONNX Runtime the re-cut needs come through here.
+ * The file is written beside the target and renamed only after the content
+ * check, so a proxy's error page can never be mistaken for an installed file.
  */
 import {
   closeSync,
   createWriteStream,
-  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -29,9 +28,6 @@ const SNIFF_BYTES = 512
 /**
  * Download `url` to `target`, reporting `{label, received, total}` as it grows.
  *
- * The file is written beside the target and renamed only after the content check, so
- * a proxy's error page can never be mistaken for an installed file.
- *
  * @param {string} url
  * @param {string} target
  * @param {(progress: {label: string, received: number, total: number}) => void} report
@@ -44,11 +40,7 @@ export async function downloadFile(url, target, report, expectedSha256 = '') {
   rmSync(temp, { force: true })
   report({ label: name, received: 0, total: 0 })
 
-  if (process.platform === 'win32') {
-    await downloadWithPowerShell(url, temp, name, report)
-  } else {
-    await downloadWithFetch(url, temp, name, report)
-  }
+  await downloadWithFetch(url, temp, name, report)
   // Validate before the rename: a file that lands in place is trusted by every
   // later run, so a proxy's error page must never get that far.
   const problem = downloadProblem(temp, name, expectedSha256)
@@ -100,52 +92,6 @@ export function downloadProblem(path, name, expectedSha256 = '') {
   return null
 }
 
-function downloadWithPowerShell(url, temp, name, report) {
-  return new Promise((resolve, reject) => {
-    const script = [
-      "$ProgressPreference='SilentlyContinue'",
-      `try { Invoke-WebRequest -Uri '${url}' -OutFile '${temp}' -UseBasicParsing -TimeoutSec 3600 }`,
-      'catch { Write-Error $_.Exception.Message; exit 1 }',
-    ].join(String.fromCharCode(10))
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true })
-    let stderr = ''
-    child.stderr.on('data', data => {
-      stderr += data.toString()
-    })
-
-    let lastSize = -1
-    let stalled = 0
-    const timer = setInterval(() => {
-      let size
-      try {
-        size = statSync(temp).size
-      } catch {
-        size = 0
-      }
-      report({ label: name, received: size, total: 0 })
-      if (size === lastSize) stalled += 1
-      else {
-        stalled = 0
-        lastSize = size
-      }
-      if (stalled > 120) {
-        child.kill()
-        reject(new Error(`下载停滞：${name}`))
-      }
-    }, 500)
-
-    child.on('error', error => {
-      clearInterval(timer)
-      reject(error)
-    })
-    child.on('exit', code => {
-      clearInterval(timer)
-      if (code === 0 && existsSync(temp)) resolve()
-      else reject(new Error(`下载失败 (${code})：${stderr.slice(-160) || name}`))
-    })
-  })
-}
-
 async function downloadWithFetch(url, temp, name, report) {
   const response = await fetch(url, { redirect: 'follow' })
   if (!response.ok || !response.body) throw new Error(`下载失败 ${response.status}: ${url}`)
@@ -171,7 +117,7 @@ async function downloadWithFetch(url, temp, name, report) {
  */
 export function runCommand(command, args, label) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true })
+    const child = spawn(command, args)
     let output = ''
     child.stdout.on('data', data => {
       output += data

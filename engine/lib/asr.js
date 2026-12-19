@@ -105,28 +105,50 @@ export function mapLanguageTag(value) {
 const joinUrl = (baseUrl, path) => `${String(baseUrl).replace(/\/+$/, '')}${path}`
 
 /**
- * Ask `/v1/models` which model transcribes speech, for a server with one
- * loaded. The first `audio_stt` entry wins; otherwise an id that names ASR,
- * Whisper or STT. Null when the server cannot say, so the caller reports a
- * missing `asrModel` instead of a request sent to the wrong model.
+ * What `/v1/models` lists, with the one model that transcribes speech picked
+ * out: the first `audio_stt` entry wins, otherwise an id that names ASR,
+ * Whisper or STT. Never throws — a server that cannot be asked is reported
+ * in the result, which is what the settings page's connection test shows.
+ *
+ * @param {string} baseUrl
+ * @param {{fetchImpl?: typeof fetch, timeoutMs?: number}} [options]
+ * @returns {Promise<{ok: boolean, error: string|null, models: {id: string, model_type: string|null}[], picked: string|null, ms: number}>}
+ */
+export async function listTranscriptionModels(baseUrl, { fetchImpl = fetch, timeoutMs = 5_000 } = {}) {
+  const started = Date.now()
+  try {
+    const response = await fetchImpl(joinUrl(baseUrl, '/v1/models'), { signal: AbortSignal.timeout(timeoutMs) })
+    if (!response.ok)
+      return { ok: false, error: `HTTP ${response.status}`, models: [], picked: null, ms: Date.now() - started }
+    const json = await response.json()
+    const list = Array.isArray(json?.data) ? json.data : []
+    const models = list
+      .filter(item => item && typeof item === 'object' && item.id != null)
+      .map(item => ({ id: String(item.id), model_type: typeof item.model_type === 'string' ? item.model_type : null }))
+    const pick =
+      models.find(item => item.model_type === 'audio_stt') ??
+      models.find(item => /asr|whisper|stt|speech/i.test(item.id))
+    return { ok: true, error: null, models, picked: pick?.id ?? null, ms: Date.now() - started }
+  } catch (error) {
+    const message =
+      error?.name === 'TimeoutError'
+        ? `no answer within ${Math.round(timeoutMs / 1000)}s`
+        : (error?.message ?? String(error))
+    return { ok: false, error: message, models: [], picked: null, ms: Date.now() - started }
+  }
+}
+
+/**
+ * The model a server with one speech model loaded transcribes with, or null
+ * when it cannot say — so the caller reports a missing `asrModel` instead of
+ * sending a request to the wrong model.
  *
  * @param {string} baseUrl
  * @param {{fetchImpl?: typeof fetch, timeoutMs?: number}} [options]
  * @returns {Promise<string|null>}
  */
-export async function discoverTranscriptionModel(baseUrl, { fetchImpl = fetch, timeoutMs = 5_000 } = {}) {
-  try {
-    const response = await fetchImpl(joinUrl(baseUrl, '/v1/models'), { signal: AbortSignal.timeout(timeoutMs) })
-    if (!response.ok) return null
-    const json = await response.json()
-    const list = Array.isArray(json?.data) ? json.data : []
-    const pick =
-      list.find(item => item?.model_type === 'audio_stt') ??
-      list.find(item => /asr|whisper|stt|speech/i.test(String(item?.id ?? '')))
-    return pick?.id ? String(pick.id) : null
-  } catch {
-    return null
-  }
+export async function discoverTranscriptionModel(baseUrl, options = {}) {
+  return (await listTranscriptionModels(baseUrl, options)).picked
 }
 
 /**
@@ -148,6 +170,7 @@ export function createHttpRecognizer({
   model = '',
   language = 'auto',
   timeoutMs = 60_000,
+  prompt = '',
   fetchImpl = fetch,
 }) {
   if (!/^https?:\/\//i.test(String(baseUrl ?? ''))) throw new Error(`invalid transcription server address: ${baseUrl}`)
@@ -174,13 +197,18 @@ export function createHttpRecognizer({
      * @param {string} [lang] `auto` sends no language hint
      * @returns {Promise<{text: string, lang: string|null, raw: object|null}>}
      */
-    async transcribe(samples, lang = language) {
+    async transcribe(samples, lang = language, context = '') {
       if (!samples || samples.length === 0) return { text: '', lang: null, raw: null }
       const name = await resolveModel()
       const form = new FormData()
       form.append('file', new Blob([pcm16Wav(samples, SAMPLE_RATE)], { type: 'audio/wav' }), 'segment.wav')
       form.append('model', name)
       if (lang && lang !== 'auto') form.append('language', lang)
+      // The prompt is the meeting's standing context (names, terms, style);
+      // `context` is what the caller knows about this segment alone, such as
+      // the previous line. Both go in the one field the API offers.
+      const hint = [prompt.trim(), context.trim()].filter(Boolean).join('\n')
+      if (hint) form.append('prompt', hint)
       form.append('response_format', 'json')
       let response
       try {
@@ -214,9 +242,12 @@ export function createHttpRecognizer({
  * @param {{models: string, language?: string, baseUrl?: string, model?: string,
  *          timeoutMs?: number, fetchImpl?: typeof fetch}} options
  */
-export function createRecognizerFor(engine, { models, language = 'auto', baseUrl, model = '', timeoutMs, fetchImpl }) {
+export function createRecognizerFor(
+  engine,
+  { models, language = 'auto', baseUrl, model = '', timeoutMs, prompt = '', fetchImpl },
+) {
   if (engine === 'openai-http') {
-    return createHttpRecognizer({ baseUrl, model, language, ...(timeoutMs ? { timeoutMs } : {}), fetchImpl })
+    return createHttpRecognizer({ baseUrl, model, language, prompt, ...(timeoutMs ? { timeoutMs } : {}), fetchImpl })
   }
   return createRecognizer({ models, language })
 }

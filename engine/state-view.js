@@ -43,7 +43,7 @@ export function buildStateView({
     refineRev: refinement.revision ?? 0,
     progress: refinement.progress ?? null,
     skipped: refinement.skipped,
-    whisper: capabilities.whisper,
+    refine: capabilities.refine === true,
     diarization: capabilities.diarization,
     models: capabilities.models,
     recognition: capabilities.recognition ?? null,

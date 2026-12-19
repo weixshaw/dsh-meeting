@@ -84,12 +84,12 @@ const settings = {
   micDeviceId: 'device-1',
 }
 const capabilities = {
-  whisper: { available: true },
+  refine: true,
   diarization: { available: true },
   models: { core: { installed: true } },
   recognition: { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' },
 }
-const support = { platform: 'win32', arch: 'x64', whisper: true, recut: true, overlay: true, systemAudio: true }
+const support = { platform: 'darwin', arch: 'arm64', recut: true, overlay: true, systemAudio: true }
 const translation = { pending: 2, failed: 1 }
 translation.retry = 4
 const retranslate = { active: false, total: 0, done: 0, failed: 0 }
@@ -141,7 +141,7 @@ assert.deepEqual(Object.keys(view), [
   'refineRev',
   'progress',
   'skipped',
-  'whisper',
+  'refine',
   'diarization',
   'models',
   'recognition',
@@ -210,7 +210,7 @@ assert.equal(view.overlayLines, 3)
 const minimal = buildStateView({
   state: createRuntimeState(),
   settings: {},
-  capabilities: { whisper: null, diarization: null, models: null },
+  capabilities: { refine: null, diarization: null, models: null },
   support,
   translation: null,
   retranslate: null,

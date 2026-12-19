@@ -10,8 +10,7 @@ import { createRecognizerFor, createSegmenter } from './lib/asr.js'
 import { captionId, normalizeLang } from './lib/caption.js'
 import { missingRecognitionMessage, recognitionStatus, recognizerConfig } from './lib/recognition.js'
 import { isMeaningfulText, segmentRms } from './lib/text-filter.js'
-import { assignRefined, whisperAvailable } from './lib/whisper.js'
-import { transcribeByLanguage } from './lib/whisper-refine.js'
+import { assignRefined, refineAvailable, refineCaptions } from './lib/refine.js'
 import { readWav, WavWriter } from './lib/wav.js'
 import { normalizeSource, pcm16Channels, speakerKey, TRACK_FILES, TRACK_IDS } from './lib/tracks.js'
 import {
@@ -282,7 +281,7 @@ export function createCapture(runtime) {
       runtime.refinement.reserve()
       const dir = state.dir
       const captions = state.captions.slice()
-      // Speaker separation is a manual action now; only the optional Whisper pass runs here.
+      // Speaker separation is a manual action now; only the optional refine pass runs here.
       setTimeout(() => void service.finalize(dir, captions), 50)
     }
   }
@@ -463,8 +462,12 @@ export function createCapture(runtime) {
     }
   }
 
-  /** Whisper rewrite of the current meeting, shared by the automatic pass and /refine. */
-  service.runWhisperRefine = async (dir, captions) => {
+  /**
+   * Refinement pass over one meeting, shared by the automatic final pass and
+   * `/refine`: every caption is recognised again through the configured
+   * engine with the meeting's prompt and the previous line as context.
+   */
+  service.runRefine = async (dir, captions) => {
     const { state, settings } = runtime
     const lease = runtime.meetingWork.acquire(dir, 'refine')
     if (!lease) throw new Error('meeting-busy')
@@ -488,34 +491,38 @@ export function createCapture(runtime) {
           progress: runtime.refinement.view().progress,
         })
       }
-      const run = (samples, own, onProgress) =>
-        transcribeByLanguage({
-          models: runtime.models,
-          samples,
-          captions: own,
-          dir,
-          threads: Number(settings.threads ?? 14),
-          onProgress,
-        })
+      const config = recognizerConfig(settings)
+      const recognizer = createRecognizerFor(config.engine, {
+        models: runtime.models,
+        language: runtime.language,
+        ...config,
+        prompt: typeof settings.refinePrompt === 'string' ? settings.refinePrompt : '',
+      })
       const sourceTracks = meetingTracks(dir)
       const segments = []
       if (sourceTracks.length > 0) {
-        // Refine each source from its own recording. Whisper segments stay
+        // Refine each source from its own recording. Refined segments stay
         // tagged with their source so overlapping tracks can never cross-attach.
         const share = 1 / sourceTracks.length
         for (const [index, track] of sourceTracks.entries()) {
           const own = captions.filter(caption => normalizeSource(caption.source) === track.source)
           if (own.length === 0) continue
           const { samples } = readWav(track.path)
-          const ownSegments = await run(samples, own, fraction => reportProgress(index * share + fraction * share))
-          for (const segment of ownSegments) segment.source = track.source
-          segments.push(...ownSegments)
+          segments.push(
+            ...(await refineCaptions({
+              recognizer,
+              samples,
+              captions: own,
+              source: track.source,
+              onProgress: fraction => reportProgress(index * share + fraction * share),
+            })),
+          )
         }
         segments.sort((a, b) => a.t0 - b.t0)
       } else {
         // A re-cut has no audio.wav of its own; it reuses its original's recording.
         const { samples } = readWav(meetingAudioFile(dir))
-        segments.push(...(await run(samples, captions, reportProgress)))
+        segments.push(...(await refineCaptions({ recognizer, samples, captions, onProgress: reportProgress })))
       }
       writeFileSync(
         join(dir, MEETING_FILES.whisperTranscript),
@@ -533,9 +540,9 @@ export function createCapture(runtime) {
           if (refined) caption.refined = refined
         }
       }
-      console.log(`[engine] whisper ${segments.length} segments, refined ${merged.changed} captions`)
+      console.log(`[engine] refine: ${segments.length} candidates, refined ${merged.changed} captions`)
     } catch (error) {
-      console.error('[engine] whisper refine failed:', error.message)
+      console.error('[engine] refine failed:', error.message)
       runtime.refinement.fail(dir)
     } finally {
       runtime.refinement.finish()
@@ -552,7 +559,7 @@ export function createCapture(runtime) {
     }
   }
 
-  /** Optional Whisper final pass, run after the meeting stops. */
+  /** Optional refinement pass, run after the meeting stops. */
   service.finalize = async (dir, captions) => {
     const { state, settings } = runtime
     const started = Date.now()
@@ -565,7 +572,8 @@ export function createCapture(runtime) {
       const duration = source.length ? source[source.length - 1].t1 : 0
       const maxSeconds = Number(settings.refineMaxMinutes ?? 30) * 60
       if (settings.refine === false) runtime.refinement.skip({ code: 'off', dir })
-      else if (!whisperAvailable(runtime.models)) runtime.refinement.skip({ code: 'no-model', dir })
+      else if (!refineAvailable({ models: runtime.models, settings }))
+        runtime.refinement.skip({ code: 'no-model', dir })
       else if (duration > maxSeconds) {
         runtime.refinement.skip({
           code: 'too-long',
@@ -575,9 +583,9 @@ export function createCapture(runtime) {
         })
       }
       if (!runtime.refinement.view().skipped) {
-        // runWhisperRefine writes transcript.final.jsonl itself, from the refined
+        // runRefine writes transcript.final.jsonl itself, from the refined
         // captions, so the skip path below is the only other writer.
-        await service.runWhisperRefine(dir, source)
+        await service.runRefine(dir, source)
       } else {
         writeFinalTranscript(dir, source)
         console.log(`[engine] refine skipped: ${JSON.stringify(runtime.refinement.view().skipped)}`)

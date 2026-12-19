@@ -11,7 +11,7 @@
 import { modelStatus } from './lib/models.js'
 import { ortInstalled, recutSupported } from './lib/ort-runtime.js'
 import { recognitionStatus } from './lib/recognition.js'
-import { whisperAvailable } from './lib/whisper.js'
+import { refineAvailable } from './lib/refine.js'
 
 /** How long one answer stays good, in ms. */
 export const CAPABILITY_TTL_MS = 2000
@@ -22,8 +22,8 @@ export const CAPABILITY_TTL_MS = 2000
  * @param {number} [ttl]
  * @param {{asrEngine?: unknown, asrBaseUrl?: unknown, asrModel?: unknown}} [settings]
  *          the recognition engine settings `/state` reports readiness for
- * @returns {{read: () => {whisper: boolean, diarization: boolean, recognition: object,
- *           models: {core: boolean, diarization: boolean, whisper: boolean, segmentation: boolean}},
+ * @returns {{read: () => {refine: boolean, diarization: boolean, recognition: object,
+ *           models: {core: boolean, diarization: boolean, segmentation: boolean}},
  *           invalidate: () => void}}
  */
 export function createCapabilities(models, cacheRoot, ttl = CAPABILITY_TTL_MS, settings = {}) {
@@ -41,7 +41,7 @@ export function createCapabilities(models, cacheRoot, ttl = CAPABILITY_TTL_MS, s
       cached = {
         at: now,
         value: {
-          whisper: whisperAvailable(models),
+          refine: refineAvailable({ models, settings }),
           diarization,
           // Engine-aware readiness: the page gates Start on this, not on the
           // SenseVoice files alone, when a server does the recognition.
