@@ -196,8 +196,13 @@ try {
   assert.equal(exportStem({ id: '20260101-090000', info: { title: 'a/b: c?' } }), 'a b c')
   assert.equal(exportStem({ id: '20260101-090000', info: {} }), '20260101-090000')
   assert.equal(
-    contentDisposition('二月 复盘.md'),
-    `attachment; filename="_ _.md"; filename*=UTF-8''%E4%BA%8C%E6%9C%88%20%E5%A4%8D%E7%9B%98.md`,
+    contentDisposition('二月 复盘.md', 'id-1'),
+    `attachment; filename="id-1.md"; filename*=UTF-8''%E4%BA%8C%E6%9C%88%20%E5%A4%8D%E7%9B%98.md`,
+    'a title with no Latin letters falls back to the id',
+  )
+  assert.equal(
+    contentDisposition('review Q1.md', 'id-1'),
+    `attachment; filename="review Q1.md"; filename*=UTF-8''review%20Q1.md`,
   )
 
   const summary = meetingSummary(root, '20260102-100000')

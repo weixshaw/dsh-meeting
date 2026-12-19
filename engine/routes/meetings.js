@@ -85,7 +85,7 @@ export const meetingRoutes = [
         res.writeHead(200, {
           'content-type': file.contentType,
           'content-length': Buffer.byteLength(file.body),
-          'content-disposition': contentDisposition(file.filename),
+          'content-disposition': contentDisposition(file.filename, id),
           ...corsHeadersFor(req),
           'cache-control': 'no-store',
         })

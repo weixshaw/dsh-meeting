@@ -148,8 +148,20 @@ export function renderExport(format, meeting) {
   return { body, contentType: spec.contentType, filename: `${exportStem(meeting.summary)}.${spec.ext}` }
 }
 
-/** `Content-Disposition` for a UTF-8 filename, with an ASCII fallback. */
-export function contentDisposition(filename) {
-  const ascii = filename.replace(/[^\x20-\x7e]+/g, '_').replace(/"/g, '_')
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+/**
+ * `Content-Disposition` for a UTF-8 filename. Browsers that read `filename*`
+ * get the real name; the plain `filename` is an ASCII fallback, which for a
+ * title with no Latin letters in it is the meeting id rather than a row of
+ * underscores.
+ *
+ * @param {string} filename
+ * @param {string} [fallbackStem] used when the ASCII form would carry no letters
+ */
+export function contentDisposition(filename, fallbackStem = 'meeting') {
+  const dot = filename.lastIndexOf('.')
+  const stem = dot > 0 ? filename.slice(0, dot) : filename
+  const ext = dot > 0 ? filename.slice(dot) : ''
+  const asciiStem = stem.replace(/[^\x20-\x7e]+/g, '_').replace(/"/g, '_')
+  const plain = /[a-z0-9]/i.test(asciiStem) ? `${asciiStem}${ext}` : `${fallbackStem}${ext}`
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
