@@ -69,6 +69,7 @@ const TESTS = [
   { name: 'notices', file: 'test-notices.mjs' },
   { name: 'minutes-title', file: 'test-minutes-title.js' },
   { name: 'minutes-verify', file: 'test-minutes-verify.js' },
+  { name: 'minutes-sections', file: 'test-minutes-sections.js' },
   { name: 'client-render', file: 'test-client-render.js' },
   { name: 'mic-settings', file: 'test-mic-settings.mjs' },
   { name: 'asr-settings', file: 'test-asr-settings.mjs' },
