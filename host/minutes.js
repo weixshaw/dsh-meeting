@@ -238,12 +238,14 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     const meetingTitle = readMeetingTitle(dir)
     const language = minutesLanguageFor(captions, settings)
     const languageName = LANG_NAME[language] ?? LANG_NAME.zh
-    const draft = await llmJson(
-      minutesDraftPrompt({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle }),
-      settings.minutesModel,
-      settings.minutesEffort,
-      'minutes',
-    )
+    const prompt = minutesDraftPrompt({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle })
+    let draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+    // A long structured reply sometimes comes back unreadable; one more try
+    // with the same model costs a minute and saves the reader a dead button.
+    if (!draft) {
+      log('minutes: the first draft was unreadable; asking once more')
+      draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+    }
     if (!draft) return false
     const built = await verifiedMinutes({ dir, captions, draft, settings, writer: 'automatic' })
     if (!built) return false

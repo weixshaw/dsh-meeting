@@ -19,6 +19,63 @@ const openIterator = source => {
  * @param {{ctx: *, client: *, lifecycle: {disposed: boolean}, log: (message: string) => void,
  *          logThrottled: (key: string, message: string) => void}} options
  */
+/**
+ * Read a JSON object out of a model's reply, tolerating the two faults that
+ * make a long structured reply fail: trailing commas, and a reply cut off
+ * before its closing braces. Returns undefined when nothing parses.
+ */
+export function parseJsonReply(text) {
+  const attempt = value => {
+    try {
+      const parsed = JSON.parse(value)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const direct = attempt(text)
+  if (direct !== undefined) return direct
+  const noTrailingCommas = text.replace(/,\s*([}\]])/g, '$1')
+  const fixed = attempt(noTrailingCommas)
+  if (fixed !== undefined) return fixed
+  // Truncated: drop the unfinished trailing member, then close what is open.
+  // The cut goes back to the last comma outside a string, so the member before
+  // it survives whole; only when there is no comma does the last colon do, which
+  // drops a key that never got its value.
+  let inString = false
+  let lastComma = -1
+  let lastColon = -1
+  for (let i = 0; i < noTrailingCommas.length; i++) {
+    const char = noTrailingCommas[i]
+    if (char === '\\') {
+      i++
+      continue
+    }
+    if (char === '"') inString = !inString
+    if (inString) continue
+    if (char === ',') lastComma = i
+    else if (char === ':') lastColon = i
+  }
+  const cut = lastComma >= 0 ? lastComma : lastColon
+  if (cut < 0) return undefined
+  const body = noTrailingCommas.slice(0, cut).replace(/\s+$/, '')
+  const closers = []
+  inString = false
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i]
+    if (char === '\\') {
+      i++
+      continue
+    }
+    if (char === '"') inString = !inString
+    if (inString) continue
+    if (char === '{') closers.push('}')
+    else if (char === '[') closers.push(']')
+    else if (char === '}' || char === ']') closers.pop()
+  }
+  return attempt(`${body}${closers.reverse().join('')}`)
+}
+
 export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
   let route = null
   let routes = []
@@ -219,13 +276,14 @@ export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
       log(`translate: unparsable reply: ${out.slice(0, 160)}`)
       return null
     }
-    try {
-      return JSON.parse(out.slice(start, end + 1))
-    } catch {
-      // A reply without JSON is reported by the caller as "no translation"; the
-      // body was already logged above when it had no braces at all.
+    const parsed = parseJsonReply(out.slice(start, end + 1))
+    if (parsed === undefined) {
+      log(
+        `llm${label ? ` ${label}` : ''}: unparsable JSON reply (${out.length} chars); tail: ${JSON.stringify(out.slice(-160))}`,
+      )
       return null
     }
+    return parsed
   }
 
   /** One call whose reply must be a JSON object; `null` when it cannot be read. */

@@ -97,6 +97,7 @@ const TESTS = [
   },
   { name: 'resampler', file: 'test-resampler.mjs' },
   { name: 'ai-correction', file: 'test-ai-correction.js' },
+  { name: 'llm-json', file: 'test-llm-json.js' },
   { name: 'ai-carry', file: 'test-ai-carry.js' },
   { name: 'voiceprints', file: 'test-voiceprints.js' },
   {
