@@ -92,7 +92,7 @@ const draft = {
     },
   ],
   metrics: [
-    { label: '估值单价', value: '3700元', evidence: ev('s0003', '3700元') },
+    { label: '估值单价', value: '3700元', display: '3700 元/㎡', evidence: ev('s0003', '3700元') },
     { label: '出租率', value: '100%', evidence: ev('s0002', '出租率百分之百') },
     { label: '发行规模', value: '十点二六亿', evidence: ev('s0003', '十点二六亿') },
   ],
@@ -167,7 +167,8 @@ assert.ok(
   'Q&A pairs are rendered',
 )
 assert.ok(md.includes('## 关键指标'), 'key figures follow')
-assert.ok(md.includes('| 估值单价 | 3700元 |'), 'a metric is a table row: label, value')
+assert.ok(md.includes('| 估值单价 | 3700 元/㎡ |'), 'a metric shows its scannable spelling when the model gave one')
+assert.ok(md.includes('| 发行规模 | 十点二六亿 |'), 'a metric without a display spelling shows the verbatim value')
 assert.ok(md.includes('| 出租率 | 100% |'), 'a flagged metric still renders, with its annotation in the evidence cell')
 assert.ok(
   md.indexOf('## 速览') < md.indexOf('## 章节') &&
