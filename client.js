@@ -529,6 +529,8 @@
       tabGeneral: '常规',
       tabRecognitionAdvanced: '识别（高级）',
       advancedSettings: '高级设置…',
+      downloadMissing: '下载缺失模型',
+      meetingLanguageHint: '多语会议选「自动」逐句识别；单语会议锁定后更稳',
       folderSection: '纪要目录',
       minutesDirLabel: '另存到',
       minutesDirPlaceholder: '留空则只保存在会议目录内',
@@ -916,6 +918,9 @@
       tabGeneral: 'General',
       tabRecognitionAdvanced: 'Recognition (advanced)',
       advancedSettings: 'Advanced settings…',
+      downloadMissing: 'Download missing model',
+      meetingLanguageHint:
+        '“Auto” detects per line for mixed-language meetings; locking one language is steadier for a single-language one',
       folderSection: 'Minutes folder',
       minutesDirLabel: 'Save copies to',
       minutesDirPlaceholder: 'empty keeps minutes inside the meeting folder',
@@ -1311,6 +1316,8 @@
       tabGeneral: '一般',
       tabRecognitionAdvanced: '認識（上級）',
       advancedSettings: '詳細設定…',
+      downloadMissing: '不足モデルをダウンロード',
+      meetingLanguageHint: '多言語の会議は「自動」で行ごとに判定、単一言語なら固定した方が安定します',
       folderSection: '議事録フォルダ',
       minutesDirLabel: '保存先',
       minutesDirPlaceholder: '空欄なら会議フォルダ内のみ',
@@ -4821,14 +4828,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ['general', t('tabGeneral')],
           ...(showAdvanced
             ? [
-                ['models', t('tabModels')],
                 ['minutes', t('tabMinutes')],
                 ['translate', t('tabTranslate')],
-                ['ai', t('tabAi')],
                 ['speakers', t('tabSpeakers')],
-                ['overlay', t('tabOverlay')],
                 ['audio', t('tabAudio')],
-                ['recognition', t('tabRecognitionAdvanced')],
               ]
             : []),
         ]
@@ -4940,7 +4943,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     onToggleTarget,
                     onShowAdvanced: () => {
                       setShowAdvanced(true)
-                      onSelectTab('models')
+                      onSelectTab('minutes')
                     },
                   })
                 : null,
@@ -5402,6 +5405,20 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           React.Fragment,
           null,
           h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+          settingRow(
+            t('meetingLanguage'),
+            h(
+              'select',
+              {
+                value: settings.meetingLanguage || 'auto',
+                'aria-label': t('meetingLanguage'),
+                onChange: event => void onPatch({ meetingLanguage: event.target.value }),
+                style: { ...field(), maxWidth: 220 },
+              },
+              languageOptions(t('meetingLanguageAuto')),
+            ),
+          ),
+          h('div', { style: hint2() }, t('meetingLanguageHint')),
           section(t('minutesSection')),
           toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
             margin: `${space2.sm}px 0`,
@@ -5793,7 +5810,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 style: { ...field(), maxWidth: 260 },
               },
               h('option', { value: '', style: optionStyle2 }, t('micDeviceDefault')),
-              devices.map((item, index) =>
+              (devices ?? []).map((item, index) =>
                 h(
                   'option',
                   { key: item.deviceId || String(index), value: item.deviceId, style: optionStyle2 },
@@ -7655,6 +7672,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           if (button && typeof button.focus === 'function') button.focus()
         }
         const openSettings = settingsTab => {
+          if (
+            settingsTab &&
+            settingsTab !== 'general' &&
+            !['minutes', 'translate', 'speakers', 'audio'].includes(settingsTab)
+          ) {
+            settingsTab = 'general'
+          }
           if (settingsTab) panel.setSettingsTab(settingsTab)
           panel.setShowSettings(true)
         }
@@ -7848,16 +7872,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   ' ',
                   h('span', { style: label22() }, missingModelBanner.hint),
                 ),
-                // The banner offers the way out: Settings opens on its Models tab.
+                // The banner offers the way out: fetch whatever is missing.
                 h(
                   'button',
                   {
                     type: 'button',
                     className: 'dshm-btn',
-                    onClick: () => openSettings('models'),
+                    onClick: () => panel.downloadPart('core'),
                     style: btnSecondary2(),
                   },
-                  t('openSettings'),
+                  t('downloadMissing'),
                 ),
               )
             : null,

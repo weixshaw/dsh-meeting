@@ -905,18 +905,26 @@ try {
     'refinement and advanced items are not on the general page',
   )
   assert.ok(
-    !buttons(tree).some(item => textOf(item).trim() === 'tabRecognitionAdvanced'),
+    !buttons(tree).some(item => textOf(item).trim() === 'tabMinutes'),
     'advanced tabs stay hidden until asked for',
   )
   click(tree, 'advancedSettings')
   tree = render()
+  const advancedLabels = buttons(tree).map(item => textOf(item).trim())
   assert.ok(
-    buttons(tree).some(item => textOf(item).trim() === 'tabModels'),
-    'asking for advanced settings reveals the other tabs',
+    ['tabMinutes', 'tabTranslate', 'tabSpeakers', 'tabAudio'].every(label => advancedLabels.includes(label)),
+    'asking for advanced settings reveals minutes, translation, speakers and audio',
   )
-  click(tree, 'tabRecognitionAdvanced')
+  assert.ok(
+    !['tabModels', 'tabAi', 'tabOverlay', 'tabRecognitionAdvanced'].some(label => advancedLabels.includes(label)),
+    'models, AI correction, the overlay and expert recognition have no entrance',
+  )
+  click(tree, 'tabMinutes')
   tree = render()
-  assert.ok(textOf(tree).includes('refineSection'), 'the advanced recognition page holds the refinement group')
+  assert.ok(textOf(tree).includes('minutesLanguage'), 'the advanced minutes page holds its language and effort')
+  click(tree, 'tabGeneral')
+  tree = render()
+  assert.ok(textOf(tree).includes('meetingLanguage'), 'the meeting language lives on the general page')
   await settle()
   tree = render()
   const recognitionText = textOf(tree)
@@ -926,20 +934,30 @@ try {
     if (node.type === 'div' && node.props?.inert !== undefined && !node.props?.role) contentWrapper = node
   })
   assert.ok(contentWrapper, 'the page content is marked inert behind the modal')
-  // Every number field is named after its row and commits on blur, so clearing it does not snap to the minimum.
-  const refineLimit = controls(tree, node => node.type === 'input' && node.props?.type === 'number')[0]
-  assert.equal(refineLimit.props['aria-label'], 'refineMax', 'a number field is named after its row')
-  assert.equal(refineLimit.props.onChange, undefined, 'a number field does not save per keystroke')
-  assert.equal(typeof refineLimit.props.onBlur, 'function', 'a number field commits on blur')
-  const refineToggle = []
+  // Number fields (the speakers page has them) are named after their row and
+  // commit on blur, so clearing one does not snap to the minimum.
+  click(tree, 'tabSpeakers')
+  tree = render()
+  const speakerNumber = controls(tree, node => node.type === 'input' && node.props?.type === 'number')[0]
+  assert.ok(
+    speakerNumber && typeof speakerNumber.props['aria-label'] === 'string' && speakerNumber.props['aria-label'],
+    'a number field is named after its row',
+  )
+  assert.equal(speakerNumber.props.onChange, undefined, 'a number field does not save per keystroke')
+  assert.equal(typeof speakerNumber.props.onBlur, 'function', 'a number field commits on blur')
+  click(tree, 'tabGeneral')
+  tree = render()
+  // A refused save is reported and the control rolls back to what the engine holds.
+  const autoMinutesToggle = []
   walk(tree, node => {
-    if (node.type === 'label' && textOf(node).includes('refineLabel'))
+    if (node.type === 'label' && textOf(node).includes('autoMinutes'))
       walk(node, child => {
-        if (child.type === 'input' && child.props?.type === 'checkbox') refineToggle.push(child)
+        if (child.type === 'input' && child.props?.type === 'checkbox') autoMinutesToggle.push(child)
       })
   })
+  assert.ok(autoMinutesToggle[0], 'the automatic-minutes toggle is on the general page')
   settingsFailNext = true
-  refineToggle[0].props.onChange({ target: { checked: true } })
+  autoMinutesToggle[0].props.onChange({ target: { checked: true } })
   await new Promise(resolve => setTimeout(resolve, 30))
   tree = render()
   await settle()
@@ -961,14 +979,14 @@ try {
     'bad-setting',
     'the raw engine answer stays available as the notice tooltip',
   )
-  const refineToggleAfter = []
+  const autoMinutesAfter = []
   walk(tree, node => {
-    if (node.type === 'label' && textOf(node).includes('refineLabel'))
+    if (node.type === 'label' && textOf(node).includes('autoMinutes'))
       walk(node, child => {
-        if (child.type === 'input' && child.props?.type === 'checkbox') refineToggleAfter.push(child)
+        if (child.type === 'input' && child.props?.type === 'checkbox') autoMinutesAfter.push(child)
       })
   })
-  assert.equal(refineToggleAfter[0].props.checked, false, 'the refused value rolls back to what the engine holds')
+  assert.equal(autoMinutesAfter[0].props.checked, false, 'the refused value rolls back to what the engine holds')
   const engineRadios = controls(tree, node => node.props?.type === 'radio' && node.props?.name === 'asrEngine')
   assert.deepEqual(
     engineRadios.map(node => node.props.value),
@@ -976,31 +994,14 @@ try {
     'both engines are offered',
   )
   assert.equal(engineRadios[0].props.checked, true, 'the configured engine is selected')
-  assert.ok(recognitionText.includes('engineLocal') && recognitionText.includes('engineHttp'), 'each engine is named')
-  assert.ok(recognitionText.includes('recognitionStatus'), 'the engine-reported status is shown in the dialog')
+  const generalNow = textOf(tree)
+  assert.ok(generalNow.includes('engineLocal') && generalNow.includes('engineHttp'), 'each engine is named')
+  assert.ok(generalNow.includes('recognitionStatus'), 'the engine-reported status is shown in the dialog')
   assert.equal(
     controls(tree, node => node.props?.placeholder === 'engineModelPlaceholder').length,
     0,
     'server fields stay hidden for the local engine',
   )
-  assert.ok(
-    recognitionText.includes('refineLabel') &&
-      recognitionText.includes('refineMax') &&
-      recognitionText.includes('refinePromptLabel'),
-    'the refinement group sits under the engine',
-  )
-  assert.ok(
-    recognitionText.includes('advancedGroup') && recognitionText.includes('threadsLabel'),
-    'threads live under the advanced group',
-  )
-  const refinePrompt = controls(
-    tree,
-    node => node.type === 'textarea' && node.props?.['aria-label'] === 'refinePromptLabel',
-  )[0]
-  assert.ok(refinePrompt, 'the refinement prompt is a textarea')
-  refinePrompt.props.onBlur({ target: { value: 'People: Zhang, Li.' } })
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(settingsPayload.refinePrompt, 'People: Zhang, Li.', 'the refinement prompt is saved on blur')
 
   // Closing with a field still focused must not lose its last edit: Escape blurs
   // the focused control first (which flushes its save), then closes and puts
@@ -1010,16 +1011,14 @@ try {
     if (node.props?.role === 'dialog' && node.props?.['aria-modal'] === 'true') dialog = node
   })
   assert.ok(dialog, 'the settings dialog is a modal dialog')
-  const promptNow = controls(
-    tree,
-    node => node.type === 'textarea' && node.props?.['aria-label'] === 'refinePromptLabel',
-  )[0]
+  const folderNow = controls(tree, node => node.props?.placeholder === 'minutesDirPlaceholder')[0]
+  assert.ok(folderNow, 'the minutes folder field is on the general page')
   let blurred = 0
   let focused = 0
   globalThis.document.activeElement = {
     blur: () => {
       blurred += 1
-      promptNow.props.onBlur({ target: { value: 'Typed, then Escape' } })
+      folderNow.props.onBlur({ target: { value: '/Users/me/Typed, then Escape' } })
     },
   }
   const settingsButton = buttons(tree).find(item => textOf(item).trim() === 'settings')
@@ -1034,7 +1033,7 @@ try {
   await settle()
   tree = render()
   assert.equal(blurred, 1, 'the focused field is blurred before the dialog unmounts')
-  assert.equal(settingsPayload.refinePrompt, 'Typed, then Escape', 'its pending save was flushed by that blur')
+  assert.equal(settingsPayload.minutesDir, '/Users/me/Typed, then Escape', 'its pending save was flushed by that blur')
   assert.equal(
     buttons(tree).some(item => item.props?.role === 'dialog'),
     false,
@@ -1086,17 +1085,24 @@ try {
   tree = render()
   await settle()
   tree = render()
-  click(tree, 'openSettings')
+  const downloadsBefore = fetchBodies.filter(call => call.path === '/models/download').length
+  click(tree, 'downloadMissing')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(
+    fetchBodies.filter(call => call.path === '/models/download').length,
+    downloadsBefore + 1,
+    'the banner downloads what is missing without a settings detour',
+  )
+  assert.ok(
+    JSON.parse(fetchBodies.filter(call => call.path === '/models/download').at(-1).body).core === true,
+    'the core piece is asked for',
+  )
+  engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
+  click(tree, 'settings')
   tree = render()
   await settle()
   tree = render()
-  assert.ok(
-    buttons(tree).some(item => item.props?.key === 'models' && item.props?.['aria-current'] === 'page'),
-    'the banner opens Settings on the Models tab',
-  )
-  engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
-  // Back to the recognition tab for the server-field steps that follow.
-  click(tree, 'tabRecognition')
+  click(tree, 'tabGeneral')
   tree = render()
   await settle()
   tree = render()
@@ -1186,57 +1192,6 @@ try {
 
   // The models tab keeps the three local downloads; under the HTTP engine it
   // says that the core download is only the small voice activity model, and the
-  // SenseVoice file check no longer reports the VAD as missing.
-  engineState.recognition = {
-    engine: 'openai-http',
-    ready: true,
-    reason: null,
-    baseUrl: 'http://127.0.0.1:9000',
-    model: 'qwen3-asr',
-  }
-  tree = render()
-  await settle()
-  tree = render()
-  click(tree, 'tabModels')
-  tree = render()
-  await settle()
-  tree = render()
-  const modelsText = textOf(tree)
-  assert.ok(
-    modelsText.includes('modelCore') &&
-      modelsText.includes('modelDiarization') &&
-      modelsText.includes('modelSegmentation'),
-    'the three local models are listed',
-  )
-  assert.equal(modelsText.includes('modelWhisper'), false, 'no Whisper row remains')
-  assert.ok(
-    modelsText.includes('modelCoreVadHint'),
-    'the core row explains the VAD-only download under the HTTP engine',
-  )
-  const coreRow = []
-  walk(tree, node => {
-    if (node.type === 'div' && node.props?.style?.borderBottom && textOf(node).includes('modelCore')) coreRow.push(node)
-  })
-  assert.ok(
-    coreRow.length > 0 && textOf(coreRow[0]).includes('installed'),
-    'a ready HTTP engine counts the VAD as installed even without SenseVoice',
-  )
-  engineState.recognition = {
-    engine: 'openai-http',
-    ready: false,
-    reason: 'no-vad',
-    baseUrl: 'http://127.0.0.1:9000',
-    model: '',
-  }
-  tree = render()
-  await settle()
-  tree = render()
-  assert.ok(textOf(tree).includes('download 2 MB'), 'a missing VAD is offered as the 2 MB download')
-  engineState.recognition = { engine: 'sensevoice', ready: true, reason: null, baseUrl: '', model: '' }
-  tree = render()
-  await settle()
-  tree = render()
-
   click(tree, 'tabTranslate')
   tree = render()
   await settle()
@@ -1285,6 +1240,9 @@ try {
   assert.ok(audioText.includes('micProcessingLabel'), 'the microphone processing mode is selectable')
   assert.ok(audioText.includes('micProcessingClean'), 'the clean mode is offered')
   assert.ok(audioText.includes('remoteMeetingLabel'), 'the remote meeting switch lives in the audio tab')
+  click(tree, 'close')
+  tree = render()
+  assert.equal(controls(tree, node => node.props?.role === 'dialog').length, 0, 'the dialog closes')
 
   // Tracked captions use source-prefixed labels and source-local speaker
   // namespaces. Closing the saved meeting returns to the live captions.
@@ -1403,6 +1361,14 @@ try {
   await settle()
   engineState.captions[0].speakerName = 'Alice'
 
+  click(tree, 'settings')
+  tree = render()
+  // The stub keeps hook state across unmounts, so the dialog may reopen on the
+  // tab it was last left on; reach the speakers tab either way.
+  if (!buttons(tree).some(item => textOf(item).trim() === 'tabSpeakers')) {
+    click(tree, 'advancedSettings')
+    tree = render()
+  }
   click(tree, 'tabSpeakers')
   tree = render()
   await settle()
@@ -1525,52 +1491,17 @@ try {
   await settle()
   tree = render()
 
-  // The overlay tab switches the window off without touching the meeting pipeline.
-  click(tree, 'tabOverlay')
-  tree = render()
-  await settle()
-  tree = render()
-  const overlayText = textOf(tree)
-  assert.ok(overlayText.includes('overlayEnabledLabel'), 'the overlay tab offers a visibility switch')
-  assert.ok(overlayText.includes('overlayEnabledHint'), 'the switch explains that the meeting keeps running')
-  assert.ok(overlayText.includes('overlayOn'), 'the footer reflects the enabled overlay')
-  let overlayToggle = null
-  walk(tree, node => {
-    if (node.type !== 'label' || !textOf(node).includes('overlayEnabledLabel')) return
-    walk(node, child => {
-      if (child.type === 'input' && child.props?.type === 'checkbox') overlayToggle = child
-    })
-  })
-  assert.ok(overlayToggle, 'the visibility checkbox is rendered')
-  assert.equal(overlayToggle.props.checked, true, 'the checkbox follows the default-on setting')
-  overlayToggle.props.onChange({ target: { checked: false } })
-  await new Promise(resolve => setTimeout(resolve, 30))
-  tree = render()
-  await settle()
-  tree = render()
-  assert.equal(settingsPayload.overlayEnabled, false, 'unchecking posts the opt-out setting')
-  assert.ok(textOf(tree).includes('overlayOff'), 'the footer reflects the disabled overlay')
-  overlayToggle = null
-  walk(tree, node => {
-    if (node.type !== 'label' || !textOf(node).includes('overlayEnabledLabel')) return
-    walk(node, child => {
-      if (child.type === 'input' && child.props?.type === 'checkbox') overlayToggle = child
-    })
-  })
-  assert.equal(overlayToggle.props.checked, false, 'the checkbox stays unchecked after the round trip')
-  overlayToggle.props.onChange({ target: { checked: true } })
-  await new Promise(resolve => setTimeout(resolve, 30))
-  tree = render()
-  await settle()
-  tree = render()
-  assert.equal(settingsPayload.overlayEnabled, true, 'checking posts the opt-in setting')
-  assert.ok(textOf(tree).includes('overlayOn'), 'the footer reflects the re-enabled overlay')
-
   // The re-cut button is gone from the bar (see above); its engine route and the
   // AI-correction carry it reports stay covered by the engine-side tests.
   assert.ok(!buttons(tree).some(item => item.props?.key === 'recut'), 'no re-cut button in the bar')
 
   // ── the transcript tab reads as a dialogue when the engine reports turns ──
+  if (buttons(tree).some(item => textOf(item).trim() === 'close')) {
+    click(tree, 'close')
+    tree = render()
+    await settle()
+    tree = render()
+  }
   engineState.turns = [
     {
       id: 't0001',

@@ -15,8 +15,10 @@ import { join, dirname } from 'node:path'
 import { DEFAULT_ENGINE_PORT, ENGINE_HOST } from '../lib/contracts.js'
 import { setHostModules, hostModulesDir, loadPackage } from './lib/deps.js'
 import { diarizationAvailable } from './lib/diarize-model.js'
+import { downloadModels, modelStatus } from './lib/models.js'
+import { vadAvailable } from './lib/vad-availability.js'
 import { segmentationAvailable } from './lib/recut.js'
-import { loadOrt, ortInstalled } from './lib/ort-runtime.js'
+import { loadOrt, ortInstalled, recutSupported } from './lib/ort-runtime.js'
 import { DRAIN_TIMEOUT_MS, pcm16ToFloat } from './capture.js'
 import { parseTrackQuery } from './lib/tracks.js'
 import { allowedOrigin, bearerToken, corsHeadersFor, flattenRoutes, matchPattern, sameToken, sendJson } from './http.js'
@@ -271,6 +273,46 @@ migrateMinutes(ROOT)
 // An engine killed hard cannot run shutdown(), and Windows does not reap a child
 // with its parent, so a previous overlay can still be on screen here.
 killStaleSidecars(PORT)
+
+/**
+ * Fetch what the enabled features need, without asking. The page has no model
+ * panel any more, and the pieces are small: the VAD for the HTTP engine (2 MB),
+ * SenseVoice for the local one, and the speaker model when separation is on.
+ */
+async function ensureModels() {
+  const settings = runtime.settings
+  const status = modelStatus(runtime.models)
+  const want = {}
+  if (settings.asrEngine === 'openai-http') {
+    if (!vadAvailable(runtime.models)) want.vad = true
+  } else if (!status.core) want.core = true
+  if (settings.autoDiarize !== false && recutSupported() && (!status.diarization || !ortInstalled(runtime.cacheRoot)))
+    want.diarization = true
+  if (Object.keys(want).length === 0) return
+  if (runtime.download.isActive()) return
+  runtime.download.begin()
+  console.log(`[engine] downloading missing models: ${Object.keys(want).join(', ')}`)
+  try {
+    await downloadModels({
+      models: runtime.models,
+      cacheRoot: runtime.cacheRoot,
+      want,
+      onProgress: progress => runtime.download.progress(progress),
+    })
+    runtime.download.complete()
+    if (want.diarization) {
+      loadOrt(runtime.cacheRoot)
+      runtime.ortReady = true
+      runtime.ortWanted = true
+    }
+    runtime.capabilities.invalidate()
+    console.log('[engine] models ready:', JSON.stringify(modelStatus(runtime.models)))
+  } catch (error) {
+    runtime.download.fail(error.message)
+    console.error('[engine] model download failed:', error.message)
+  }
+}
+void ensureModels()
 
 server.listen(PORT, ENGINE_HOST, () => {
   console.log(

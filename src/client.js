@@ -2850,14 +2850,10 @@ window.__ModuleLoader__.load({
         ['general', t('tabGeneral')],
         ...(showAdvanced
           ? [
-              ['models', t('tabModels')],
               ['minutes', t('tabMinutes')],
               ['translate', t('tabTranslate')],
-              ['ai', t('tabAi')],
               ['speakers', t('tabSpeakers')],
-              ['overlay', t('tabOverlay')],
               ['audio', t('tabAudio')],
-              ['recognition', t('tabRecognitionAdvanced')],
             ]
           : []),
       ]
@@ -2969,7 +2965,7 @@ window.__ModuleLoader__.load({
                   onToggleTarget,
                   onShowAdvanced: () => {
                     setShowAdvanced(true)
-                    onSelectTab('models')
+                    onSelectTab('minutes')
                   },
                 })
               : null,
@@ -3463,6 +3459,20 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+        settingRow(
+          t('meetingLanguage'),
+          h(
+            'select',
+            {
+              value: settings.meetingLanguage || 'auto',
+              'aria-label': t('meetingLanguage'),
+              onChange: event => void onPatch({ meetingLanguage: event.target.value }),
+              style: { ...design.field(), maxWidth: 220 },
+            },
+            languageOptions(t('meetingLanguageAuto')),
+          ),
+        ),
+        h('div', { style: hint() }, t('meetingLanguageHint')),
         section(t('minutesSection')),
         toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
           margin: `${space.sm}px 0`,
@@ -3854,7 +3864,7 @@ window.__ModuleLoader__.load({
               style: { ...design.field(), maxWidth: 260 },
             },
             h('option', { value: '', style: optionStyle }, t('micDeviceDefault')),
-            devices.map((item, index) =>
+            (devices ?? []).map((item, index) =>
               h(
                 'option',
                 { key: item.deviceId || String(index), value: item.deviceId, style: optionStyle },
@@ -6049,6 +6059,13 @@ window.__ModuleLoader__.load({
         if (button && typeof button.focus === 'function') button.focus()
       }
       const openSettings = settingsTab => {
+        if (
+          settingsTab &&
+          settingsTab !== 'general' &&
+          !['minutes', 'translate', 'speakers', 'audio'].includes(settingsTab)
+        ) {
+          settingsTab = 'general'
+        }
         if (settingsTab) panel.setSettingsTab(settingsTab)
         panel.setShowSettings(true)
       }
@@ -6251,16 +6268,16 @@ window.__ModuleLoader__.load({
                 ' ',
                 h('span', { style: label2() }, missingModelBanner.hint),
               ),
-              // The banner offers the way out: Settings opens on its Models tab.
+              // The banner offers the way out: fetch whatever is missing.
               h(
                 'button',
                 {
                   type: 'button',
                   className: 'dshm-btn',
-                  onClick: () => openSettings('models'),
+                  onClick: () => panel.downloadPart('core'),
                   style: btnSecondary(),
                 },
-                t('openSettings'),
+                t('downloadMissing'),
               ),
             )
           : null,
