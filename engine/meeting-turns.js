@@ -139,7 +139,8 @@ export function numberedSources(turns) {
 export function turnLabel(turn, numbered, words = {}) {
   const me = words.me ?? '我'
   const other = words.other ?? '对方'
-  const speaker = words.speaker ?? (n => `发言人 ${n}`)
+  // No number to show (a legacy caption before separation) still gets a plain label.
+  const speaker = words.speaker ?? (n => (n ? `发言人 ${n}` : '发言人'))
   if (turn.name) return String(turn.name)
   const source = turn.source ?? ''
   if (turn.speaker !== null && turn.speaker !== undefined && numbered.has(source)) {

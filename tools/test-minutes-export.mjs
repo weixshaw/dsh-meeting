@@ -26,7 +26,10 @@ const make = (id, { startedAt, minutes, info } = {}) => {
 }
 try {
   // ── export: folder by project, file by date and title, front matter names the meeting ──
-  make('20260105-090000', { startedAt: '2026-01-05T09:00:00.000Z', minutes: '# 周会纪要\n\n- 决定：上线\n' })
+  make('20260105-090000', {
+    startedAt: '2026-01-05T09:00:00.000Z',
+    minutes: '# 周会纪要\n\n- 决定：上线 [12:33](#s0074)\n',
+  })
   make('20260106-100000', { startedAt: '2026-01-06T10:00:00.000Z' }) // no minutes yet
   assert.equal(exportMinutes({ root, id: '20260106-100000', dir }), null, 'a meeting without minutes is not exported')
   const first = exportMinutes({ root, id: '20260105-090000', dir })
@@ -60,6 +63,15 @@ try {
   )
   assert.match(readFileSync(moved.path, 'utf8'), /^tags: \["周会", "Q1"\]$/m)
   assert.match(readFileSync(moved.path, 'utf8'), /^project: "Phoenix"$/m)
+  // The copy stands alone: the archive title heads it, page anchors become plain
+  // times, and the dialogue follows the minutes.
+  const note = readFileSync(moved.path, 'utf8')
+  assert.ok(note.includes('\n# 一月周会\n'), 'the archive title replaces the minutes heading')
+  assert.ok(note.includes('决定：上线 12:33') && !note.includes('](#'), 'citation anchors become plain times')
+  assert.ok(
+    note.includes('## 对话记录\n\n**[0:00] 发言人** 一'),
+    'the dialogue follows the minutes, labelled like the page',
+  )
 
   // An import names its file in the front matter.
   writeFileSync(

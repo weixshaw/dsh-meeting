@@ -927,7 +927,6 @@ try {
   assert.ok(textOf(tree).includes('meetingLanguage'), 'the meeting language lives on the general page')
   await settle()
   tree = render()
-  const recognitionText = textOf(tree)
   // The page behind the modal is inert while the dialog is open.
   let contentWrapper = null
   walk(tree, node => {

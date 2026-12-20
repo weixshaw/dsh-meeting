@@ -6,12 +6,17 @@
  * folder named after the project (未分类 when none), with front matter that
  * names the meeting so a later export can find and replace the old copy when
  * the title or project changes.
+ *
+ * The page's citation anchors only work inside DSH, so the copy shows plain
+ * times, and the dialogue follows the minutes: the note then stands alone,
+ * and a time in the minutes can be found in the record below it.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { MEETING_FILES, meetingSummary, readMinutesTitle } from './meeting-files.js'
+import { MEETING_FILES, meetingSummary, readMeetingCaptions, readMinutesTitle } from './meeting-files.js'
 import { writeFileAtomic } from './lib/atomic-file.js'
 import { formatClock } from './meeting-export.js'
+import { buildTurns, numberedSources, turnLabel } from './meeting-turns.js'
 
 /** The folder for meetings without a project. */
 export const UNCATEGORIZED = '未分类'
@@ -85,11 +90,14 @@ function vaultFiles(dir) {
  * @param {{root: string, id: string, dir: string}} options
  * @returns {{path: string, moved: boolean}|null} null when the meeting has no minutes yet
  */
-export function exportMinutes({ root, id, dir }) {
+export function exportMinutes({ root, id, dir, prepare = captions => captions }) {
   const minutesPath = join(root, id, MEETING_FILES.minutes)
   if (!existsSync(minutesPath)) return null
   const summary = meetingSummary(root, id)
-  const minutes = readFileSync(minutesPath, 'utf8')
+  // The archive's title heads the note; page anchors become plain times.
+  let minutes = readFileSync(minutesPath, 'utf8')
+  if (summary.info.title) minutes = minutes.replace(/^# .*$/m, `# ${summary.info.title}`)
+  minutes = minutes.replace(/\[([^\]]+)\]\(#[^)]*\)/g, '$1')
   const project = safeSegment(summary.info.project) ?? UNCATEGORIZED
   const title = safeSegment(summary.title ?? readMinutesTitle(join(root, id)) ?? id, 60) ?? id
   const folder = join(dir, project)
@@ -117,8 +125,14 @@ export function exportMinutes({ root, id, dir }) {
       tags: summary.info.tags,
       source: summary.importedFrom ?? 'recording',
     }) + minutes
+  // The dialogue as the page shows it, so the note stands alone.
+  const turns = buildTurns(prepare(readMeetingCaptions(join(root, id))))
+  const numbered = numberedSources(turns)
+  const dialogue = turns
+    .map(turn => `**[${formatClock(turn.t0)}] ${turnLabel(turn, numbered)}** ${turn.text}`)
+    .join('\n\n')
   mkdirSync(folder, { recursive: true })
-  writeFileAtomic(target, body)
+  writeFileAtomic(target, body + (dialogue ? `\n## 对话记录\n\n${dialogue}\n` : ''))
   return { path: target, moved }
 }
 

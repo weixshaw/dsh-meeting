@@ -36,6 +36,7 @@ import { readMeetingInfo, writeMeetingInfo } from './meeting-info.js'
 import { meetingFacets, searchMeetings } from './meeting-search.js'
 import { exportAllMinutes, exportMinutes } from './minutes-export.js'
 import { loadNameBook, rememberName, saveNameBook } from './name-book.js'
+import { join } from 'node:path'
 import { createRuntimeState } from './runtime-state.js'
 import { createCapabilities } from './capability-cache.js'
 import { createMinutesService } from './minutes-state.js'
@@ -159,7 +160,18 @@ export function createRuntime(options) {
       const dir = typeof runtime.settings.minutesDir === 'string' ? runtime.settings.minutesDir : ''
       if (!dir) return null
       try {
-        return exportMinutes({ root: runtime.root, id, dir })
+        return exportMinutes({
+          root: runtime.root,
+          id,
+          dir,
+          // Names and translations as the page shows them.
+          prepare: captions => {
+            const meetingDir = join(runtime.root, id)
+            runtime.diarization.applyNames(meetingDir, captions)
+            runtime.translate.applyTo(meetingDir, captions)
+            return captions
+          },
+        })
       } catch (error) {
         console.error(`[engine] minutes export failed for ${id}:`, error.message)
         return null

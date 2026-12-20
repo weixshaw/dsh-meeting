@@ -2,7 +2,7 @@
  * Automatic minutes: once a meeting is finalized, summarize it. A manual request
  * from the page goes through the same path, with its own model and effort.
  */
-import { renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import {
   MINUTES_AUDIT_FILE,
@@ -61,7 +61,7 @@ const atomicWrite = (path, text) => {
 }
 
 /** The generator only produces candidates. Structure and citations are checked here. */
-const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt }) =>
+const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle }) =>
   [
     'You write structured meeting minutes from a transcript.',
     'Transcript lines normally look like: [s0001 00:12] 麦克风发言人1: text or [s0002 00:15] 远程端发言人1: text.',
@@ -73,6 +73,11 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt })
     'Reply with ONLY one JSON object, with no Markdown fence or commentary, in exactly this shape:',
     '{',
     '  "title": "short descriptive title",',
+    ...(meetingTitle
+      ? [
+          `The meeting already has a title in the archive; use exactly this string for "title": ${JSON.stringify(meetingTitle)}`,
+        ]
+      : []),
     '  "brief": { "paragraph": [CLAIM, ...], "topics": [CLAIM, ...] },',
     '  "summary": [CLAIM, ...],',
     '  "decisions": [CLAIM, ...],',
@@ -115,6 +120,16 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt })
  *          logThrottled: (key: string, message: string) => void, paths: {meetings: string},
  *          isCorrecting?: () => boolean}} options
  */
+/** The archive title of the meeting in `dir`, when it has one. */
+function readMeetingTitle(dir) {
+  try {
+    const info = JSON.parse(readFileSync(join(dir, 'meeting.json'), 'utf8'))
+    return typeof info.title === 'string' && info.title.trim() ? info.title.trim().slice(0, 120) : ''
+  } catch {
+    return ''
+  }
+}
+
 export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths, isCorrecting = () => false }) {
   /**
    * The meeting id for a directory. A re-cut lives at `<id>/recut`, and the
@@ -212,10 +227,12 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     const lines = captions.map(formatCaption)
     const lengthMinutes = captions.length > 0 ? Math.max(1, Math.round(captions[captions.length - 1].t1 / 60)) : 0
     const extraPrompt = String(settings.minutesPrompt ?? '').trim()
+    // The archive's title (typed by the user or set by the classifier) outranks a new one.
+    const meetingTitle = readMeetingTitle(dir)
     const language = minutesLanguageFor(captions, settings)
     const languageName = LANG_NAME[language] ?? LANG_NAME.zh
     const draft = await llmJson(
-      minutesDraftPrompt({ lines, lengthMinutes, languageName, extraPrompt }),
+      minutesDraftPrompt({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle }),
       settings.minutesModel,
       settings.minutesEffort,
       'minutes',
