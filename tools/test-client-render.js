@@ -132,6 +132,9 @@ const settingsPayload = {
 // contains only the original, and the action bar's pair buttons carry the switch.
 const originalId = '20261210-130000'
 const recutId = `${originalId}/recut`
+const wideId = '20261209-090000'
+const wideMinutes =
+  '# 分栏测试\n\n## 速览\n\n一句话总结。\n\n## 章节\n\n### 00:00 开场\n\n- 开场白。\n\n## 关键指标\n\n| 指标 | 数值 | 依据 |\n| --- | --- | --- |\n| 预算 | 100 万 | 00:02 |\n\n## 待确认\n\n- 待定。\n'
 const meetingList = [
   {
     id: originalId,
@@ -146,6 +149,20 @@ const meetingList = [
     diarization: false,
     recutOf: null,
     recutId,
+  },
+  {
+    id: wideId,
+    info: { title: '分栏测试', project: '', tags: ['路演'], notes: '', updatedAt: null },
+    startedAt: '2026-12-09T09:00:00.000Z',
+    durationSeconds: 9,
+    captions: 3,
+    minutes: true,
+    recutMinutes: false,
+    title: '分栏测试',
+    refined: false,
+    diarization: false,
+    recutOf: null,
+    recutId: null,
   },
 ]
 const searchHits = [
@@ -182,7 +199,35 @@ const detailFor = id =>
       }
     : id === originalId
       ? { meeting: { id, recutOf: null, recutId }, captions: engineState.captions, minutes: '' }
-      : null
+      : id === wideId
+        ? {
+            meeting: {
+              id,
+              recutOf: null,
+              recutId: null,
+              title: '分栏测试',
+              startedAt: '2026-12-09T09:00:00.000Z',
+              info: { title: '分栏测试', project: '', tags: ['路演'], notes: '' },
+            },
+            captions: engineState.captions,
+            turns: [
+              {
+                id: 't0001',
+                source: 'mic',
+                speaker: null,
+                name: null,
+                t0: 0,
+                t1: 3,
+                count: 1,
+                text: 'First line',
+                captionIds: ['s0001'],
+                translations: {},
+              },
+            ],
+            minutes: wideMinutes,
+            audit: null,
+          }
+        : null
 
 const fetchCalls = []
 const fetchBodies = []
@@ -674,7 +719,7 @@ try {
   await settle()
   tree = render()
   const libraryText = textOf(tree)
-  assert.equal(meetingCheckboxes(tree).length, 1, 'the library lists the original only, not its re-cut')
+  assert.equal(meetingCheckboxes(tree).length, 2, 'the library lists the two top-level meetings only, never the re-cut')
   assert.ok(
     libraryText.includes('Weekly progress sync'),
     'the row is titled from the minutes heading until the user names it',
@@ -1615,6 +1660,87 @@ try {
     !fallbackText.includes('speakerMe') && /▶ \d{1,2}:\d{2}/.test(fallbackText),
     'an engine without turns falls back to caption rows',
   )
+
+  // ── a wide panel shows the record and the minutes side by side ──
+  click(tree, 'library')
+  tree = render()
+  await settle()
+  tree = render()
+  if (buttons(tree).some(item => textOf(item).trim() === 'libraryReset')) {
+    click(tree, 'libraryReset')
+    tree = render()
+    await settle()
+    tree = render()
+  }
+  click(tree, '分栏测试')
+  tree = render()
+  await settle()
+  tree = render()
+  assert.ok(
+    textOf(tree).includes('分栏测试') && textOf(tree).includes('viewingHistory'),
+    'the meeting opened from the library',
+  )
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback
+    }
+    observe() {
+      this.callback([{ contentRect: { width: 1000 } }])
+    }
+    disconnect() {}
+  }
+  // The stub keeps refs in props; hand the root to the observer the way a DOM would.
+  // The stub keeps refs in props; hand the root to the observer the way a DOM would,
+  // then run every effect again so the width effect sees it.
+  tree.props.ref.current = {}
+  tree = render()
+  await settleAll()
+  tree = render()
+  const wideText = textOf(tree)
+  assert.ok(
+    wideText.includes('tabMeeting') && !wideText.includes('tabMinutes'),
+    'a wide panel merges transcript and minutes into one 会议 tab',
+  )
+  assert.ok(wideText.includes('wordCount'), 'the record column has a header with the word count')
+  assert.ok(
+    buttons(tree).some(item => item.props?.['aria-label'] === 'play'),
+    'the record column has a player bar',
+  )
+  assert.ok(
+    wideText.includes('sectionOverview') && wideText.includes('sectionChapters') && wideText.includes('sectionMetrics'),
+    'the minutes column offers its sections as tabs',
+  )
+  assert.ok(!wideText.includes('sectionQa'), 'a section the minutes lack has no tab')
+  assert.ok(
+    wideText.includes('一句话总结') && !wideText.includes('开场白'),
+    'the overview section is shown first, alone',
+  )
+  click(tree, 'sectionChapters')
+  tree = render()
+  assert.ok(
+    textOf(tree).includes('开场白') && !textOf(tree).includes('一句话总结'),
+    'choosing a section shows that section alone',
+  )
+  click(tree, 'sectionAll')
+  tree = render()
+  assert.ok(
+    textOf(tree).includes('开场白') && textOf(tree).includes('一句话总结') && textOf(tree).includes('待定'),
+    '全部 shows the whole document',
+  )
+  // Play: the first clip is requested; when it ends the next one follows.
+  const playButton = buttons(tree).find(item => item.props?.['aria-label'] === 'play')
+  playButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    buttons(tree).some(item => item.props?.['aria-label'] === 'pause'),
+    'the player is running',
+  )
+  delete globalThis.ResizeObserver
+  if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) click(tree, 'backToCurrent')
+  tree = render()
+  await settle()
+  tree = render()
 
   // ── importing a recording: decoded here, streamed to /ingest like a microphone ──
   const importFrames = []

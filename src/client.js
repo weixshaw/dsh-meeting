@@ -1619,6 +1619,356 @@ window.__ModuleLoader__.load({
     }
 
     /** The minutes of the meeting on screen, rendered as a document from its markdown. */
+    /** The minutes' `## ` sections, keyed for the right pane's tabs. */
+    const MINUTES_SECTION_KEYS = [
+      ['overview', /^(速览|Overview|概要)$/],
+      ['chapters', /^(章节|Chapters|章立て)$/],
+      ['qa', /^(问答|Q&A|質疑応答)$/],
+      ['metrics', /^(关键指标|Key figures|主要指標)$/],
+    ]
+
+    /** Split the minutes Markdown by its `## ` headings; the title and unnamed sections stay in `rest`. */
+    function splitMinutesSections(markdown) {
+      const parts = { overview: [], chapters: [], qa: [], metrics: [], rest: [] }
+      let current = 'rest'
+      for (const line of String(markdown ?? '').split('\n')) {
+        if (line.startsWith('## ')) {
+          const heading = line.slice(3).trim()
+          const hit = MINUTES_SECTION_KEYS.find(([, pattern]) => pattern.test(heading))
+          current = hit ? hit[0] : 'rest'
+        }
+        parts[current].push(line)
+      }
+      return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
+    }
+
+    /** The minutes as tabbed sections, the way a notes app shows them beside the record. */
+    function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy }) {
+      const source = viewing ? viewing.minutes : minutes
+      // null means "the first section the minutes have".
+      const [section, setSection] = React.useState(null)
+      if (source === null)
+        return h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+      if (!source.trim()) return h(MinutesPane, { t, minutes, audit, viewing, onJump })
+      const parts = splitMinutesSections(source)
+      const tabs = [
+        ['overview', t('sectionOverview')],
+        ['chapters', t('sectionChapters')],
+        ['qa', t('sectionQa')],
+        ['metrics', t('sectionMetrics')],
+        ['all', t('sectionAll')],
+      ].filter(([key]) => key === 'all' || parts[key])
+      const active = tabs.some(([key]) => key === section) ? section : tabs[0][0]
+      const shown = active === 'all' ? source : parts[active]
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } },
+        h(
+          'div',
+          {
+            role: 'tablist',
+            'aria-label': t('minutes'),
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.xs,
+              padding: `${space.xs}px ${space.md}px`,
+              borderBottom: `1px solid ${T.border1}`,
+              flexWrap: 'wrap',
+            },
+          },
+          ...tabs.map(([key, label]) =>
+            h(
+              'button',
+              {
+                key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': active === key ? 'true' : 'false',
+                'aria-current': active === key ? 'page' : undefined,
+                onClick: () => setSection(key),
+                className: 'dshm-btn',
+                style: active === key ? tabActive() : tabIdle(),
+              },
+              label,
+            ),
+          ),
+          h('span', { style: { flex: 1 } }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              style: { ...textButton(), color: T.label2 },
+              onClick: () => void onCopy(source),
+            },
+            t('copyMinutes'),
+          ),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              flex: 1,
+              minHeight: 0,
+              overflowY: 'auto',
+              padding: `${space.sm}px ${space.lg}px ${space.xl}px`,
+              fontSize: type.md,
+              lineHeight: 1.7,
+            },
+          },
+          active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
+          renderMarkdown(shown, onJump),
+        ),
+      )
+    }
+
+    /**
+     * Play the record from a point, one clip after another, so the left pane
+     * has a player bar like a recorder. Pausing stops the current clip;
+     * resuming restarts that clip.
+     */
+    function usePlayer(items, playingId, play, stop) {
+      const [active, setActive] = React.useState(false)
+      const [index, setIndex] = React.useState(0)
+      const [rate, setRate] = React.useState(1)
+      const rateRef = React.useRef(1)
+      rateRef.current = rate
+      const requested = React.useRef(null)
+      const started = React.useRef(false)
+      React.useEffect(() => {
+        if (!active) return undefined
+        if (playingId !== null) {
+          if (playingId === requested.current) started.current = true
+          return undefined
+        }
+        if (requested.current !== null) {
+          // The clip has not begun yet: the token is still being fetched.
+          if (!started.current) return undefined
+          requested.current = null
+          started.current = false
+          setIndex(current => current + 1)
+          return undefined
+        }
+        if (index >= items.length) {
+          setActive(false)
+          return undefined
+        }
+        const item = items[index]
+        if (!item) {
+          setIndex(current => current + 1)
+          return undefined
+        }
+        requested.current = item.id
+        void play(item)
+        return undefined
+      }, [active, playingId, index, items, play])
+      React.useEffect(
+        () => () => {
+          if (active) stop()
+        },
+        [active, stop],
+      )
+      const toggle = () => {
+        if (active) {
+          setActive(false)
+          stop()
+        } else {
+          setActive(true)
+        }
+      }
+      const cycleRate = () => setRate(current => (current === 1 ? 1.5 : current === 1.5 ? 2 : 1))
+      const current = items[Math.min(index, Math.max(0, items.length - 1))]
+      return { active, rate, rateRef, toggle, cycleRate, current }
+    }
+
+    /** The left column: the record, with its header, search, copy and a player bar. */
+    function TranscriptSplitPane({
+      t,
+      title,
+      dateLabel,
+      wordCount,
+      tags,
+      turns,
+      captions,
+      status,
+      view,
+      speakerIds,
+      speakers,
+      player,
+      durationSeconds,
+      onCopyTranscript,
+      listRef,
+      onListScroll,
+    }) {
+      const body =
+        turns.length > 0
+          ? turns.map(turn => ({ id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }))
+          : captions
+      const elapsed = player.active && player.current ? player.current.t0 : 0
+      const total = durationSeconds ?? (captions.length > 0 ? captions[captions.length - 1].t1 : 0)
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
+        h(
+          'div',
+          { style: { padding: `${space.md}px ${space.lg}px ${space.xs}px`, borderBottom: `1px solid ${T.border1}` } },
+          h('div', { style: serifTitle(type.lg, { lineHeight: 1.3 }) }, title),
+          h(
+            'div',
+            {
+              style: {
+                ...label2(),
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: `${space.xs}px ${space.md}px`,
+                marginTop: space.xs,
+                alignItems: 'center',
+              },
+            },
+            h('span', null, dateLabel),
+            h('span', null, t('wordCount', { n: wordCount, m: Math.max(1, Math.round(wordCount / 500)) })),
+            ...(tags || []).map(tag => h('span', { key: tag, style: chip() }, tag)),
+          ),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.sm,
+              padding: `${space.xs}px ${space.md}px ${space.xs}px ${space.lg}px`,
+              borderBottom: `1px solid ${T.border1}`,
+            },
+          },
+          view.search
+            ? h(MeetingSearchBox, {
+                t,
+                search: view.search,
+                query: view.query,
+                occurrences: view.occurrences,
+                safeMatchIndex: view.safeMatchIndex,
+                onSearch: view.updateSearch,
+                onStep: view.stepMatch,
+              })
+            : null,
+          h('span', { style: { flex: 1 } }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              style: { ...textButton(), color: T.label2 },
+              onClick: () => void onCopyTranscript(),
+            },
+            t('copyTranscript'),
+          ),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              flex: 1,
+              minHeight: 0,
+              overflowY: 'auto',
+              padding: `${space.sm}px ${space.lg}px`,
+              fontSize: type.md,
+              lineHeight: 1.6,
+            },
+            ref: listRef,
+            onScroll: onListScroll,
+          },
+          turns.length > 0
+            ? h(DialogueView, {
+                t,
+                turns,
+                status,
+                query: view.query,
+                highlight: view.highlight,
+                playingId: view.playingId,
+                onPlay: view.playCaption,
+              })
+            : h(TranscriptView, {
+                t,
+                captions,
+                status,
+                query: view.query,
+                highlight: view.highlight,
+                currentMatchId: view.currentMatchId,
+                playingId: view.playingId,
+                speakerIds,
+                renaming: speakers.renaming,
+                showRefined: view.showRefined,
+                openRefined: view.openRefined,
+                onPlay: view.playCaption,
+                onRenameInput: speakers.renameInput,
+                onRenameCommit: speakers.commitRename,
+                onRenameCancel: speakers.cancelRename,
+                onOpenSpeakerMenu: speakers.openSpeakerMenu,
+                onToggleRefined: view.toggleRefined,
+              }),
+        ),
+        // The player bar: play or pause, the time inside the record, a progress
+        // line, and the speed.
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.sm,
+              padding: `${space.xs}px ${space.lg}px`,
+              borderTop: `1px solid ${T.border1}`,
+            },
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              'aria-label': player.active ? t('pause') : t('play'),
+              onClick: player.toggle,
+              disabled: body.length === 0,
+              style: {
+                ...btnPrimary(),
+                width: 32,
+                height: 32,
+                padding: 0,
+                borderRadius: 16,
+                ...(body.length === 0 ? disabledStyle : {}),
+              },
+            },
+            player.active ? '❚❚' : '▶',
+          ),
+          h('span', { style: { ...mono, fontSize: type.sm, color: T.label2 } }, fmtTime(elapsed)),
+          h(
+            'div',
+            { style: { flex: 1, height: 3, borderRadius: 2, background: T.bgLayer2, overflow: 'hidden' } },
+            h('div', {
+              style: {
+                width: `${total > 0 ? Math.min(100, (elapsed / total) * 100) : 0}%`,
+                height: '100%',
+                background: ACCENT,
+              },
+            }),
+          ),
+          h('span', { style: { ...mono, fontSize: type.sm, color: T.label2 } }, fmtTime(total)),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              style: { ...textButton(), ...mono, color: T.label2 },
+              onClick: player.cycleRate,
+              'aria-label': t('playSpeed'),
+            },
+            `${player.rate}x`,
+          ),
+        ),
+      )
+    }
+
     function MinutesPane({ t, minutes, audit, viewing, onJump }) {
       const source = viewing ? viewing.minutes : minutes
       if (source === null)
@@ -2602,6 +2952,8 @@ window.__ModuleLoader__.load({
       settingsButtonRef,
       importProgress,
       onImport,
+      tabs = PAGE_TABS,
+      split = false,
     }) {
       const blocked = recording ? stopReason !== null : startReason !== null
       const reason = blocked ? (recording ? stopReason : startReason) : null
@@ -2776,8 +3128,13 @@ window.__ModuleLoader__.load({
             onKeyDown: tablistKeys(PAGE_TABS, onSelectTab),
             style: { display: 'flex', marginTop: space.sm },
           },
-          ...PAGE_TABS.map(value =>
-            pageTabButton({ label: t(value), value, active: tab === value, onSelect: onSelectTab }),
+          ...tabs.map(value =>
+            pageTabButton({
+              label: t(split && value === 'transcript' ? 'tabMeeting' : value),
+              value,
+              active: tab === value,
+              onSelect: onSelectTab,
+            }),
           ),
         ),
       )
@@ -5141,7 +5498,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Transcript search, playback, refined rows, and the scroll that follows them. */
-    function useTranscriptView(t, tab, state, viewing, captions, setTab) {
+    function useTranscriptView(t, tab, state, viewing, captions, setTab, rateRef) {
       const [search, setSearch] = React.useState('')
       const [matchIndex, setMatchIndex] = React.useState(0)
       const [highlight, setHighlight] = React.useState(null)
@@ -5211,6 +5568,9 @@ window.__ModuleLoader__.load({
             `&token=${encodeURIComponent(token)}`
           const audio = new Audio(url)
           audioRef.current = audio
+          // The player bar's speed applies to every clip it starts.
+          const rate = Number(rateRef && rateRef.current)
+          if (rate > 0) audio.playbackRate = rate
           audio.onended = () => {
             if (audioRef.current === audio) {
               audioRef.current = null
@@ -5234,7 +5594,7 @@ window.__ModuleLoader__.load({
             })
           }
         },
-        [playingId, viewing, state.dir],
+        [playingId, viewing, state.dir, rateRef],
       )
 
       /** Scroll to a segment and flash it; the timers die with the page. */
@@ -5309,6 +5669,7 @@ window.__ModuleLoader__.load({
         jump,
         playingId,
         playCaption,
+        stop: stopPlayback,
         showRefined,
         setShowRefined,
         openRefined,
@@ -5367,7 +5728,15 @@ window.__ModuleLoader__.load({
       const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
       const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
       const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
-      const view = useTranscriptView(t, tab, state, book.viewing, captions, setTab)
+      // The player bar's speed; the view reads it when it starts a clip.
+      const rateRef = React.useRef(1)
+      const view = useTranscriptView(t, tab, state, book.viewing, captions, setTab, rateRef)
+      // The record's player: turns in the dialogue view, captions otherwise.
+      const playerItems =
+        turns.length > 0
+          ? turns.map(turn => ({ id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }))
+          : captions
+      const player = usePlayer(playerItems, view.playingId, view.playCaption, view.stop)
       const panel = usePanel(t, state)
       const library = useLibrary(book.history)
       const editor = useInfoEditor(book, noticeBoard)
@@ -5907,6 +6276,10 @@ window.__ModuleLoader__.load({
         stopMeeting,
         importProgress: importer.progress,
         importAudio: importer.run,
+        player,
+        titleSource,
+        currentMeetingId,
+        copyTranscript: view.copyTranscript,
         startReason,
         stopReason,
         notices: noticeView.notices,
@@ -5962,6 +6335,10 @@ window.__ModuleLoader__.load({
         stopMeeting,
         importProgress,
         importAudio,
+        player,
+        titleSource,
+        currentMeetingId,
+        copyTranscript,
         startReason,
         stopReason,
         notices,
@@ -5990,6 +6367,20 @@ window.__ModuleLoader__.load({
         reportBlocked,
         pushEvent,
       } = session
+      // Two columns once the panel is wide enough: the record on the left, the
+      // minutes on the right. A narrow sidebar keeps the stacked tabs.
+      const pageRef = React.useRef(null)
+      const [panelWidth, setPanelWidth] = React.useState(0)
+      React.useEffect(() => {
+        const node = pageRef.current
+        if (!node || typeof ResizeObserver === 'undefined') return undefined
+        const observer = new ResizeObserver(entries => {
+          for (const entry of entries) setPanelWidth(entry.contentRect.width)
+        })
+        observer.observe(node)
+        return () => observer.disconnect()
+      }, [])
+      const split = panelWidth >= 760
       const listRef = React.useRef(null)
       /** The masthead's Settings button, focused again when the dialog closes. */
       const settingsButtonRef = React.useRef(null)
@@ -6215,8 +6606,10 @@ window.__ModuleLoader__.load({
       const content = [
         h(MeetingMasthead, {
           t,
-          tab,
+          tab: split && tab === 'minutes' ? 'transcript' : tab,
           onSelectTab: setTab,
+          tabs: split ? ['transcript', 'library'] : PAGE_TABS,
+          split,
           recording,
           elapsed,
           statusText,
@@ -6292,86 +6685,129 @@ window.__ModuleLoader__.load({
             style: {
               flex: 1,
               minHeight: 0,
-              overflowY: 'auto',
-              padding: `${space.sm}px ${space.lg}px ${space.xl}px`,
+              ...(split && tab !== 'library'
+                ? { display: 'flex', overflow: 'hidden' }
+                : { overflowY: 'auto', padding: `${space.sm}px ${space.lg}px ${space.xl}px` }),
               fontSize: type.md,
               lineHeight: 1.6,
             },
-            ref: listRef,
-            onScroll: onListScroll,
+            ref: split && tab !== 'library' ? undefined : listRef,
+            onScroll: split && tab !== 'library' ? undefined : onListScroll,
           },
-          viewingLoading
-            ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
-            : tab === 'transcript'
-              ? turns.length > 0
-                ? h(DialogueView, {
+          split && tab !== 'library'
+            ? viewingLoading
+              ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center', flex: 1 } }, t('loading'))
+              : h(
+                  'div',
+                  { style: { display: 'flex', flex: 1, minHeight: 0, minWidth: 0 } },
+                  h(TranscriptSplitPane, {
                     t,
+                    title: mastheadTitle,
+                    dateLabel: meetingDateLabel(
+                      titleSource?.id ?? currentMeetingId,
+                      titleSource?.startedAt ?? state.startedAt,
+                      locale,
+                    ),
+                    wordCount: captions.reduce((sum, caption) => sum + String(caption.text ?? '').length, 0),
+                    tags: titleSource?.info?.tags ?? [],
                     turns,
-                    status: state.status,
-                    query: view.query,
-                    highlight: view.highlight,
-                    playingId: view.playingId,
-                    onPlay: view.playCaption,
-                  })
-                : h(TranscriptView, {
-                    t,
                     captions,
                     status: state.status,
-                    query: view.query,
-                    highlight: view.highlight,
-                    currentMatchId: view.currentMatchId,
-                    playingId: view.playingId,
+                    view,
                     speakerIds,
-                    renaming: speakers.renaming,
-                    showRefined: view.showRefined,
-                    openRefined: view.openRefined,
-                    onPlay: view.playCaption,
-                    onRenameInput: speakers.renameInput,
-                    onRenameCommit: speakers.commitRename,
-                    onRenameCancel: speakers.cancelRename,
-                    onOpenSpeakerMenu: speakers.openSpeakerMenu,
-                    onToggleRefined: view.toggleRefined,
-                  })
-              : tab === 'minutes'
-                ? h(MinutesPane, {
-                    t,
-                    minutes: minutes.minutes,
-                    audit: book.viewing ? book.viewing.audit : minutes.audit,
-                    viewing: book.viewing,
-                    onJump: view.jump,
-                  })
-                : h(LibraryPane, {
-                    t,
-                    rows: library.rows,
-                    snippets: library.snippets,
-                    query: library.query,
-                    filter: library.filter,
-                    onFilter: library.setFilter,
-                    facets: library.facets,
-                    searching: library.searching,
-                    searchFailed: library.searchFailed,
-                    loaded: library.active || book.history !== null,
-                    selected: book.selected,
-                    onToggleSelected: toggleSelected,
-                    onOpen: book.openMeeting,
-                    onEdit: editor.open,
-                    exportMenuId,
-                    onToggleExport: toggleExport,
-                    onExport: exportRow,
-                    locale,
-                    editor: editor.item
-                      ? {
-                          item: editor.item,
-                          draft: editor.draft,
-                          saving: editor.saving,
-                          onDraft: editor.update,
-                          onAddTag: editor.addTag,
-                          onRemoveTag: editor.removeTag,
-                          onSave: () => void editor.save(),
-                          onClose: editor.close,
-                        }
-                      : null,
+                    speakers,
+                    player,
+                    durationSeconds: titleSource?.durationSeconds ?? null,
+                    onCopyTranscript: copyTranscript,
+                    listRef,
+                    onListScroll,
                   }),
+                  h('div', { style: { width: 1, flex: '0 0 1px', background: T.border1 } }),
+                  h(
+                    'div',
+                    { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+                    h(MinutesSplitPane, {
+                      t,
+                      minutes: minutes.minutes,
+                      audit: book.viewing ? book.viewing.audit : minutes.audit,
+                      viewing: book.viewing,
+                      onJump: view.jump,
+                      onCopy: text => void writeClipboard(text),
+                    }),
+                  ),
+                )
+            : viewingLoading
+              ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+              : tab === 'transcript'
+                ? turns.length > 0
+                  ? h(DialogueView, {
+                      t,
+                      turns,
+                      status: state.status,
+                      query: view.query,
+                      highlight: view.highlight,
+                      playingId: view.playingId,
+                      onPlay: view.playCaption,
+                    })
+                  : h(TranscriptView, {
+                      t,
+                      captions,
+                      status: state.status,
+                      query: view.query,
+                      highlight: view.highlight,
+                      currentMatchId: view.currentMatchId,
+                      playingId: view.playingId,
+                      speakerIds,
+                      renaming: speakers.renaming,
+                      showRefined: view.showRefined,
+                      openRefined: view.openRefined,
+                      onPlay: view.playCaption,
+                      onRenameInput: speakers.renameInput,
+                      onRenameCommit: speakers.commitRename,
+                      onRenameCancel: speakers.cancelRename,
+                      onOpenSpeakerMenu: speakers.openSpeakerMenu,
+                      onToggleRefined: view.toggleRefined,
+                    })
+                : tab === 'minutes'
+                  ? h(MinutesPane, {
+                      t,
+                      minutes: minutes.minutes,
+                      audit: book.viewing ? book.viewing.audit : minutes.audit,
+                      viewing: book.viewing,
+                      onJump: view.jump,
+                    })
+                  : h(LibraryPane, {
+                      t,
+                      rows: library.rows,
+                      snippets: library.snippets,
+                      query: library.query,
+                      filter: library.filter,
+                      onFilter: library.setFilter,
+                      facets: library.facets,
+                      searching: library.searching,
+                      searchFailed: library.searchFailed,
+                      loaded: library.active || book.history !== null,
+                      selected: book.selected,
+                      onToggleSelected: toggleSelected,
+                      onOpen: book.openMeeting,
+                      onEdit: editor.open,
+                      exportMenuId,
+                      onToggleExport: toggleExport,
+                      onExport: exportRow,
+                      locale,
+                      editor: editor.item
+                        ? {
+                            item: editor.item,
+                            draft: editor.draft,
+                            saving: editor.saving,
+                            onDraft: editor.update,
+                            onAddTag: editor.addTag,
+                            onRemoveTag: editor.removeTag,
+                            onSave: () => void editor.save(),
+                            onClose: editor.close,
+                          }
+                        : null,
+                    }),
         ),
         h(PageFooter, { t, state, settings: config.settings }),
       ]
@@ -6380,6 +6816,7 @@ window.__ModuleLoader__.load({
         'div',
         {
           className: design.PAGE_CLASS,
+          ref: pageRef,
           style: { height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' },
         },
         // While the dialog is open the page behind it is inert, so focus and
