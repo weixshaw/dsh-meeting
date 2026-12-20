@@ -47,7 +47,7 @@ const caption = (seq, t0, t1, text, extra = {}) => ({
 
 try {
   // ── info: defaults, bounds, merge ──
-  assert.deepEqual(emptyInfo(), { title: '', project: '', tags: [], notes: '', updatedAt: null })
+  assert.deepEqual(emptyInfo(), { title: '', project: '', tags: [], notes: '', updatedAt: null, classified: false })
   assert.deepEqual(normalizeTags(['Alpha', 'alpha', ' beta ', '', 'x'.repeat(60), 'a,b', 'c，d']), [
     'Alpha',
     'beta',

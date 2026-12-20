@@ -82,7 +82,27 @@ export const minuteRoutes = [
           currentDir: ctx.state.dir,
         })
         ctx.broadcast({ type: 'minutes', ...ctx.minutes.view() })
+        // Fresh minutes go to the notes folder at once when one is set.
+        if (!payload.error && payload.dir) {
+          const id = ctx.store.idOf(payload.dir)
+          if (id) ctx.store.exportOneMinutes(id)
+        }
         return sendJson(req, res, 200, { ok: true })
+      })
+    },
+  },
+  {
+    // Copy minutes into the configured notes folder: every meeting that has
+    // minutes, or just the ids asked for. The page uses it to back-fill.
+    method: 'POST',
+    pattern: '/minutes/export',
+    handler: (ctx, req, res) => {
+      readJsonBody(req, res, payload => {
+        if (!ctx.settings.minutesDir) return sendJson(req, res, 400, { error: 'no-minutes-dir' })
+        const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : undefined
+        const result = ctx.store.exportMinutes(null, ids)
+        console.log(`[engine] minutes exported: ${result.exported.length} to ${result.dir}`)
+        return sendJson(req, res, 200, result)
       })
     },
   },

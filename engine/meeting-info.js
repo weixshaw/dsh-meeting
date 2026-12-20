@@ -16,7 +16,7 @@ export const INFO_LIMITS = Object.freeze({ title: 200, project: 100, tags: 20, t
 
 /** The shape every reader can rely on, even for a meeting that has no file yet. */
 export function emptyInfo() {
-  return { title: '', project: '', tags: [], notes: '', updatedAt: null }
+  return { title: '', project: '', tags: [], notes: '', updatedAt: null, classified: false }
 }
 
 const clip = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '')
@@ -62,6 +62,8 @@ export function normalizeInfo(value) {
   if ('tags' in source) out.tags = normalizeTags(source.tags)
   if ('notes' in source) out.notes = typeof source.notes === 'string' ? source.notes.slice(0, INFO_LIMITS.notes) : ''
   if (typeof source.updatedAt === 'string') out.updatedAt = source.updatedAt
+  // Engine-owned: the classifier sets it once it has titled this meeting.
+  if (typeof source.classified === 'boolean') out.classified = source.classified
   return out
 }
 

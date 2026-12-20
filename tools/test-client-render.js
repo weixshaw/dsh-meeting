@@ -904,6 +904,16 @@ try {
     !generalText.includes('refineSection') && !generalText.includes('advancedGroup'),
     'refinement and advanced items are not on the general page',
   )
+  assert.ok(
+    !buttons(tree).some(item => textOf(item).trim() === 'tabRecognitionAdvanced'),
+    'advanced tabs stay hidden until asked for',
+  )
+  click(tree, 'advancedSettings')
+  tree = render()
+  assert.ok(
+    buttons(tree).some(item => textOf(item).trim() === 'tabModels'),
+    'asking for advanced settings reveals the other tabs',
+  )
   click(tree, 'tabRecognitionAdvanced')
   tree = render()
   assert.ok(textOf(tree).includes('refineSection'), 'the advanced recognition page holds the refinement group')

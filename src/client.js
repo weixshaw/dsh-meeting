@@ -60,6 +60,8 @@ window.__ModuleLoader__.load({
     const HTTP_ORIGIN = `http://${ENGINE_HOST}:${PORT}`
     const WS_ORIGIN = `ws://${ENGINE_HOST}:${PORT}`
     const NS = 'meeting'
+    /** The DSH context, for services the page may call (the directory picker). */
+    let hostCtx = null
 
     // ── styles and shared helpers ──
     const { T, COLORS, SERIF, type, mono, space, radius, optionStyle, disabledStyle } = design
@@ -2683,6 +2685,8 @@ window.__ModuleLoader__.load({
                 'span',
                 { style: { ...label2(), marginRight: space.sm } },
                 t('importing', {
+                  index: importProgress.index ?? 1,
+                  count: importProgress.count ?? 1,
                   name: importProgress.name,
                   pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
                 }),
@@ -2706,13 +2710,14 @@ window.__ModuleLoader__.load({
                   t('importAudio'),
                   h('input', {
                     type: 'file',
+                    multiple: true,
                     accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
                     style: { display: 'none' },
                     'aria-label': t('importAudio'),
                     onChange: event => {
-                      const file = event.target.files && event.target.files[0]
+                      const files = event.target.files ? Array.from(event.target.files) : []
                       event.target.value = ''
-                      if (file && onImport) void onImport(file)
+                      if (files.length > 0 && onImport) void onImport(files)
                     },
                   }),
                 ),
@@ -2835,16 +2840,26 @@ window.__ModuleLoader__.load({
       recognitionTest,
       onTestRecognition,
     }) {
+      // The general page is the dialog; everything else appears on request.
+      const [showAdvanced, setShowAdvanced] = React.useState(settingsTab !== 'general')
+      // Opening straight onto an advanced tab (the model banner does) reveals the tabs.
+      React.useEffect(() => {
+        if (settingsTab !== 'general') setShowAdvanced(true)
+      }, [settingsTab])
       const tabs = [
         ['general', t('tabGeneral')],
-        ['models', t('tabModels')],
-        ['minutes', t('tabMinutes')],
-        ['translate', t('tabTranslate')],
-        ['ai', t('tabAi')],
-        ['speakers', t('tabSpeakers')],
-        ['overlay', t('tabOverlay')],
-        ['audio', t('tabAudio')],
-        ['recognition', t('tabRecognitionAdvanced')],
+        ...(showAdvanced
+          ? [
+              ['models', t('tabModels')],
+              ['minutes', t('tabMinutes')],
+              ['translate', t('tabTranslate')],
+              ['ai', t('tabAi')],
+              ['speakers', t('tabSpeakers')],
+              ['overlay', t('tabOverlay')],
+              ['audio', t('tabAudio')],
+              ['recognition', t('tabRecognitionAdvanced')],
+            ]
+          : []),
       ]
       return h(
         'div',
@@ -2952,7 +2967,10 @@ window.__ModuleLoader__.load({
                   onTestRecognition,
                   targets,
                   onToggleTarget,
-                  onSelectTab,
+                  onShowAdvanced: () => {
+                    setShowAdvanced(true)
+                    onSelectTab('models')
+                  },
                 })
               : null,
             settingsTab === 'recognition'
@@ -3343,12 +3361,20 @@ window.__ModuleLoader__.load({
      */
     function useImport(t, startMeeting, onError) {
       const [progress, setProgress] = React.useState(null)
-      const run = async file => {
+      /** True once the engine is idle and no post-meeting job is writing. */
+      const settled = async () => {
+        try {
+          const state = await getJson('/state')
+          return state && state.status !== 'recording' && !state.diarizing && !state.refining && !state.recutting
+        } catch {
+          return false
+        }
+      }
+      const streamOne = async file => {
         try {
           const AudioContextClass = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
           const Offline = typeof window !== 'undefined' && window.OfflineAudioContext
           if (!AudioContextClass || !Offline) throw new Error('this page cannot decode audio')
-          setProgress({ name: file.name, sent: 0, total: 1 })
           const context = new AudioContextClass()
           let samples
           try {
@@ -3379,21 +3405,38 @@ window.__ModuleLoader__.load({
             }
             socket.send(bytes.buffer.slice(0, slice.length * 2))
             while (socket.bufferedAmount > 4 << 20) await new Promise(resolve => setTimeout(resolve, 20))
-            if ((at / chunk) % 10 === 0) setProgress({ name: file.name, sent: at, total: samples.length })
+            if ((at / chunk) % 10 === 0)
+              setProgress(current => (current ? { ...current, sent: at, total: samples.length } : current))
             await new Promise(resolve => setTimeout(resolve, 0))
           }
-          setProgress({ name: file.name, sent: samples.length, total: samples.length })
+          setProgress(current => (current ? { ...current, sent: samples.length, total: samples.length } : current))
           socket.send(JSON.stringify({ type: 'stop' }))
           await new Promise(resolve => setTimeout(resolve, 300))
           socket.close()
-          setProgress(null)
         } catch (error) {
-          setProgress(null)
           try {
             await postControl('/stop')
           } catch {}
-          onError(t('importFailed', { reason: String((error && error.message) || error) }))
+          onError(t('importFailed', { name: file.name, reason: String((error && error.message) || error) }))
         }
+      }
+      /**
+       * Import several files one after another. Each waits for the engine to
+       * finish the previous meeting's separation before the next starts, so
+       * every file gets its own meeting, dialogue and minutes.
+       */
+      const run = async files => {
+        const list = Array.from(files || []).filter(file => file && typeof file.arrayBuffer === 'function')
+        for (const [index, file] of list.entries()) {
+          setProgress({ name: file.name, sent: 0, total: 1, index: index + 1, count: list.length })
+          await streamOne(file)
+          // Give finalize a moment to claim the meeting, then wait for the jobs.
+          await new Promise(resolve => setTimeout(resolve, 1500))
+          for (let wait = 0; wait < 600 && !(await settled()); wait++) {
+            await new Promise(resolve => setTimeout(resolve, 1000))
+          }
+        }
+        setProgress(null)
       }
       return { progress, run }
     }
@@ -3408,22 +3451,18 @@ window.__ModuleLoader__.load({
       onTestRecognition,
       targets,
       onToggleTarget,
-      onSelectTab,
+      onShowAdvanced,
     }) {
+      const pickFolder = async () => {
+        const picker = hostCtx && hostCtx.uiWorkspace && hostCtx.uiWorkspace.pickDirectory
+        if (typeof picker !== 'function') return
+        const picked = await picker.call(hostCtx.uiWorkspace)
+        if (typeof picked === 'string' && picked) void onPatch({ minutesDir: picked })
+      }
       return h(
         React.Fragment,
         null,
         h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dshm-btn',
-            onClick: () => onSelectTab('recognition'),
-            style: { ...textButton(), color: COLORS.link, marginBottom: space.md },
-          },
-          t('moreRecognition'),
-        ),
         section(t('minutesSection')),
         toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
           margin: `${space.sm}px 0`,
@@ -3465,6 +3504,51 @@ window.__ModuleLoader__.load({
               lang.name,
             )
           }),
+        ),
+        section(t('folderSection')),
+        settingRow(
+          t('minutesDirLabel'),
+          h(
+            'div',
+            { style: { display: 'flex', gap: space.xs, alignItems: 'center', flex: 1, minWidth: 0 } },
+            h('input', {
+              type: 'text',
+              defaultValue: settings.minutesDir || '',
+              placeholder: t('minutesDirPlaceholder'),
+              'aria-label': t('minutesDirLabel'),
+              spellCheck: false,
+              onBlur: event => {
+                const value = event.target.value.trim()
+                if (value !== (settings.minutesDir || '')) void onPatch({ minutesDir: value })
+              },
+              style: { ...design.field(), flex: 1, minWidth: 0 },
+            }),
+            h(
+              'button',
+              { type: 'button', className: 'dshm-btn', style: btnSecondary(), onClick: () => void pickFolder() },
+              t('pickDirectory'),
+            ),
+          ),
+        ),
+        h('div', { style: hint() }, t('minutesDirHint')),
+        toggleRow(
+          t('autoClassifyLabel'),
+          settings.autoClassify !== false,
+          value => void onPatch({ autoClassify: value }),
+          {
+            margin: `${space.sm}px 0 0`,
+          },
+        ),
+        h('div', { style: hint() }, t('autoClassifyHint')),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dshm-btn',
+            onClick: onShowAdvanced,
+            style: { ...textButton(), color: COLORS.link, marginTop: space.lg },
+          },
+          t('advancedSettings'),
         ),
       )
     }
@@ -4243,6 +4327,15 @@ window.__ModuleLoader__.load({
         return true
       }
 
+      /** Copy minutes into the notes folder: the picked meetings, or every meeting with minutes. */
+      /** Copy minutes into the notes folder: the picked meetings, or every meeting with minutes. */
+      const syncMinutes = async () => {
+        const ids = Object.keys(selected).filter(id => selected[id])
+        const result = await postJson('/minutes/export', ids.length > 0 ? { ids } : {})
+        if (!result.ok) return { ok: false, error: reasonText(t, result.data && result.data.error) }
+        const data = result.data || {}
+        return { ok: true, count: (data.exported && data.exported.length) || 0, dir: data.dir || '' }
+      }
       const deleteSelected = async () => {
         const ids = Object.keys(selected).filter(id => selected[id])
         if (ids.length === 0) return
@@ -4304,6 +4397,7 @@ window.__ModuleLoader__.load({
         openMeeting,
         toggleAll,
         deleteSelected,
+        syncMinutes,
         saveInfo,
         exportOne,
       }
@@ -5448,6 +5542,8 @@ window.__ModuleLoader__.load({
       const statusTone = offline || recognitionMissing ? 'error' : 'idle'
       /** A disabled control explains itself on the notice board when it is activated anyway. */
       const reportBlocked = reason => noticeBoard.push(eventNotice('blockedAction', reason, 'info'))
+      /** A one-off event notice for actions driven from the page (the library's sync). */
+      const pushEvent = (key, text, tone = 'info', title) => noticeBoard.push(eventNotice(key, text, tone, { title }))
       // The title on screen: the open meeting's own, else the live meeting's,
       // else a date, else the page's name while nothing has been recorded.
       const liveSummary = (book.history || []).find(meeting => meeting.id === liveId)
@@ -5827,6 +5923,7 @@ window.__ModuleLoader__.load({
         editor,
         recognitionTest,
         reportBlocked,
+        pushEvent,
       }
     }
 
@@ -5881,6 +5978,7 @@ window.__ModuleLoader__.load({
         editor,
         recognitionTest,
         reportBlocked,
+        pushEvent,
       } = session
       const listRef = React.useRef(null)
       /** The masthead's Settings button, focused again when the dialog closes. */
@@ -6053,6 +6151,29 @@ window.__ModuleLoader__.load({
                   onBlocked: reportBlocked,
                 },
               ),
+              historyCount > 0
+                ? actionButton(
+                    t('syncMinutes'),
+                    () =>
+                      void book.syncMinutes().then(result => {
+                        if (!result) return
+                        const text =
+                          result.ok && result.count > 0
+                            ? t('syncMinutesDone', { n: result.count, dir: result.dir })
+                            : t('syncMinutesNone')
+                        pushEvent(
+                          'syncNotice',
+                          text,
+                          result.ok ? 'info' : 'error',
+                          result.ok ? undefined : result.error,
+                        )
+                      }),
+                    {
+                      key: 'syncMinutes',
+                      title: t('syncMinutesHint', { n: pickedCount > 0 ? pickedCount : historyCount }),
+                    },
+                  )
+                : null,
             ]
       const search = view.showSearch
         ? h(MeetingSearchBox, {
@@ -6297,6 +6418,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
+        hostCtx = ctx
         ctx.effect(() => ctx.locale.register(NS, DICT), 'meeting: dictionaries')
         const t = ctx.locale.bind(NS)
         ctx.effect(

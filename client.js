@@ -67,6 +67,8 @@
     asrModel: '',
     asrTimeoutSeconds: 60,
     autoDiarize: true,
+    minutesDir: '',
+    autoClassify: true,
   })
 
   // src/client/metadata.js
@@ -526,13 +528,24 @@
       tabRecognition: '识别',
       tabGeneral: '常规',
       tabRecognitionAdvanced: '识别（高级）',
-      moreRecognition: '更多识别选项…',
+      advancedSettings: '高级设置…',
+      folderSection: '纪要目录',
+      minutesDirLabel: '另存到',
+      minutesDirPlaceholder: '留空则只保存在会议目录内',
+      minutesDirHint: '填写后，纪要生成时自动另存为 Markdown，按项目分文件夹；已有会议可在会议库里「同步到纪要目录」',
+      pickDirectory: '选择…',
+      autoClassifyLabel: '自动分类',
+      autoClassifyHint: '录完或导入后，用纪要模型读对话记录，自动起标题、定项目和标签',
+      syncMinutes: '同步到纪要目录',
+      syncMinutesHint: '把 {n} 场会议的纪要另存到设置的目录（未选中则同步全部）',
+      syncMinutesDone: '已同步 {n} 场纪要到 {dir}',
+      syncMinutesNone: '没有可同步的纪要，或未设置纪要目录',
       minutesSection: '纪要',
       translateSection: '翻译目标',
       importAudio: '导入录音',
       importHint: '选择一个音频文件（mp3 / m4a / wav 等），解码后和麦克风录音走同一套流程',
-      importing: '导入中 {name} · {pct}%',
-      importFailed: '导入失败：{reason}',
+      importing: '导入中 {index}/{count} · {name} · {pct}%',
+      importFailed: '导入 {name} 失败：{reason}',
       badgeImported: '导入',
       tabModels: '模型',
       tabMinutes: '纪要',
@@ -902,14 +915,27 @@
       tabRecognition: 'Recognition',
       tabGeneral: 'General',
       tabRecognitionAdvanced: 'Recognition (advanced)',
-      moreRecognition: 'More recognition options…',
+      advancedSettings: 'Advanced settings…',
+      folderSection: 'Minutes folder',
+      minutesDirLabel: 'Save copies to',
+      minutesDirPlaceholder: 'empty keeps minutes inside the meeting folder',
+      minutesDirHint:
+        'When set, minutes are also saved as Markdown under a folder per project as they are generated; “Sync minutes” in the library copies existing ones',
+      pickDirectory: 'Choose…',
+      autoClassifyLabel: 'Automatic classification',
+      autoClassifyHint:
+        'After a recording or import, the minutes model reads the dialogue and sets a title, project and tags',
+      syncMinutes: 'Sync minutes to folder',
+      syncMinutesHint: 'Copy the minutes of {n} meetings to the configured folder (all when none is selected)',
+      syncMinutesDone: 'Synced {n} minutes to {dir}',
+      syncMinutesNone: 'Nothing to sync, or no minutes folder is set',
       minutesSection: 'Minutes',
       translateSection: 'Translation targets',
       importAudio: 'Import recording',
       importHint:
         'Pick an audio file (mp3 / m4a / wav …); it is decoded here and goes through the same pipeline as a microphone recording',
-      importing: 'Importing {name} · {pct}%',
-      importFailed: 'Import failed: {reason}',
+      importing: 'Importing {index}/{count} · {name} · {pct}%',
+      importFailed: 'Importing {name} failed: {reason}',
       badgeImported: 'Imported',
       tabModels: 'Models',
       tabMinutes: 'Minutes',
@@ -1284,13 +1310,25 @@
       tabRecognition: '認識',
       tabGeneral: '一般',
       tabRecognitionAdvanced: '認識（上級）',
-      moreRecognition: '認識の詳細設定…',
+      advancedSettings: '詳細設定…',
+      folderSection: '議事録フォルダ',
+      minutesDirLabel: '保存先',
+      minutesDirPlaceholder: '空欄なら会議フォルダ内のみ',
+      minutesDirHint:
+        '設定すると、議事録の生成時にプロジェクト別フォルダへ Markdown として保存します。既存の会議はライブラリの「議事録を同期」でコピーできます',
+      pickDirectory: '選択…',
+      autoClassifyLabel: '自動分類',
+      autoClassifyHint: '録音・読み込み後、議事録モデルが対話を読んでタイトル・プロジェクト・タグを設定します',
+      syncMinutes: '議事録をフォルダへ同期',
+      syncMinutesHint: '{n} 件の議事録を設定フォルダへコピーします（未選択ならすべて）',
+      syncMinutesDone: '{n} 件の議事録を {dir} へ同期しました',
+      syncMinutesNone: '同期できる議事録がないか、フォルダが未設定です',
       minutesSection: '議事録',
       translateSection: '翻訳先',
       importAudio: '録音を読み込む',
       importHint: '音声ファイル（mp3 / m4a / wav など）を選ぶと、ここでデコードしてマイク録音と同じ流れで処理します',
-      importing: '読み込み中 {name} · {pct}%',
-      importFailed: '読み込みに失敗：{reason}',
+      importing: '読み込み中 {index}/{count} · {name} · {pct}%',
+      importFailed: '{name} の読み込みに失敗：{reason}',
       badgeImported: '読み込み',
       tabModels: 'モデル',
       tabMinutes: '議事録',
@@ -2263,6 +2301,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       const HTTP_ORIGIN = `http://${ENGINE_HOST}:${PORT}`
       const WS_ORIGIN = `ws://${ENGINE_HOST}:${PORT}`
       const NS = 'meeting'
+      let hostCtx = null
       const {
         T: T2,
         COLORS: COLORS2,
@@ -4623,6 +4662,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   'span',
                   { style: { ...label22(), marginRight: space2.sm } },
                   t('importing', {
+                    index: importProgress.index ?? 1,
+                    count: importProgress.count ?? 1,
                     name: importProgress.name,
                     pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
                   }),
@@ -4646,13 +4687,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     t('importAudio'),
                     h('input', {
                       type: 'file',
+                      multiple: true,
                       accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
                       style: { display: 'none' },
                       'aria-label': t('importAudio'),
                       onChange: event => {
-                        const file = event.target.files && event.target.files[0]
+                        const files = event.target.files ? Array.from(event.target.files) : []
                         event.target.value = ''
-                        if (file && onImport) void onImport(file)
+                        if (files.length > 0 && onImport) void onImport(files)
                       },
                     }),
                   ),
@@ -4771,16 +4813,24 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         recognitionTest,
         onTestRecognition,
       }) {
+        const [showAdvanced, setShowAdvanced] = React.useState(settingsTab !== 'general')
+        React.useEffect(() => {
+          if (settingsTab !== 'general') setShowAdvanced(true)
+        }, [settingsTab])
         const tabs = [
           ['general', t('tabGeneral')],
-          ['models', t('tabModels')],
-          ['minutes', t('tabMinutes')],
-          ['translate', t('tabTranslate')],
-          ['ai', t('tabAi')],
-          ['speakers', t('tabSpeakers')],
-          ['overlay', t('tabOverlay')],
-          ['audio', t('tabAudio')],
-          ['recognition', t('tabRecognitionAdvanced')],
+          ...(showAdvanced
+            ? [
+                ['models', t('tabModels')],
+                ['minutes', t('tabMinutes')],
+                ['translate', t('tabTranslate')],
+                ['ai', t('tabAi')],
+                ['speakers', t('tabSpeakers')],
+                ['overlay', t('tabOverlay')],
+                ['audio', t('tabAudio')],
+                ['recognition', t('tabRecognitionAdvanced')],
+              ]
+            : []),
         ]
         return h(
           'div',
@@ -4888,7 +4938,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     onTestRecognition,
                     targets,
                     onToggleTarget,
-                    onSelectTab,
+                    onShowAdvanced: () => {
+                      setShowAdvanced(true)
+                      onSelectTab('models')
+                    },
                   })
                 : null,
               settingsTab === 'recognition'
@@ -5255,13 +5308,20 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       function useImport(t, startMeeting, onError) {
         const [progress, setProgress] = React.useState(null)
-        const run = async file => {
+        const settled = async () => {
+          try {
+            const state = await getJson('/state')
+            return state && state.status !== 'recording' && !state.diarizing && !state.refining && !state.recutting
+          } catch {
+            return false
+          }
+        }
+        const streamOne = async file => {
           try {
             const AudioContextClass =
               typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
             const Offline = typeof window !== 'undefined' && window.OfflineAudioContext
             if (!AudioContextClass || !Offline) throw new Error('this page cannot decode audio')
-            setProgress({ name: file.name, sent: 0, total: 1 })
             const context = new AudioContextClass()
             let samples
             try {
@@ -5292,21 +5352,32 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               }
               socket.send(bytes.buffer.slice(0, slice.length * 2))
               while (socket.bufferedAmount > 4 << 20) await new Promise(resolve => setTimeout(resolve, 20))
-              if ((at / chunk) % 10 === 0) setProgress({ name: file.name, sent: at, total: samples.length })
+              if ((at / chunk) % 10 === 0)
+                setProgress(current => (current ? { ...current, sent: at, total: samples.length } : current))
               await new Promise(resolve => setTimeout(resolve, 0))
             }
-            setProgress({ name: file.name, sent: samples.length, total: samples.length })
+            setProgress(current => (current ? { ...current, sent: samples.length, total: samples.length } : current))
             socket.send(JSON.stringify({ type: 'stop' }))
             await new Promise(resolve => setTimeout(resolve, 300))
             socket.close()
-            setProgress(null)
           } catch (error) {
-            setProgress(null)
             try {
               await postControl('/stop')
             } catch {}
-            onError(t('importFailed', { reason: String((error && error.message) || error) }))
+            onError(t('importFailed', { name: file.name, reason: String((error && error.message) || error) }))
           }
+        }
+        const run = async files => {
+          const list = Array.from(files || []).filter(file => file && typeof file.arrayBuffer === 'function')
+          for (const [index, file] of list.entries()) {
+            setProgress({ name: file.name, sent: 0, total: 1, index: index + 1, count: list.length })
+            await streamOne(file)
+            await new Promise(resolve => setTimeout(resolve, 1500))
+            for (let wait = 0; wait < 600 && !(await settled()); wait++) {
+              await new Promise(resolve => setTimeout(resolve, 1e3))
+            }
+          }
+          setProgress(null)
         }
         return { progress, run }
       }
@@ -5319,22 +5390,18 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onTestRecognition,
         targets,
         onToggleTarget,
-        onSelectTab,
+        onShowAdvanced,
       }) {
+        const pickFolder = async () => {
+          const picker = hostCtx && hostCtx.uiWorkspace && hostCtx.uiWorkspace.pickDirectory
+          if (typeof picker !== 'function') return
+          const picked = await picker.call(hostCtx.uiWorkspace)
+          if (typeof picked === 'string' && picked) void onPatch({ minutesDir: picked })
+        }
         return h(
           React.Fragment,
           null,
           h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              onClick: () => onSelectTab('recognition'),
-              style: { ...textButton2(), color: COLORS2.link, marginBottom: space2.md },
-            },
-            t('moreRecognition'),
-          ),
           section(t('minutesSection')),
           toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
             margin: `${space2.sm}px 0`,
@@ -5376,6 +5443,51 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 lang.name,
               )
             }),
+          ),
+          section(t('folderSection')),
+          settingRow(
+            t('minutesDirLabel'),
+            h(
+              'div',
+              { style: { display: 'flex', gap: space2.xs, alignItems: 'center', flex: 1, minWidth: 0 } },
+              h('input', {
+                type: 'text',
+                defaultValue: settings.minutesDir || '',
+                placeholder: t('minutesDirPlaceholder'),
+                'aria-label': t('minutesDirLabel'),
+                spellCheck: false,
+                onBlur: event => {
+                  const value = event.target.value.trim()
+                  if (value !== (settings.minutesDir || '')) void onPatch({ minutesDir: value })
+                },
+                style: { ...field(), flex: 1, minWidth: 0 },
+              }),
+              h(
+                'button',
+                { type: 'button', className: 'dshm-btn', style: btnSecondary2(), onClick: () => void pickFolder() },
+                t('pickDirectory'),
+              ),
+            ),
+          ),
+          h('div', { style: hint2() }, t('minutesDirHint')),
+          toggleRow(
+            t('autoClassifyLabel'),
+            settings.autoClassify !== false,
+            value => void onPatch({ autoClassify: value }),
+            {
+              margin: `${space2.sm}px 0 0`,
+            },
+          ),
+          h('div', { style: hint2() }, t('autoClassifyHint')),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              onClick: onShowAdvanced,
+              style: { ...textButton2(), color: COLORS2.link, marginTop: space2.lg },
+            },
+            t('advancedSettings'),
           ),
         )
       }
@@ -6099,6 +6211,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           }
           return true
         }
+        const syncMinutes = async () => {
+          const ids = Object.keys(selected).filter(id => selected[id])
+          const result = await postJson('/minutes/export', ids.length > 0 ? { ids } : {})
+          if (!result.ok) return { ok: false, error: reasonText(t, result.data && result.data.error) }
+          const data = result.data || {}
+          return { ok: true, count: (data.exported && data.exported.length) || 0, dir: data.dir || '' }
+        }
         const deleteSelected = async () => {
           const ids = Object.keys(selected).filter(id => selected[id])
           if (ids.length === 0) return
@@ -6147,6 +6266,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           openMeeting,
           toggleAll,
           deleteSelected,
+          syncMinutes,
           saveInfo,
           exportOne,
         }
@@ -7078,6 +7198,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   : t('statusIdle')
         const statusTone = offline || recognitionMissing ? 'error' : 'idle'
         const reportBlocked = reason => noticeBoard.push(eventNotice('blockedAction', reason, 'info'))
+        const pushEvent = (key, text, tone = 'info', title) => noticeBoard.push(eventNotice(key, text, tone, { title }))
         const liveSummary = (book.history || []).find(meeting => meeting.id === liveId)
         const titleSource =
           book.viewing || liveSummary || (state.dir ? { id: liveId, startedAt: state.startedAt } : null)
@@ -7435,6 +7556,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           editor,
           recognitionTest,
           reportBlocked,
+          pushEvent,
         }
       }
       function MeetingPage(props) {
@@ -7486,6 +7608,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           editor,
           recognitionTest,
           reportBlocked,
+          pushEvent,
         } = session
         const listRef = React.useRef(null)
         const settingsButtonRef = React.useRef(null)
@@ -7632,6 +7755,24 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     onBlocked: reportBlocked,
                   },
                 ),
+                historyCount > 0
+                  ? actionButton(
+                      t('syncMinutes'),
+                      () =>
+                        void book.syncMinutes().then(result => {
+                          if (!result) return
+                          const text =
+                            result.ok && result.count > 0
+                              ? t('syncMinutesDone', { n: result.count, dir: result.dir })
+                              : t('syncMinutesNone')
+                          pushEvent('syncNotice', text, result.ok ? 'info' : 'error', result.ok ? void 0 : result.error)
+                        }),
+                      {
+                        key: 'syncMinutes',
+                        title: t('syncMinutesHint', { n: pickedCount > 0 ? pickedCount : historyCount }),
+                      },
+                    )
+                  : null,
               ]
         const search = view.showSearch
           ? h(MeetingSearchBox, {
@@ -7871,6 +8012,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       return {
         inject: ['slots', 'locale'],
         apply(ctx) {
+          hostCtx = ctx
           ctx.effect(() => ctx.locale.register(NS, DICT), 'meeting: dictionaries')
           const t = ctx.locale.bind(NS)
           ctx.effect(

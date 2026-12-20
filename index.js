@@ -14,6 +14,7 @@ import { createEngineProcess } from './host/engine-process.js'
 import { createLlm } from './host/llm.js'
 import { createLogging } from './host/logger.js'
 import { createMinutes } from './host/minutes.js'
+import { createClassifier } from './host/classify.js'
 import { createRetranslateLoop } from './host/retranslate-loop.js'
 import { registerTools } from './host/tools.js'
 import { createTranslateLoop } from './host/translate-loop.js'
@@ -112,6 +113,7 @@ export function apply(ctx) {
   const translate = createTranslateLoop(context)
   const retranslate = createRetranslateLoop(context)
   const minutes = createMinutes({ ...context, isCorrecting: () => translate.isCorrecting() })
+  const classifier = createClassifier(context)
   const engine = createEngineProcess({
     ...paths,
     port: PORT,
@@ -200,6 +202,15 @@ export function apply(ctx) {
       minutes.stop()
     },
     'meeting: minutes loop',
+  )
+
+  classifier.start()
+  ctx.effect(
+    () => () => {
+      lifecycle.disposed = true
+      classifier.stop()
+    },
+    'meeting: classifier loop',
   )
 
   registerTools({

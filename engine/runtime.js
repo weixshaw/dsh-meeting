@@ -21,6 +21,7 @@ import {
   listDirNames,
   listMeetingIds,
   meetingSummary,
+  meetingIdOf,
   readJsonl,
   readMeetingCaptions,
   readMeetingMeta,
@@ -33,6 +34,7 @@ import {
 } from './meeting-files.js'
 import { readMeetingInfo, writeMeetingInfo } from './meeting-info.js'
 import { meetingFacets, searchMeetings } from './meeting-search.js'
+import { exportAllMinutes, exportMinutes } from './minutes-export.js'
 import { loadNameBook, rememberName, saveNameBook } from './name-book.js'
 import { createRuntimeState } from './runtime-state.js'
 import { createCapabilities } from './capability-cache.js'
@@ -137,10 +139,32 @@ export function createRuntime(options) {
     listIds: () => listMeetingIds(runtime.root),
     listDirNames: () => listDirNames(runtime.root),
     readMeta: id => readMeetingMeta(runtime.root, id),
+    idOf: dir => (typeof dir === 'string' ? meetingIdOf(runtime.root, dir) : null),
     readInfo: id => readMeetingInfo(runtime.root, id),
     writeInfo: (id, patch) => writeMeetingInfo(runtime.root, id, patch),
     search: query => searchMeetings({ root: runtime.root, ids: listMeetingIds(runtime.root), query }),
     facets: () => meetingFacets(runtime.root, listMeetingIds(runtime.root)),
+    /** Copy minutes into the user's notes folder when one is configured. */
+    exportMinutes: (id, ids) => {
+      const dir = typeof runtime.settings.minutesDir === 'string' ? runtime.settings.minutesDir : ''
+      if (!dir) return { dir: '', exported: [], skipped: ids ?? [id] }
+      return exportAllMinutes({
+        root: runtime.root,
+        dir,
+        ids: ids ?? (id ? [id] : undefined),
+        listIds: () => listMeetingIds(runtime.root),
+      })
+    },
+    exportOneMinutes: id => {
+      const dir = typeof runtime.settings.minutesDir === 'string' ? runtime.settings.minutesDir : ''
+      if (!dir) return null
+      try {
+        return exportMinutes({ root: runtime.root, id, dir })
+      } catch (error) {
+        console.error(`[engine] minutes export failed for ${id}:`, error.message)
+        return null
+      }
+    },
     files: MEETING_FILES,
   }
 

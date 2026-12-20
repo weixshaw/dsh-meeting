@@ -29,6 +29,7 @@ const TESTS = [
   { name: 'meeting-paths', file: 'test-meeting-paths.mjs' },
   { name: 'meeting-info', file: 'test-meeting-info.mjs' },
   { name: 'meeting-turns', file: 'test-meeting-turns.mjs' },
+  { name: 'minutes-export', file: 'test-minutes-export.mjs' },
   { name: 'meeting-work', file: 'test-meeting-work.mjs' },
   { name: 'persistence-merge', file: 'test-persistence-merge.js' },
   { name: 'docs', file: 'test-docs.mjs' },

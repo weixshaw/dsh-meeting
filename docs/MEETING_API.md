@@ -26,6 +26,13 @@ through the engine and replaced atomically:
 - `project` and `tag` filter on exact values (`tag` ignoring case); `from`/`to` are `YYYY-MM-DD` ISO days compared against `startedAt`.
 - → `{ meetings: Hit[], facets: { projects: string[], tags: string[] } }`, `Hit = Summary & { matches: number, snippet: string|null }`, newest first, at most `limit` (1-200, default 50). `snippet` is the first caption containing `q` with about 40 characters on each side. `facets` lists the distinct projects and tags across all saved meetings for the filter controls. A request without any filter lists meetings without hit counts.
 
+## Minutes folder and classification
+
+| Route | Shape |
+|---|---|
+| `POST /minutes/export` | body `{ ids?: string[] }` → `{ dir, exported: [{id, path}], skipped: string[] }`; every meeting with minutes, or only `ids`. 400 `no-minutes-dir` when `minutesDir` is unset. Also run by the engine itself after `/minutes/generated` and after `/meetings/info` changes a filed meeting |
+| `POST /meetings/info` | Same body and answer as `PATCH`; the host's classifier uses it. `classified: true` is set by the classifier and returned in `summary.info.classified` |
+
 ## Import
 
 The page streams an uploaded audio file over `/ingest` as 16 kHz PCM16 frames after `POST /start`, first sending the control frame `{type: 'meta', name}`; the engine records `name` as `importedFrom` in `meta.json`, which `meetingSummary` returns, and the library shows it as an 导入 badge. Nothing else differs from a microphone recording.

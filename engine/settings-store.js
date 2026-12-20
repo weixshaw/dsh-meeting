@@ -127,6 +127,14 @@ export function normalizeBaseUrl(value, fallback) {
 }
 
 /** An unknown engine keeps the local default rather than a server that was never configured. */
+/** An absolute directory path, or '' when the value is blank or relative. */
+const normalizeAbsoluteDir = (value, fallback) => {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  return trimmed.startsWith('/') ? trimmed.slice(0, 1024) : fallback
+}
+
 const normalizeAsrEngine = value => (ASR_ENGINES.includes(value) ? value : DEFAULT_SETTINGS.asrEngine)
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -218,6 +226,8 @@ function normalizeValues(stored, platform = process.platform) {
     asrModel: normalizeModel(merged.asrModel, defaults.asrModel),
     asrTimeoutSeconds: normalizeInteger(merged.asrTimeoutSeconds, defaults.asrTimeoutSeconds, 5, 600),
     autoDiarize: normalizeBoolean(merged.autoDiarize, defaults.autoDiarize),
+    minutesDir: normalizeAbsoluteDir(merged.minutesDir, defaults.minutesDir),
+    autoClassify: normalizeBoolean(merged.autoClassify, defaults.autoClassify),
   }
 }
 

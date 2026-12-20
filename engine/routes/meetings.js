@@ -97,7 +97,8 @@ export const meetingRoutes = [
     },
   },
   {
-    method: 'PATCH',
+    // PATCH from the page, POST from the host's classifier; both carry the same body.
+    method: '*',
     pattern: '/meetings/info',
     handler: (ctx, req, res) => {
       readJsonBody(req, res, payload => {
@@ -109,6 +110,8 @@ export const meetingRoutes = [
         if (ctx.meetingWork.isBusy(dir)) return sendJson(req, res, 409, { error: 'meeting-busy' })
         const { id: _ignored, ...patch } = payload
         const info = ctx.store.writeInfo(id, patch)
+        // A renamed or re-filed meeting moves its copy in the notes folder too.
+        ctx.store.exportOneMinutes(id)
         console.log(`[engine] meeting info updated: ${id}`)
         return sendJson(req, res, 200, { ok: true, info })
       })
