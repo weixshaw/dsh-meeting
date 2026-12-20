@@ -223,6 +223,8 @@ function onIngestFrame(socket, data, isBinary, trackInfo = { legacy: true, track
     try {
       const message = JSON.parse(data.toString())
       if (message.type === 'stop') void runtime.capture.stop()
+      // An import names its file before streaming; the meeting remembers it.
+      if (message.type === 'meta' && typeof message.name === 'string') runtime.capture.noteImport(message.name)
       if (message.type === 'start') runtime.capture.start()
       if (message.type === 'stats') {
         state.clientStats = message

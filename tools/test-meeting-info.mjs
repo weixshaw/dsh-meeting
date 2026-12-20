@@ -79,6 +79,13 @@ try {
   assert.equal(meetingSummary(root, '20260101-090000').title, '周会纪要')
   assert.equal(meetingSummary(root, '20260102-100000').title, '二月复盘', 'the user title outranks the minutes heading')
   assert.deepEqual(meetingSummary(root, '20260102-100000').info.tags, ['review', 'Q1'])
+  // An import names its file in meta.json; the library shows it as a badge.
+  assert.equal(meetingSummary(root, '20260102-100000').importedFrom, null, 'a live recording has no source file')
+  writeFileSync(
+    join(b, MEETING_FILES.meta),
+    JSON.stringify({ startedAt: '2026-01-02T10:00:00.000Z', importedFrom: 'memo.mp3' }),
+  )
+  assert.equal(meetingSummary(root, '20260102-100000').importedFrom, 'memo.mp3')
 
   // A partial patch changes only what it names, and stamps updatedAt.
   const written = writeMeetingInfo(root, '20260101-090000', {

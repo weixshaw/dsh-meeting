@@ -599,47 +599,13 @@ try {
   const recutText = textOf(tree)
   assert.ok(recutText.includes('Re-cut first line'), 'opening the re-cut loads its own transcript')
   assert.ok(recutText.includes('openOriginal'), 'the re-cut offers the original')
-  // A saved meeting is a meeting too: refine is offered and names its id.
-  assert.ok(recutText.includes('refine'), 'a saved meeting offers refine')
+  // The bar stays simple: no refine (a second pass) and no re-cut button. Both
+  // remain engine features; the reader has separation and turn grouping instead.
+  const barKeys = buttons(tree)
+    .map(item => item.props?.key)
+    .filter(Boolean)
+  assert.ok(!barKeys.includes('refine') && !barKeys.includes('recut'), 'refine and re-cut are not offered in the bar')
   assert.ok(recutText.includes('start'), 'the recorder stays available while a saved meeting is open')
-  click(tree, 'refine')
-  await new Promise(resolve => setTimeout(resolve, 30))
-  const refineRequest = fetchBodies.find(call => call.path === '/refine')
-  assert.ok(refineRequest, 'the refine button posts a request')
-  assert.equal(JSON.parse(refineRequest.body).id, recutId, 'the refine request names the saved meeting')
-
-  // An action that cannot run keeps its slot, disabled with the reason on hover
-  // and for assistive technology; activating it anyway says the reason once.
-  // Refinement is gated by the `refine` setting /state reports (not by a Whisper file).
-  engineState.refine = false
-  tree = render()
-  await settle()
-  tree = render()
-  const refineButton = buttons(tree).find(item => item.props?.key === 'refine')
-  assert.ok(refineButton, 'the refine slot survives a disabled setting')
-  assert.equal(refineButton.props['aria-disabled'], 'true', 'the refine slot is disabled')
-  assert.equal(refineButton.props.title, 'reasonRefineOff', 'the disabled slot explains itself')
-  assert.ok(refineButton.props['aria-describedby'], 'the disabled slot points at its reason')
-  const described = refineButton.children.find(
-    child => child && child.props?.id === refineButton.props['aria-describedby'],
-  )
-  assert.equal(textOf(described).trim(), 'reasonRefineOff', 'the described reason is rendered for screen readers')
-  const refinePostsBefore = fetchBodies.filter(call => call.path === '/refine').length
-  assert.equal(typeof refineButton.props.onClick, 'function', 'a disabled slot still listens, to explain itself')
-  refineButton.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) }, target: {} })
-  await new Promise(resolve => setTimeout(resolve, 30))
-  tree = render()
-  assert.equal(
-    fetchBodies.filter(call => call.path === '/refine').length,
-    refinePostsBefore,
-    'explaining a blocked action posts nothing',
-  )
-  const blockedNotice = []
-  walk(tree, node => {
-    if (node.type === 'span' && node.props?.key === 'blockedAction') blockedNotice.push(textOf(node).trim())
-  })
-  assert.deepEqual(blockedNotice, ['reasonRefineOff ×'], 'a disabled control says its reason once on the notice board')
-  engineState.refine = true
 
   // Minutes requested while viewing the re-cut must name the re-cut, not the
   // original meeting, or the host writes the wrong directory.
@@ -920,10 +886,27 @@ try {
     'the editor closes after saving',
   )
 
-  // The settings dialog opens on the recognition tab: both engines, the
-  // engine-reported status, and the refinement group beneath.
+  // The settings dialog opens on the general page: the engine block, minutes
+  // (with the model select from the DSH catalogue) and translation targets —
+  // and nothing else until "more" is asked for.
   click(tree, 'settings')
   tree = render()
+  const generalText = textOf(tree)
+  assert.ok(generalText.includes('tabGeneral'), 'settings open on the general page')
+  assert.ok(
+    generalText.includes('engineSection') &&
+      generalText.includes('minutesSection') &&
+      generalText.includes('translateSection'),
+    'the general page holds the engine, minutes and translation targets',
+  )
+  assert.ok(generalText.includes('minutesModel'), 'the minutes model is chosen on the general page')
+  assert.ok(
+    !generalText.includes('refineSection') && !generalText.includes('advancedGroup'),
+    'refinement and advanced items are not on the general page',
+  )
+  click(tree, 'tabRecognitionAdvanced')
+  tree = render()
+  assert.ok(textOf(tree).includes('refineSection'), 'the advanced recognition page holds the refinement group')
   await settle()
   tree = render()
   const recognitionText = textOf(tree)
@@ -1573,77 +1556,9 @@ try {
   assert.equal(settingsPayload.overlayEnabled, true, 'checking posts the opt-in setting')
   assert.ok(textOf(tree).includes('overlayOn'), 'the footer reflects the re-enabled overlay')
 
-  // A re-cut acknowledges only when the whole job ends. The click still has to
-  // show the busy label immediately and keep a second click from queuing another
-  // request while the first POST is unanswered.
-  let releaseRecut
-  heldRecut = {
-    promise: new Promise(resolve => {
-      releaseRecut = resolve
-    }),
-    payload: { available: false, reason: 'no-model' },
-  }
-  tree = render()
-  await settle()
-  tree = render()
-  let recutButton = buttons(tree).find(item => item.props?.key === 'recut')
-  assert.ok(recutButton, 'the re-cut button is rendered')
-  assert.equal(typeof recutButton.props.onClick, 'function', 'the re-cut button starts clickable')
-  const beforeRecutCalls = fetchCalls.filter(call => call === 'POST /recut').length
-  const startRecut = recutButton.props.onClick
-  startRecut()
-  startRecut()
-  tree = render()
-  await settle()
-  tree = render()
-  recutButton = buttons(tree).find(item => item.props?.key === 'recut')
-  assert.ok(textOf(recutButton).trim().startsWith('recutting'), 'the busy label shows before the engine answers')
-  assert.equal(recutButton.props['aria-disabled'], 'true', 'the re-cut button locks while the POST is in flight')
-  // A busy button keeps an onClick that only explains why it is blocked.
-  if (typeof recutButton.props.onClick === 'function') recutButton.props.onClick({ stopPropagation() {} })
-  assert.ok(
-    !fetchCalls.slice(-1)[0]?.includes('POST /recut') ||
-      fetchCalls.filter(call => call === 'POST /recut').length === beforeRecutCalls + 1,
-    'a busy re-cut button does not start another request',
-  )
-  assert.equal(
-    fetchCalls.filter(call => call === 'POST /recut').length - beforeRecutCalls,
-    1,
-    'a double click queues only one re-cut request',
-  )
-  releaseRecut()
-  heldRecut = null
-  await new Promise(resolve => setTimeout(resolve, 30))
-  tree = render()
-  await settle()
-  tree = render()
-  recutButton = buttons(tree).find(item => item.props?.key === 'recut')
-  assert.equal(typeof recutButton.props.onClick, 'function', 'the re-cut button unlocks after the answer')
-
-  // A successful re-cut may report that some original AI edits could not be
-  // projected; the status strip explains that the original still has them.
-  heldRecut = {
-    promise: Promise.resolve(),
-    payload: {
-      available: true,
-      ok: true,
-      id: recutId,
-      captions: 1,
-      seconds: 1,
-      aiCorrections: { source: 2, carried: 1, missed: 1 },
-    },
-  }
-  tree = render()
-  await settle()
-  tree = render()
-  recutButton = buttons(tree).find(item => item.props?.key === 'recut')
-  recutButton.props.onClick()
-  await new Promise(resolve => setTimeout(resolve, 30))
-  tree = render()
-  await settle()
-  tree = render()
-  assert.ok(textOf(tree).includes('recutAiMissed'), 'partially carried AI corrections are reported')
-  heldRecut = null
+  // The re-cut button is gone from the bar (see above); its engine route and the
+  // AI-correction carry it reports stay covered by the engine-side tests.
+  assert.ok(!buttons(tree).some(item => item.props?.key === 'recut'), 'no re-cut button in the bar')
 
   // ── the transcript tab reads as a dialogue when the engine reports turns ──
   engineState.turns = [
@@ -1761,6 +1676,76 @@ try {
     'an engine without turns falls back to caption rows',
   )
 
+  // ── importing a recording: decoded here, streamed to /ingest like a microphone ──
+  const importFrames = []
+  let importSocketUrl = null
+  globalThis.WebSocket = class {
+    constructor(url) {
+      importSocketUrl = url
+      this.bufferedAmount = 0
+      setTimeout(() => this.onopen && this.onopen(), 0)
+    }
+    send(data) {
+      importFrames.push(typeof data === 'string' ? JSON.parse(data) : data.byteLength)
+    }
+    close() {}
+  }
+  globalThis.window.AudioContext = class {
+    async decodeAudioData() {
+      return { duration: 3 }
+    }
+    async close() {}
+  }
+  globalThis.window.OfflineAudioContext = class {
+    constructor(channels, length, rate) {
+      this.length = length
+      this.rate = rate
+    }
+    createBufferSource() {
+      return { connect() {}, start() {} }
+    }
+    async startRendering() {
+      return { getChannelData: () => new Float32Array(this.length) }
+    }
+  }
+  const importInput = controls(tree, node => node.props?.type === 'file')[0]
+  assert.ok(importInput, 'the masthead offers an import when not recording')
+  const startsBefore = fetchCalls.filter(call => call === 'POST /start').length
+  importInput.props.onChange({
+    target: { files: [{ name: 'memo.mp3', arrayBuffer: async () => new ArrayBuffer(16) }], value: 'x' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  await settle()
+  tree = render()
+  assert.equal(
+    fetchCalls.filter(call => call === 'POST /start').length,
+    startsBefore + 1,
+    'an import starts a meeting first',
+  )
+  assert.ok(
+    importSocketUrl && importSocketUrl.includes('/ingest?token='),
+    'the audio streams over the ingest socket with the token',
+  )
+  assert.deepEqual(
+    importFrames[0],
+    { type: 'meta', name: 'memo.mp3' },
+    'the file name travels first, for the meeting metadata',
+  )
+  assert.deepEqual(
+    importFrames.slice(1, -1),
+    [32000, 32000, 32000],
+    'three seconds of 16 kHz PCM16, one second per frame',
+  )
+  assert.deepEqual(importFrames.at(-1), { type: 'stop' }, 'the import stops the meeting when the audio ends')
+  assert.equal(
+    controls(tree, node => node.props?.type === 'file').length,
+    0,
+    'no second import is offered while one is streaming',
+  )
+  globalThis.WebSocket = undefined
+  delete globalThis.window.AudioContext
+  delete globalThis.window.OfflineAudioContext
+
   console.log('client render: all assertions passed')
 } catch (error) {
   failure = error
@@ -1781,6 +1766,12 @@ try {
 if (failure) {
   console.error('client render: FAILED')
   console.error(failure.message)
+  console.error(
+    String(failure.stack || '')
+      .split('\n')
+      .slice(1, 4)
+      .join('\n'),
+  )
   process.exit(1)
 }
 process.exit(0)

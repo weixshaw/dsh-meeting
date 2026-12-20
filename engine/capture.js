@@ -85,6 +85,13 @@ export function createCapture(runtime) {
   let stopping = null
   /** The recogniser's configuration key; a settings change rebuilds it on the next caption. */
   let recognizerKey = ''
+  /** The file an import streams from, kept for meta.json; null for a live recording. */
+  let importName = null
+
+  /** An import names its source file; it is written into the meeting's meta.json. */
+  service.noteImport = name => {
+    importName = String(name).trim().slice(0, 200) || null
+  }
 
   /** Queue one segment; captions land in the order the VAD produced them. */
   function submit(segment) {
@@ -248,6 +255,8 @@ export function createCapture(runtime) {
           captions: state.captions.length,
           language: runtime.language,
           models: runtime.models,
+          // Set when the audio was an uploaded file rather than a microphone.
+          ...(importName ? { importedFrom: importName } : {}),
         },
         null,
         2,
@@ -265,6 +274,7 @@ export function createCapture(runtime) {
       )
     }
     state.status = 'idle'
+    importName = null
     runtime.voiceprints?.resetLive()
     // The only window in which the host may still fill gaps on its own. It is
     // bounded, and it is not re-opened by a restart: a restored meeting has no

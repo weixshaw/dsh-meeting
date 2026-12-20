@@ -262,6 +262,8 @@ export function meetingSummary(root, id) {
     // A re-cut is addressed as its own meeting (id `<original>/recut`) and keeps
     // its own transcript, speakers, translations and minutes.
     recutOf: meta.recutOf ?? null,
+    // The file an import streamed from, for the library's badge.
+    importedFrom: typeof meta.importedFrom === 'string' ? meta.importedFrom : null,
     recutId,
   }
 }

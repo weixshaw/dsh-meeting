@@ -1766,6 +1766,7 @@ window.__ModuleLoader__.load({
       if (item.refined) badges.push([t('badgeRefined')])
       if (item.recutId || item.recutOf) badges.push([t('badgeRecut')])
       if (item.diarization) badges.push([t('badgeSpeaker')])
+      if (item.importedFrom) badges.push([t('badgeImported'), item.importedFrom])
       if (item.translated === true) badges.push([t('badgeTranslated')])
       const tags = Array.isArray(info.tags) ? info.tags : []
       return h(
@@ -2341,48 +2342,10 @@ window.__ModuleLoader__.load({
             }),
           )
         }
-        // Refinement is gated by its setting (`refine`, reported by /state) and by
-        // every other job that writes the same transcript.
-        const refineReason = recording
-          ? t('reasonRecording')
-          : state.refining
-            ? t('reasonRefining')
-            : state.diarizing
-              ? t('reasonDiarizing')
-              : recutting
-                ? t('reasonRecutting')
-                : state.refine === false
-                  ? t('reasonRefineOff')
-                  : captions.length === 0
-                    ? t('reasonNoCaptions')
-                    : null
-        buttons.push(
-          btn(t('refine'), onRefine, {
-            key: 'refine',
-            disabled: refineReason !== null,
-            reason: refineReason,
-            title: t('refineHint'),
-          }),
-        )
-        // A re-cut reads the saved recording and writes the meeting's recut/
-        // child, so it only makes sense once the recording has stopped.
-        const recutReason = recording
-          ? t('reasonRecording')
-          : recutting
-            ? t('reasonRecutting')
-            : state.diarizing
-              ? t('reasonDiarizing')
-              : state.refining
-                ? t('reasonRefining')
-                : null
-        buttons.push(
-          btn(recutting ? t('recutting') : hasRecut ? t('recut') : t('recutCreate'), onRecut, {
-            key: 'recut',
-            disabled: recutReason !== null,
-            reason: recutReason,
-            title: t('recutHint'),
-          }),
-        )
+        // 精修 (a second recognition pass) and 精切 (re-segmentation) stay engine
+        // features but are not offered here: with automatic separation and
+        // turn grouping the record reads right without them, and two more
+        // buttons with near-identical names only made the bar harder to read.
         // Retranslation is manual by design: it is the only way a finished
         // meeting gains a language added later, or gets a better pass.
         const retranslateReason = retranslateActive
@@ -2635,6 +2598,8 @@ window.__ModuleLoader__.load({
       onBlocked,
       onOpenSettings,
       settingsButtonRef,
+      importProgress,
+      onImport,
     }) {
       const blocked = recording ? stopReason !== null : startReason !== null
       const reason = blocked ? (recording ? stopReason : startReason) : null
@@ -2711,6 +2676,46 @@ window.__ModuleLoader__.load({
             },
             title,
           ),
+          // An imported recording goes through the same pipeline as the microphone;
+          // while one streams in, the masthead says so instead of offering Start.
+          importProgress
+            ? h(
+                'span',
+                { style: { ...label2(), marginRight: space.sm } },
+                t('importing', {
+                  name: importProgress.name,
+                  pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
+                }),
+              )
+            : recording
+              ? null
+              : h(
+                  'label',
+                  {
+                    className: 'dshm-btn',
+                    title: t('importHint'),
+                    style: {
+                      ...btnSecondary(),
+                      height: 32,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                      marginRight: space.sm,
+                    },
+                  },
+                  t('importAudio'),
+                  h('input', {
+                    type: 'file',
+                    accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
+                    style: { display: 'none' },
+                    'aria-label': t('importAudio'),
+                    onChange: event => {
+                      const file = event.target.files && event.target.files[0]
+                      event.target.value = ''
+                      if (file && onImport) void onImport(file)
+                    },
+                  }),
+                ),
           h(
             'button',
             {
@@ -2831,7 +2836,7 @@ window.__ModuleLoader__.load({
       onTestRecognition,
     }) {
       const tabs = [
-        ['recognition', t('tabRecognition')],
+        ['general', t('tabGeneral')],
         ['models', t('tabModels')],
         ['minutes', t('tabMinutes')],
         ['translate', t('tabTranslate')],
@@ -2839,6 +2844,7 @@ window.__ModuleLoader__.load({
         ['speakers', t('tabSpeakers')],
         ['overlay', t('tabOverlay')],
         ['audio', t('tabAudio')],
+        ['recognition', t('tabRecognitionAdvanced')],
       ]
       return h(
         'div',
@@ -2936,15 +2942,27 @@ window.__ModuleLoader__.load({
                 lineHeight: 1.55,
               },
             },
-            settingsTab === 'recognition'
-              ? h(SettingsRecognition, {
+            settingsTab === 'general'
+              ? h(SettingsGeneral, {
                   t,
                   settings,
                   state,
                   onPatch,
                   recognitionTest,
                   onTestRecognition,
+                  targets,
+                  onToggleTarget,
+                  onSelectTab,
                 })
+              : null,
+            settingsTab === 'recognition'
+              ? h(
+                  React.Fragment,
+                  null,
+                  h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+                  // The second half of the engine page lives only here.
+                  h(SettingsRecognitionMore, { t, settings, onPatch }),
+                )
               : null,
             settingsTab === 'models'
               ? h(SettingsModels, { t, settings, state, onPatch, downloadNote, onDownload, modelInstalled })
@@ -3198,6 +3216,13 @@ window.__ModuleLoader__.load({
                 : null,
             )
           : null,
+      )
+    }
+    /** 精修与高级识别项：常规页不显示，只在高级设置里出现。 */
+    function SettingsRecognitionMore({ t, settings, onPatch }) {
+      return h(
+        React.Fragment,
+        null,
         section(t('refineSection')),
         toggleRow(t('refineLabel'), settings.refine === true, value => void onPatch({ refine: value })),
         h('div', { style: { ...label2(), marginLeft: space.xl, marginBottom: space.sm } }, t('refineSettingHint')),
@@ -3307,6 +3332,143 @@ window.__ModuleLoader__.load({
     }
 
     /** The minutes tab: auto-generation, language, model and the extra prompt. */
+    /**
+     * Import a recorded audio file as a meeting.
+     *
+     * The page decodes and resamples it to 16 kHz mono with Web Audio, starts a
+     * meeting and streams the samples over `/ingest` exactly as the microphone
+     * worklet does, so recognition, separation, dialogue and minutes are the
+     * same code. Streaming is faster than real time; back-pressure comes from
+     * the socket's buffer.
+     */
+    function useImport(t, startMeeting, onError) {
+      const [progress, setProgress] = React.useState(null)
+      const run = async file => {
+        try {
+          const AudioContextClass = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
+          const Offline = typeof window !== 'undefined' && window.OfflineAudioContext
+          if (!AudioContextClass || !Offline) throw new Error('this page cannot decode audio')
+          setProgress({ name: file.name, sent: 0, total: 1 })
+          const context = new AudioContextClass()
+          let samples
+          try {
+            const decoded = await context.decodeAudioData(await file.arrayBuffer())
+            const offline = new Offline(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000)
+            const source = offline.createBufferSource()
+            source.buffer = decoded
+            source.connect(offline.destination)
+            source.start(0)
+            samples = (await offline.startRendering()).getChannelData(0)
+          } finally {
+            void context.close()
+          }
+          await startMeeting()
+          const token = await getEngineToken()
+          const socket = new WebSocket(`${WS_ORIGIN}/ingest?token=${encodeURIComponent(token)}`)
+          await new Promise((resolve, reject) => {
+            socket.onopen = resolve
+            socket.onerror = () => reject(new Error('the engine refused the audio stream'))
+          })
+          socket.send(JSON.stringify({ type: 'meta', name: file.name }))
+          const chunk = 16000 // one second per frame
+          const bytes = new Int16Array(chunk)
+          for (let at = 0; at < samples.length; at += chunk) {
+            const slice = samples.subarray(at, Math.min(samples.length, at + chunk))
+            for (let i = 0; i < slice.length; i++) {
+              bytes[i] = Math.max(-32768, Math.min(32767, Math.round(slice[i] * 32767)))
+            }
+            socket.send(bytes.buffer.slice(0, slice.length * 2))
+            while (socket.bufferedAmount > 4 << 20) await new Promise(resolve => setTimeout(resolve, 20))
+            if ((at / chunk) % 10 === 0) setProgress({ name: file.name, sent: at, total: samples.length })
+            await new Promise(resolve => setTimeout(resolve, 0))
+          }
+          setProgress({ name: file.name, sent: samples.length, total: samples.length })
+          socket.send(JSON.stringify({ type: 'stop' }))
+          await new Promise(resolve => setTimeout(resolve, 300))
+          socket.close()
+          setProgress(null)
+        } catch (error) {
+          setProgress(null)
+          try {
+            await postControl('/stop')
+          } catch {}
+          onError(t('importFailed', { reason: String((error && error.message) || error) }))
+        }
+      }
+      return { progress, run }
+    }
+
+    /** 常规页：识别引擎、纪要、翻译目标。其余都在高级里。 */
+    function SettingsGeneral({
+      t,
+      settings,
+      state,
+      onPatch,
+      recognitionTest,
+      onTestRecognition,
+      targets,
+      onToggleTarget,
+      onSelectTab,
+    }) {
+      return h(
+        React.Fragment,
+        null,
+        h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dshm-btn',
+            onClick: () => onSelectTab('recognition'),
+            style: { ...textButton(), color: COLORS.link, marginBottom: space.md },
+          },
+          t('moreRecognition'),
+        ),
+        section(t('minutesSection')),
+        toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
+          margin: `${space.sm}px 0`,
+        }),
+        state.llmRoutes && state.llmRoutes.length > 0
+          ? settingRow(
+              t('minutesModel'),
+              modelSelect({
+                t,
+                value: settings.minutesModel || 'auto',
+                settingKey: 'minutesModel',
+                routes: state.llmRoutes,
+                onPatch,
+              }),
+            )
+          : null,
+        section(t('translateSection')),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: `${space.sm}px 0` } },
+          ...LANGS.map(lang => {
+            const on = targets.includes(lang.code)
+            return h(
+              'button',
+              {
+                key: lang.code,
+                type: 'button',
+                'aria-pressed': on ? 'true' : 'false',
+                onClick: () => onToggleTarget(lang.code),
+                className: 'dshm-btn',
+                style: {
+                  ...chip(on ? 'accent' : 'idle'),
+                  cursor: 'pointer',
+                  font: 'inherit',
+                  height: 24,
+                  padding: '0 10px',
+                },
+              },
+              lang.name,
+            )
+          }),
+        ),
+      )
+    }
+
     function SettingsMinutes({ t, settings, state, onPatch }) {
       return h(
         React.Fragment,
@@ -5055,7 +5217,7 @@ window.__ModuleLoader__.load({
     function usePanel(t, state) {
       const [showSettings, setShowSettings] = React.useState(false)
       // Recognition is the first tab and the one this fork is about.
-      const [settingsTab, setSettingsTab] = React.useState('recognition')
+      const [settingsTab, setSettingsTab] = React.useState('general')
       const [downloadNote, setDownloadNote] = React.useState(null)
 
       const downloadPart = async part => {
@@ -5227,6 +5389,10 @@ window.__ModuleLoader__.load({
         book.setViewing(null)
         setTab('transcript')
       }
+      // An uploaded recording: decoded here, streamed to the engine like a microphone.
+      const importer = useImport(t, startMeeting, message =>
+        noticeBoard.push(eventNotice('importNotice', message, 'error')),
+      )
       const stopMeeting = () => {
         noticeBoard.clear('startNotice')
         void control('stop')
@@ -5633,6 +5799,8 @@ window.__ModuleLoader__.load({
         missingTranslations,
         startMeeting,
         stopMeeting,
+        importProgress: importer.progress,
+        importAudio: importer.run,
         startReason,
         stopReason,
         notices: noticeView.notices,
@@ -5685,6 +5853,8 @@ window.__ModuleLoader__.load({
         retranslateActive,
         startMeeting,
         stopMeeting,
+        importProgress,
+        importAudio,
         startReason,
         stopReason,
         notices,
@@ -5923,6 +6093,8 @@ window.__ModuleLoader__.load({
           onSetShowRefined: view.setShowRefined,
           onStart: startMeeting,
           onStop: stopMeeting,
+          importProgress,
+          onImport: importAudio,
           startReason,
           stopReason,
           onBlocked: reportBlocked,

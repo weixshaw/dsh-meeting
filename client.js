@@ -524,6 +524,16 @@
       searchClear: '清除搜索',
       settings: '设置',
       tabRecognition: '识别',
+      tabGeneral: '常规',
+      tabRecognitionAdvanced: '识别（高级）',
+      moreRecognition: '更多识别选项…',
+      minutesSection: '纪要',
+      translateSection: '翻译目标',
+      importAudio: '导入录音',
+      importHint: '选择一个音频文件（mp3 / m4a / wav 等），解码后和麦克风录音走同一套流程',
+      importing: '导入中 {name} · {pct}%',
+      importFailed: '导入失败：{reason}',
+      badgeImported: '导入',
       tabModels: '模型',
       tabMinutes: '纪要',
       tabTranslate: '翻译',
@@ -890,6 +900,17 @@
       searchClear: 'Clear search',
       settings: 'Settings',
       tabRecognition: 'Recognition',
+      tabGeneral: 'General',
+      tabRecognitionAdvanced: 'Recognition (advanced)',
+      moreRecognition: 'More recognition options…',
+      minutesSection: 'Minutes',
+      translateSection: 'Translation targets',
+      importAudio: 'Import recording',
+      importHint:
+        'Pick an audio file (mp3 / m4a / wav …); it is decoded here and goes through the same pipeline as a microphone recording',
+      importing: 'Importing {name} · {pct}%',
+      importFailed: 'Import failed: {reason}',
+      badgeImported: 'Imported',
       tabModels: 'Models',
       tabMinutes: 'Minutes',
       tabTranslate: 'Translation',
@@ -1261,6 +1282,16 @@
       searchClear: '検索をクリア',
       settings: '設定',
       tabRecognition: '認識',
+      tabGeneral: '一般',
+      tabRecognitionAdvanced: '認識（上級）',
+      moreRecognition: '認識の詳細設定…',
+      minutesSection: '議事録',
+      translateSection: '翻訳先',
+      importAudio: '録音を読み込む',
+      importHint: '音声ファイル（mp3 / m4a / wav など）を選ぶと、ここでデコードしてマイク録音と同じ流れで処理します',
+      importing: '読み込み中 {name} · {pct}%',
+      importFailed: '読み込みに失敗：{reason}',
+      badgeImported: '読み込み',
       tabModels: 'モデル',
       tabMinutes: '議事録',
       tabTranslate: '翻訳',
@@ -3719,6 +3750,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         if (item.refined) badges.push([t('badgeRefined')])
         if (item.recutId || item.recutOf) badges.push([t('badgeRecut')])
         if (item.diarization) badges.push([t('badgeSpeaker')])
+        if (item.importedFrom) badges.push([t('badgeImported'), item.importedFrom])
         if (item.translated === true) badges.push([t('badgeTranslated')])
         const tags = Array.isArray(info.tags) ? info.tags : []
         return h(
@@ -4274,44 +4306,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               }),
             )
           }
-          const refineReason = recording
-            ? t('reasonRecording')
-            : state.refining
-              ? t('reasonRefining')
-              : state.diarizing
-                ? t('reasonDiarizing')
-                : recutting
-                  ? t('reasonRecutting')
-                  : state.refine === false
-                    ? t('reasonRefineOff')
-                    : captions.length === 0
-                      ? t('reasonNoCaptions')
-                      : null
-          buttons.push(
-            btn(t('refine'), onRefine, {
-              key: 'refine',
-              disabled: refineReason !== null,
-              reason: refineReason,
-              title: t('refineHint'),
-            }),
-          )
-          const recutReason = recording
-            ? t('reasonRecording')
-            : recutting
-              ? t('reasonRecutting')
-              : state.diarizing
-                ? t('reasonDiarizing')
-                : state.refining
-                  ? t('reasonRefining')
-                  : null
-          buttons.push(
-            btn(recutting ? t('recutting') : hasRecut ? t('recut') : t('recutCreate'), onRecut, {
-              key: 'recut',
-              disabled: recutReason !== null,
-              reason: recutReason,
-              title: t('recutHint'),
-            }),
-          )
           const retranslateReason = retranslateActive
             ? t('retranslateAlready')
             : recording
@@ -4539,6 +4533,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onBlocked,
         onOpenSettings,
         settingsButtonRef,
+        importProgress,
+        onImport,
       }) {
         const blocked = recording ? stopReason !== null : startReason !== null
         const reason = blocked ? (recording ? stopReason : startReason) : null
@@ -4620,6 +4616,46 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               },
               title,
             ),
+            // An imported recording goes through the same pipeline as the microphone;
+            // while one streams in, the masthead says so instead of offering Start.
+            importProgress
+              ? h(
+                  'span',
+                  { style: { ...label22(), marginRight: space2.sm } },
+                  t('importing', {
+                    name: importProgress.name,
+                    pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
+                  }),
+                )
+              : recording
+                ? null
+                : h(
+                    'label',
+                    {
+                      className: 'dshm-btn',
+                      title: t('importHint'),
+                      style: {
+                        ...btnSecondary2(),
+                        height: 32,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        cursor: 'pointer',
+                        marginRight: space2.sm,
+                      },
+                    },
+                    t('importAudio'),
+                    h('input', {
+                      type: 'file',
+                      accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
+                      style: { display: 'none' },
+                      'aria-label': t('importAudio'),
+                      onChange: event => {
+                        const file = event.target.files && event.target.files[0]
+                        event.target.value = ''
+                        if (file && onImport) void onImport(file)
+                      },
+                    }),
+                  ),
             h(
               'button',
               {
@@ -4736,7 +4772,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onTestRecognition,
       }) {
         const tabs = [
-          ['recognition', t('tabRecognition')],
+          ['general', t('tabGeneral')],
           ['models', t('tabModels')],
           ['minutes', t('tabMinutes')],
           ['translate', t('tabTranslate')],
@@ -4744,6 +4780,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ['speakers', t('tabSpeakers')],
           ['overlay', t('tabOverlay')],
           ['audio', t('tabAudio')],
+          ['recognition', t('tabRecognitionAdvanced')],
         ]
         return h(
           'div',
@@ -4841,15 +4878,27 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   lineHeight: 1.55,
                 },
               },
-              settingsTab === 'recognition'
-                ? h(SettingsRecognition, {
+              settingsTab === 'general'
+                ? h(SettingsGeneral, {
                     t,
                     settings,
                     state,
                     onPatch,
                     recognitionTest,
                     onTestRecognition,
+                    targets,
+                    onToggleTarget,
+                    onSelectTab,
                   })
+                : null,
+              settingsTab === 'recognition'
+                ? h(
+                    React.Fragment,
+                    null,
+                    h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+                    // The second half of the engine page lives only here.
+                    h(SettingsRecognitionMore, { t, settings, onPatch }),
+                  )
                 : null,
               settingsTab === 'models'
                 ? h(SettingsModels, { t, settings, state, onPatch, downloadNote, onDownload, modelInstalled })
@@ -5094,6 +5143,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   : null,
               )
             : null,
+        )
+      }
+      function SettingsRecognitionMore({ t, settings, onPatch }) {
+        return h(
+          React.Fragment,
+          null,
           section(t('refineSection')),
           toggleRow(t('refineLabel'), settings.refine === true, value => void onPatch({ refine: value })),
           h('div', { style: { ...label22(), marginLeft: space2.xl, marginBottom: space2.sm } }, t('refineSettingHint')),
@@ -5196,6 +5251,132 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 downloadNote,
               )
             : null,
+        )
+      }
+      function useImport(t, startMeeting, onError) {
+        const [progress, setProgress] = React.useState(null)
+        const run = async file => {
+          try {
+            const AudioContextClass =
+              typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
+            const Offline = typeof window !== 'undefined' && window.OfflineAudioContext
+            if (!AudioContextClass || !Offline) throw new Error('this page cannot decode audio')
+            setProgress({ name: file.name, sent: 0, total: 1 })
+            const context = new AudioContextClass()
+            let samples
+            try {
+              const decoded = await context.decodeAudioData(await file.arrayBuffer())
+              const offline = new Offline(1, Math.max(1, Math.ceil(decoded.duration * 16e3)), 16e3)
+              const source = offline.createBufferSource()
+              source.buffer = decoded
+              source.connect(offline.destination)
+              source.start(0)
+              samples = (await offline.startRendering()).getChannelData(0)
+            } finally {
+              void context.close()
+            }
+            await startMeeting()
+            const token = await getEngineToken()
+            const socket = new WebSocket(`${WS_ORIGIN}/ingest?token=${encodeURIComponent(token)}`)
+            await new Promise((resolve, reject) => {
+              socket.onopen = resolve
+              socket.onerror = () => reject(new Error('the engine refused the audio stream'))
+            })
+            socket.send(JSON.stringify({ type: 'meta', name: file.name }))
+            const chunk = 16e3
+            const bytes = new Int16Array(chunk)
+            for (let at = 0; at < samples.length; at += chunk) {
+              const slice = samples.subarray(at, Math.min(samples.length, at + chunk))
+              for (let i = 0; i < slice.length; i++) {
+                bytes[i] = Math.max(-32768, Math.min(32767, Math.round(slice[i] * 32767)))
+              }
+              socket.send(bytes.buffer.slice(0, slice.length * 2))
+              while (socket.bufferedAmount > 4 << 20) await new Promise(resolve => setTimeout(resolve, 20))
+              if ((at / chunk) % 10 === 0) setProgress({ name: file.name, sent: at, total: samples.length })
+              await new Promise(resolve => setTimeout(resolve, 0))
+            }
+            setProgress({ name: file.name, sent: samples.length, total: samples.length })
+            socket.send(JSON.stringify({ type: 'stop' }))
+            await new Promise(resolve => setTimeout(resolve, 300))
+            socket.close()
+            setProgress(null)
+          } catch (error) {
+            setProgress(null)
+            try {
+              await postControl('/stop')
+            } catch {}
+            onError(t('importFailed', { reason: String((error && error.message) || error) }))
+          }
+        }
+        return { progress, run }
+      }
+      function SettingsGeneral({
+        t,
+        settings,
+        state,
+        onPatch,
+        recognitionTest,
+        onTestRecognition,
+        targets,
+        onToggleTarget,
+        onSelectTab,
+      }) {
+        return h(
+          React.Fragment,
+          null,
+          h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              onClick: () => onSelectTab('recognition'),
+              style: { ...textButton2(), color: COLORS2.link, marginBottom: space2.md },
+            },
+            t('moreRecognition'),
+          ),
+          section(t('minutesSection')),
+          toggleRow(t('autoMinutes'), settings.autoMinutes !== false, value => void onPatch({ autoMinutes: value }), {
+            margin: `${space2.sm}px 0`,
+          }),
+          state.llmRoutes && state.llmRoutes.length > 0
+            ? settingRow(
+                t('minutesModel'),
+                modelSelect({
+                  t,
+                  value: settings.minutesModel || 'auto',
+                  settingKey: 'minutesModel',
+                  routes: state.llmRoutes,
+                  onPatch,
+                }),
+              )
+            : null,
+          section(t('translateSection')),
+          h(
+            'div',
+            { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: `${space2.sm}px 0` } },
+            ...LANGS.map(lang => {
+              const on = targets.includes(lang.code)
+              return h(
+                'button',
+                {
+                  key: lang.code,
+                  type: 'button',
+                  'aria-pressed': on ? 'true' : 'false',
+                  onClick: () => onToggleTarget(lang.code),
+                  className: 'dshm-btn',
+                  style: {
+                    ...chip2(on ? 'accent' : 'idle'),
+                    cursor: 'pointer',
+                    font: 'inherit',
+                    height: 24,
+                    padding: '0 10px',
+                  },
+                },
+                lang.name,
+              )
+            }),
+          ),
         )
       }
       function SettingsMinutes({ t, settings, state, onPatch }) {
@@ -6719,7 +6900,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       function usePanel(t, state) {
         const [showSettings, setShowSettings] = React.useState(false)
-        const [settingsTab, setSettingsTab] = React.useState('recognition')
+        const [settingsTab, setSettingsTab] = React.useState('general')
         const [downloadNote, setDownloadNote] = React.useState(null)
         const downloadPart = async part => {
           if (state.status === 'offline') {
@@ -6847,6 +7028,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           book.setViewing(null)
           setTab('transcript')
         }
+        const importer = useImport(t, startMeeting, message =>
+          noticeBoard.push(eventNotice('importNotice', message, 'error')),
+        )
         const stopMeeting = () => {
           noticeBoard.clear('startNotice')
           void control('stop')
@@ -7223,6 +7407,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           missingTranslations,
           startMeeting,
           stopMeeting,
+          importProgress: importer.progress,
+          importAudio: importer.run,
           startReason,
           stopReason,
           notices: noticeView.notices,
@@ -7272,6 +7458,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           retranslateActive,
           startMeeting,
           stopMeeting,
+          importProgress,
+          importAudio,
           startReason,
           stopReason,
           notices,
@@ -7482,6 +7670,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             onSetShowRefined: view.setShowRefined,
             onStart: startMeeting,
             onStop: stopMeeting,
+            importProgress,
+            onImport: importAudio,
             startReason,
             stopReason,
             onBlocked: reportBlocked,
