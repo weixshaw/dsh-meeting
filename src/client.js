@@ -1782,6 +1782,12 @@ window.__ModuleLoader__.load({
       return { active, rate, rateRef, toggle, cycleRate, current }
     }
 
+    /** `meetingDateLabel` gives a date and a time; the header shows both as one line. */
+    function dateLabelText(when) {
+      if (!when || typeof when === 'string') return String(when ?? '')
+      return when.fallback ? String(when.date ?? '') : [when.date, when.time].filter(Boolean).join(' ')
+    }
+
     /** The left column: the record, with its header, search, copy and a player bar. */
     function TranscriptSplitPane({
       t,
@@ -5726,7 +5732,23 @@ window.__ModuleLoader__.load({
           ? state.turns
           : []
       const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
-      const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
+      // Two columns once the panel is wide enough: the record on the left, the
+      // minutes on the right. A narrow sidebar keeps the stacked tabs. The page
+      // root (MeetingPage) carries the ref the observer watches.
+      const pageRef = React.useRef(null)
+      const [panelWidth, setPanelWidth] = React.useState(0)
+      React.useEffect(() => {
+        const node = pageRef.current
+        if (!node || typeof ResizeObserver === 'undefined') return undefined
+        const observer = new ResizeObserver(entries => {
+          for (const entry of entries) setPanelWidth(entry.contentRect.width)
+        })
+        observer.observe(node)
+        return () => observer.disconnect()
+      }, [])
+      const split = panelWidth >= 760
+      // In two columns the minutes are on screen whatever the tab says.
+      const minutes = useMinutes(t, split ? 'minutes' : tab, state, book.viewing, book.loadMeeting, noticeBoard)
       const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
       // The player bar's speed; the view reads it when it starts a clip.
       const rateRef = React.useRef(1)
@@ -6220,7 +6242,7 @@ window.__ModuleLoader__.load({
       // Event notices are scoped by their meeting; the minutes failure belongs to
       // the minutes tab, which is where it can be acted on.
       for (const event of noticeBoard.events) {
-        if (event.key === 'minutesHint' && tab !== 'minutes') continue
+        if (event.key === 'minutesHint' && tab !== 'minutes' && !split) continue
         if (event.meetingId && event.meetingId !== onScreenId) continue
         entries.push(event)
       }
@@ -6277,6 +6299,8 @@ window.__ModuleLoader__.load({
         importProgress: importer.progress,
         importAudio: importer.run,
         player,
+        pageRef,
+        split,
         titleSource,
         currentMeetingId,
         copyTranscript: view.copyTranscript,
@@ -6336,6 +6360,8 @@ window.__ModuleLoader__.load({
         importProgress,
         importAudio,
         player,
+        pageRef,
+        split,
         titleSource,
         currentMeetingId,
         copyTranscript,
@@ -6367,20 +6393,6 @@ window.__ModuleLoader__.load({
         reportBlocked,
         pushEvent,
       } = session
-      // Two columns once the panel is wide enough: the record on the left, the
-      // minutes on the right. A narrow sidebar keeps the stacked tabs.
-      const pageRef = React.useRef(null)
-      const [panelWidth, setPanelWidth] = React.useState(0)
-      React.useEffect(() => {
-        const node = pageRef.current
-        if (!node || typeof ResizeObserver === 'undefined') return undefined
-        const observer = new ResizeObserver(entries => {
-          for (const entry of entries) setPanelWidth(entry.contentRect.width)
-        })
-        observer.observe(node)
-        return () => observer.disconnect()
-      }, [])
-      const split = panelWidth >= 760
       const listRef = React.useRef(null)
       /** The masthead's Settings button, focused again when the dialog closes. */
       const settingsButtonRef = React.useRef(null)
@@ -6703,10 +6715,12 @@ window.__ModuleLoader__.load({
                   h(TranscriptSplitPane, {
                     t,
                     title: mastheadTitle,
-                    dateLabel: meetingDateLabel(
-                      titleSource?.id ?? currentMeetingId,
-                      titleSource?.startedAt ?? state.startedAt,
-                      locale,
+                    dateLabel: dateLabelText(
+                      meetingDateLabel(
+                        titleSource?.id ?? currentMeetingId,
+                        titleSource?.startedAt ?? state.startedAt,
+                        locale,
+                      ),
                     ),
                     wordCount: captions.reduce((sum, caption) => sum + String(caption.text ?? '').length, 0),
                     tags: titleSource?.info?.tags ?? [],

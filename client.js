@@ -3838,6 +3838,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const current = items[Math.min(index, Math.max(0, items.length - 1))]
         return { active, rate, rateRef, toggle, cycleRate, current }
       }
+      function dateLabelText(when) {
+        if (!when || typeof when === 'string') return String(when ?? '')
+        return when.fallback ? String(when.date ?? '') : [when.date, when.time].filter(Boolean).join(' ')
+      }
       function TranscriptSplitPane({
         t,
         title,
@@ -7450,7 +7454,19 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ? state.turns
             : []
         const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
-        const minutes = useMinutes(t, tab, state, book.viewing, book.loadMeeting, noticeBoard)
+        const pageRef = React.useRef(null)
+        const [panelWidth, setPanelWidth] = React.useState(0)
+        React.useEffect(() => {
+          const node = pageRef.current
+          if (!node || typeof ResizeObserver === 'undefined') return void 0
+          const observer = new ResizeObserver(entries2 => {
+            for (const entry of entries2) setPanelWidth(entry.contentRect.width)
+          })
+          observer.observe(node)
+          return () => observer.disconnect()
+        }, [])
+        const split = panelWidth >= 760
+        const minutes = useMinutes(t, split ? 'minutes' : tab, state, book.viewing, book.loadMeeting, noticeBoard)
         const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
         const rateRef = React.useRef(1)
         const view = useTranscriptView(t, tab, state, book.viewing, captions, setTab, rateRef)
@@ -7877,7 +7893,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           })
         }
         for (const event of noticeBoard.events) {
-          if (event.key === 'minutesHint' && tab !== 'minutes') continue
+          if (event.key === 'minutesHint' && tab !== 'minutes' && !split) continue
           if (event.meetingId && event.meetingId !== onScreenId) continue
           entries.push(event)
         }
@@ -7933,6 +7949,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           importProgress: importer.progress,
           importAudio: importer.run,
           player,
+          pageRef,
+          split,
           titleSource,
           currentMeetingId,
           copyTranscript: view.copyTranscript,
@@ -7989,6 +8007,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           importProgress,
           importAudio,
           player,
+          pageRef,
+          split,
           titleSource,
           currentMeetingId,
           copyTranscript,
@@ -8020,18 +8040,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           reportBlocked,
           pushEvent,
         } = session
-        const pageRef = React.useRef(null)
-        const [panelWidth, setPanelWidth] = React.useState(0)
-        React.useEffect(() => {
-          const node = pageRef.current
-          if (!node || typeof ResizeObserver === 'undefined') return void 0
-          const observer = new ResizeObserver(entries => {
-            for (const entry of entries) setPanelWidth(entry.contentRect.width)
-          })
-          observer.observe(node)
-          return () => observer.disconnect()
-        }, [])
-        const split = panelWidth >= 760
         const listRef = React.useRef(null)
         const settingsButtonRef = React.useRef(null)
         const pinnedRef = React.useRef(true)
@@ -8321,10 +8329,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     h(TranscriptSplitPane, {
                       t,
                       title: mastheadTitle,
-                      dateLabel: meetingDateLabel(
-                        titleSource?.id ?? currentMeetingId,
-                        titleSource?.startedAt ?? state.startedAt,
-                        locale,
+                      dateLabel: dateLabelText(
+                        meetingDateLabel(
+                          titleSource?.id ?? currentMeetingId,
+                          titleSource?.startedAt ?? state.startedAt,
+                          locale,
+                        ),
                       ),
                       wordCount: captions.reduce((sum, caption) => sum + String(caption.text ?? '').length, 0),
                       tags: titleSource?.info?.tags ?? [],
