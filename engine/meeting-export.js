@@ -1,4 +1,4 @@
-import { buildTurns } from './meeting-turns.js'
+import { buildTurns, numberedSources, turnLabel } from './meeting-turns.js'
 
 /**
  * Render one saved meeting for the four export formats.
@@ -52,11 +52,9 @@ export function exportFormats() {
   return Object.keys(FORMATS)
 }
 
-/** The speaker label a line carries: the name the user gave, else the group tag. */
-function speakerLabel(item) {
-  if (item.speakerName ?? item.name) return String(item.speakerName ?? item.name)
-  if (item.speaker) return `发言人 ${item.speaker}`
-  return null
+/** The label a turn carries in every format. */
+function labelOf(turn, numbered) {
+  return turnLabel(turn, numbered)
 }
 
 function renderMarkdown({ summary, captions, minutes, speakers }) {
@@ -64,37 +62,36 @@ function renderMarkdown({ summary, captions, minutes, speakers }) {
   const lines = []
   const title = info.title || summary.id
   lines.push(`# ${title}`, '')
+  const turns = buildTurns(captions)
+  const numbered = numberedSources(turns)
+  const labels = [...new Set(turns.map(turn => labelOf(turn, numbered)))]
   const facts = []
   facts.push(`- 时间：${summary.startedAt}`)
   if (summary.durationSeconds != null) facts.push(`- 时长：${formatClock(summary.durationSeconds)}`)
   if (info.project) facts.push(`- 项目：${info.project}`)
   if (info.tags.length > 0) facts.push(`- 标签：${info.tags.map(tag => `\`${tag}\``).join(' ')}`)
-  if (Array.isArray(speakers?.groups) && speakers.groups.length > 0) {
-    const names = speakers.groups.map(group => group.name ?? group.speaker ?? group.id).filter(Boolean)
-    if (names.length > 0) facts.push(`- 发言人：${names.join('、')}`)
-  }
+  // The names the report carries (when it has them) are more specific than turn labels.
+  const named = Array.isArray(speakers?.groups)
+    ? [...new Set(speakers.groups.map(group => group.name).filter(Boolean))]
+    : []
+  const who = named.length > 0 ? named : labels
+  if (who.length > 0) facts.push(`- 发言人：${who.join('、')}`)
   lines.push(...facts, '')
   if (info.notes) lines.push('> ' + info.notes.replace(/\n/g, '\n> '), '')
   lines.push('## 对话记录', '')
-  for (const turn of buildTurns(captions)) {
-    const who = speakerLabel(turn) ?? (turn.source === 'remote' ? '对方' : turn.source === 'mic' ? '我' : '')
-    lines.push(`**[${formatClock(turn.t0)}]${who ? ` ${who}` : ''}** ${turn.text}`)
+  for (const turn of turns) {
+    lines.push(`**[${formatClock(turn.t0)}] ${labelOf(turn, numbered)}** ${turn.text}`)
     for (const [lang, line] of Object.entries(turn.translations ?? {})) lines.push(`- ${lang}: ${line}`)
     lines.push('')
   }
-  if (minutes) lines.push('', '## 纪要', '', minutes)
+  if (minutes) lines.push('## 纪要', '', minutes)
   return lines.join('\n') + '\n'
 }
 
 function renderText({ captions }) {
-  return (
-    buildTurns(captions)
-      .map(turn => {
-        const who = speakerLabel(turn) ?? (turn.source === 'remote' ? '对方' : turn.source === 'mic' ? '我' : '')
-        return `[${formatClock(turn.t0)}]${who ? ` ${who}:` : ''} ${turn.text}`
-      })
-      .join('\n') + '\n'
-  )
+  const turns = buildTurns(captions)
+  const numbered = numberedSources(turns)
+  return turns.map(turn => `[${formatClock(turn.t0)}] ${labelOf(turn, numbered)}: ${turn.text}`).join('\n') + '\n'
 }
 
 function renderSrt({ captions }) {

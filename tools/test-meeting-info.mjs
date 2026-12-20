@@ -220,7 +220,7 @@ try {
   assert.ok(md.startsWith('# 二月复盘\n'), 'the title heads the document')
   assert.ok(md.includes('- 项目：Phoenix'), 'the project is listed')
   assert.ok(md.includes('- 标签：`review` `Q1`'), 'tags are listed')
-  assert.ok(md.includes('- 发言人：Alice、S2'), 'speaker names are listed')
+  assert.ok(md.includes('- 发言人：Alice'), 'named speakers are listed')
   assert.ok(md.includes('> line one\n> line two'), 'notes are quoted')
   assert.ok(md.includes('**[0:00] Alice** 你好，世界') === false, 'the caption text, not its translation, is the line')
   assert.ok(md.includes('**[0:00] Alice** Hello world\n- zh: 你好，世界'), 'translations follow their caption')

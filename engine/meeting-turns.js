@@ -107,3 +107,46 @@ export function buildTurns(captions, { maxGapSeconds = TURN_GAP_SECONDS } = {}) 
 
 /** CJK detection for callers that need to label a text run. */
 export { CJK_WORD }
+
+/**
+ * Tracks the diarizer split into several speakers. On such a track a bare
+ * track label (我 / 对方) would hide that distinction, so the speaker number
+ * is shown instead.
+ *
+ * @param {Array<object>} turns
+ * @returns {Set<string>}
+ */
+export function numberedSources(turns) {
+  const seen = new Map()
+  for (const turn of turns) {
+    if (turn.speaker === null || turn.speaker === undefined) continue
+    const key = turn.source ?? ''
+    if (!seen.has(key)) seen.set(key, new Set())
+    seen.get(key).add(String(turn.speaker))
+  }
+  return new Set([...seen].filter(([, speakers]) => speakers.size > 1).map(([key]) => key))
+}
+
+/**
+ * The label an export gives a turn: the name the user gave, then the track
+ * (我 / 对方) when that track holds one speaker, then a numbered speaker.
+ *
+ * @param {object} turn
+ * @param {Set<string>} numbered
+ * @param {{me?: string, other?: string, speaker?: (n: string) => string}} [words]
+ * @returns {string}
+ */
+export function turnLabel(turn, numbered, words = {}) {
+  const me = words.me ?? '我'
+  const other = words.other ?? '对方'
+  const speaker = words.speaker ?? (n => `发言人 ${n}`)
+  if (turn.name) return String(turn.name)
+  const source = turn.source ?? ''
+  if (turn.speaker !== null && turn.speaker !== undefined && numbered.has(source)) {
+    return source === 'remote' ? `${other} ${turn.speaker}` : speaker(String(turn.speaker))
+  }
+  if (source === 'mic') return me
+  if (source === 'remote') return other
+  if (turn.speaker !== null && turn.speaker !== undefined) return speaker(String(turn.speaker))
+  return speaker('')
+}
