@@ -251,7 +251,10 @@ export function createCapture(runtime) {
       JSON.stringify(
         {
           startedAt: new Date(state.startedAt).toISOString(),
-          durationSeconds: (Date.now() - state.startedAt) / 1000,
+          // Audio length, not wall time: an import streams faster than real time.
+          durationSeconds: state.receivedSamples
+            ? state.receivedSamples / SAMPLE_RATE
+            : (Date.now() - state.startedAt) / 1000,
           captions: state.captions.length,
           language: runtime.language,
           models: runtime.models,
