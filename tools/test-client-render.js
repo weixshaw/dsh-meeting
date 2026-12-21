@@ -949,19 +949,14 @@ try {
     !generalText.includes('refineSection') && !generalText.includes('advancedGroup'),
     'refinement and advanced items are not on the general page',
   )
+  const openLabels = buttons(tree).map(item => textOf(item).trim())
   assert.ok(
-    !buttons(tree).some(item => textOf(item).trim() === 'tabMinutes'),
-    'advanced tabs stay hidden until asked for',
+    ['tabGeneral', 'tabMinutes', 'tabTranslate', 'tabSpeakers', 'tabAudio'].every(label => openLabels.includes(label)),
+    'every settings page is a tab of the open dialog, nothing hidden behind an advanced gate',
   )
-  click(tree, 'advancedSettings')
-  tree = render()
-  const advancedLabels = buttons(tree).map(item => textOf(item).trim())
+  assert.ok(!openLabels.includes('advancedSettings'), 'there is no separate advanced settings entrance')
   assert.ok(
-    ['tabMinutes', 'tabTranslate', 'tabSpeakers', 'tabAudio'].every(label => advancedLabels.includes(label)),
-    'asking for advanced settings reveals minutes, translation, speakers and audio',
-  )
-  assert.ok(
-    !['tabModels', 'tabAi', 'tabOverlay', 'tabRecognitionAdvanced'].some(label => advancedLabels.includes(label)),
+    !['tabModels', 'tabAi', 'tabOverlay', 'tabRecognitionAdvanced'].some(label => openLabels.includes(label)),
     'models, AI correction, the overlay and expert recognition have no entrance',
   )
   click(tree, 'tabMinutes')
@@ -1462,12 +1457,6 @@ try {
 
   click(tree, 'settings')
   tree = render()
-  // The stub keeps hook state across unmounts, so the dialog may reopen on the
-  // tab it was last left on; reach the speakers tab either way.
-  if (!buttons(tree).some(item => textOf(item).trim() === 'tabSpeakers')) {
-    click(tree, 'advancedSettings')
-    tree = render()
-  }
   click(tree, 'tabSpeakers')
   tree = render()
   await settle()

@@ -2963,6 +2963,7 @@ window.__ModuleLoader__.load({
 
     /** The page tabs in order; the tablist's arrow keys walk this list. */
     const PAGE_TABS = ['transcript', 'minutes', 'library']
+    const SETTINGS_TABS = ['general', 'minutes', 'translate', 'speakers', 'audio']
 
     /**
      * The editorial masthead. A status line with the pulsing dot and the clock;
@@ -3240,23 +3241,9 @@ window.__ModuleLoader__.load({
       recognitionTest,
       onTestRecognition,
     }) {
-      // The general page is the dialog; everything else appears on request.
-      const [showAdvanced, setShowAdvanced] = React.useState(settingsTab !== 'general')
-      // Opening straight onto an advanced tab (the model banner does) reveals the tabs.
-      React.useEffect(() => {
-        if (settingsTab !== 'general') setShowAdvanced(true)
-      }, [settingsTab])
-      const tabs = [
-        ['general', t('tabGeneral')],
-        ...(showAdvanced
-          ? [
-              ['minutes', t('tabMinutes')],
-              ['translate', t('tabTranslate')],
-              ['speakers', t('tabSpeakers')],
-              ['audio', t('tabAudio')],
-            ]
-          : []),
-      ]
+      // Every settings page is a tab of the same dialog: nothing is hidden behind
+      // a second "advanced settings" entrance.
+      const tabs = SETTINGS_TABS.map(id => [id, t(`tab${id[0].toUpperCase()}${id.slice(1)}`)])
       return h(
         'div',
         {
@@ -3363,10 +3350,6 @@ window.__ModuleLoader__.load({
                   onTestRecognition,
                   targets,
                   onToggleTarget,
-                  onShowAdvanced: () => {
-                    setShowAdvanced(true)
-                    onSelectTab('minutes')
-                  },
                 })
               : null,
             settingsTab === 'recognition'
@@ -3837,7 +3820,7 @@ window.__ModuleLoader__.load({
       return { progress, run }
     }
 
-    /** 常规页：识别引擎、纪要、翻译目标。其余都在高级里。 */
+    /** 常规页：录音来源、识别引擎、会议语言、纪要、翻译目标、纪要目录。 */
     function SettingsGeneral({
       t,
       settings,
@@ -3847,7 +3830,6 @@ window.__ModuleLoader__.load({
       onTestRecognition,
       targets,
       onToggleTarget,
-      onShowAdvanced,
     }) {
       const pickFolder = async () => {
         const picker = hostCtx && hostCtx.uiWorkspace && hostCtx.uiWorkspace.pickDirectory
@@ -3951,16 +3933,6 @@ window.__ModuleLoader__.load({
           },
         ),
         h('div', { style: hint() }, t('autoClassifyHint')),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dshm-btn',
-            onClick: onShowAdvanced,
-            style: { ...textButton(), color: COLORS.link, marginTop: space.lg },
-          },
-          t('advancedSettings'),
-        ),
       )
     }
 
@@ -6518,13 +6490,8 @@ window.__ModuleLoader__.load({
         if (button && typeof button.focus === 'function') button.focus()
       }
       const openSettings = settingsTab => {
-        if (
-          settingsTab &&
-          settingsTab !== 'general' &&
-          !['minutes', 'translate', 'speakers', 'audio'].includes(settingsTab)
-        ) {
-          settingsTab = 'general'
-        }
+        // Every tab is reachable directly; an unknown id (or none) lands on general.
+        if (settingsTab && !SETTINGS_TABS.includes(settingsTab)) settingsTab = 'general'
         if (settingsTab) panel.setSettingsTab(settingsTab)
         panel.setShowSettings(true)
       }

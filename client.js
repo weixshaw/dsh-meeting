@@ -540,7 +540,6 @@
       play: '播放',
       pause: '暂停',
       tabRecognitionAdvanced: '识别（高级）',
-      advancedSettings: '高级设置…',
       downloadMissing: '下载缺失模型',
       meetingLanguageHint: '多语会议选「自动」逐句识别；单语会议锁定后更稳',
       folderSection: '纪要目录',
@@ -945,7 +944,6 @@
       play: 'Play',
       pause: 'Pause',
       tabRecognitionAdvanced: 'Recognition (advanced)',
-      advancedSettings: 'Advanced settings…',
       downloadMissing: 'Download missing model',
       meetingLanguageHint:
         '“Auto” detects per line for mixed-language meetings; locking one language is steadier for a single-language one',
@@ -1360,7 +1358,6 @@
       play: '再生',
       pause: '一時停止',
       tabRecognitionAdvanced: '認識（上級）',
-      advancedSettings: '詳細設定…',
       downloadMissing: '不足モデルをダウンロード',
       meetingLanguageHint: '多言語の会議は「自動」で行ごとに判定、単一言語なら固定した方が安定します',
       folderSection: '議事録フォルダ',
@@ -4992,6 +4989,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       const mastheadChip = (label, title) => h('span', { title, style: chip2() }, label)
       const PAGE_TABS = ['transcript', 'minutes', 'library']
+      const SETTINGS_TABS = ['general', 'minutes', 'translate', 'speakers', 'audio']
       function MeetingMasthead({
         t,
         tab,
@@ -5263,21 +5261,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         recognitionTest,
         onTestRecognition,
       }) {
-        const [showAdvanced, setShowAdvanced] = React.useState(settingsTab !== 'general')
-        React.useEffect(() => {
-          if (settingsTab !== 'general') setShowAdvanced(true)
-        }, [settingsTab])
-        const tabs = [
-          ['general', t('tabGeneral')],
-          ...(showAdvanced
-            ? [
-                ['minutes', t('tabMinutes')],
-                ['translate', t('tabTranslate')],
-                ['speakers', t('tabSpeakers')],
-                ['audio', t('tabAudio')],
-              ]
-            : []),
-        ]
+        const tabs = SETTINGS_TABS.map(id => [id, t(`tab${id[0].toUpperCase()}${id.slice(1)}`)])
         return h(
           'div',
           {
@@ -5384,10 +5368,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     onTestRecognition,
                     targets,
                     onToggleTarget,
-                    onShowAdvanced: () => {
-                      setShowAdvanced(true)
-                      onSelectTab('minutes')
-                    },
                   })
                 : null,
               settingsTab === 'recognition'
@@ -5836,7 +5816,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onTestRecognition,
         targets,
         onToggleTarget,
-        onShowAdvanced,
       }) {
         const pickFolder = async () => {
           const picker = hostCtx && hostCtx.uiWorkspace && hostCtx.uiWorkspace.pickDirectory
@@ -5940,16 +5919,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             },
           ),
           h('div', { style: hint2() }, t('autoClassifyHint')),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              onClick: onShowAdvanced,
-              style: { ...textButton2(), color: COLORS2.link, marginTop: space2.lg },
-            },
-            t('advancedSettings'),
-          ),
         )
       }
       function SettingsMinutes({ t, settings, state, onPatch }) {
@@ -8164,13 +8133,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           if (button && typeof button.focus === 'function') button.focus()
         }
         const openSettings = settingsTab => {
-          if (
-            settingsTab &&
-            settingsTab !== 'general' &&
-            !['minutes', 'translate', 'speakers', 'audio'].includes(settingsTab)
-          ) {
-            settingsTab = 'general'
-          }
+          if (settingsTab && !SETTINGS_TABS.includes(settingsTab)) settingsTab = 'general'
           if (settingsTab) panel.setSettingsTab(settingsTab)
           panel.setShowSettings(true)
         }

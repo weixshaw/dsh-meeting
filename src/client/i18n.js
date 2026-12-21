@@ -214,7 +214,6 @@ export const DICT = {
     play: '播放',
     pause: '暂停',
     tabRecognitionAdvanced: '识别（高级）',
-    advancedSettings: '高级设置…',
     downloadMissing: '下载缺失模型',
     meetingLanguageHint: '多语会议选「自动」逐句识别；单语会议锁定后更稳',
     folderSection: '纪要目录',
@@ -618,7 +617,6 @@ export const DICT = {
     play: 'Play',
     pause: 'Pause',
     tabRecognitionAdvanced: 'Recognition (advanced)',
-    advancedSettings: 'Advanced settings…',
     downloadMissing: 'Download missing model',
     meetingLanguageHint:
       '“Auto” detects per line for mixed-language meetings; locking one language is steadier for a single-language one',
@@ -1033,7 +1031,6 @@ export const DICT = {
     play: '再生',
     pause: '一時停止',
     tabRecognitionAdvanced: '認識（上級）',
-    advancedSettings: '詳細設定…',
     downloadMissing: '不足モデルをダウンロード',
     meetingLanguageHint: '多言語の会議は「自動」で行ごとに判定、単一言語なら固定した方が安定します',
     folderSection: '議事録フォルダ',
