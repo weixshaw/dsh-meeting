@@ -3858,6 +3858,7 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
+        h(SettingsSources, { t, settings, state, onPatch }),
         h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
         settingRow(
           t('meetingLanguage'),
@@ -4190,31 +4191,8 @@ window.__ModuleLoader__.load({
     }
 
     /** The audio tab: input device, what the browser may process, system audio. */
-    function SettingsAudio({ t, settings, state, onPatch }) {
-      const [devices, setDevices] = React.useState([])
-      React.useEffect(() => {
-        const media = navigator.mediaDevices
-        if (!media || !media.enumerateDevices) return undefined
-        let live = true
-        const refresh = () => {
-          media
-            .enumerateDevices()
-            .then(list => {
-              if (live) setDevices(list.filter(item => item.kind === 'audioinput'))
-            })
-            .catch(() => {})
-        }
-        refresh()
-        // A microphone plugged in while the dialog is open should appear here too.
-        if (media.addEventListener) media.addEventListener('devicechange', refresh)
-        return () => {
-          live = false
-          if (media.removeEventListener) media.removeEventListener('devicechange', refresh)
-        }
-      }, [])
-      // Labels stay blank until the page has held the microphone once; number a blank
-      // entry instead of showing an empty option.
-      const deviceName = (item, index) => item.label || t('micDeviceFallback', { n: index + 1 })
+    /** Recording sources: the microphone, the computer output, or both. */
+    function SettingsSources({ t, settings, state, onPatch }) {
       const systemAudioSupported = !state.support || state.support.systemAudio !== false
       const remoteAudio = state.remoteAudio || null
       const remoteStatus = remoteAudio && remoteAudio.status
@@ -4281,6 +4259,39 @@ window.__ModuleLoader__.load({
             )
           : null,
         h('div', { style: { ...label2(), marginLeft: space.xl, marginTop: space.xs } }, t('sourceAtLeastOne')),
+      )
+    }
+
+    function SettingsAudio({ t, settings, state, onPatch }) {
+      const [devices, setDevices] = React.useState([])
+      React.useEffect(() => {
+        const media = navigator.mediaDevices
+        if (!media || !media.enumerateDevices) return undefined
+        let live = true
+        const refresh = () => {
+          media
+            .enumerateDevices()
+            .then(list => {
+              if (live) setDevices(list.filter(item => item.kind === 'audioinput'))
+            })
+            .catch(() => {})
+        }
+        refresh()
+        // A microphone plugged in while the dialog is open should appear here too.
+        if (media.addEventListener) media.addEventListener('devicechange', refresh)
+        return () => {
+          live = false
+          if (media.removeEventListener) media.removeEventListener('devicechange', refresh)
+        }
+      }, [])
+      // Labels stay blank until the page has held the microphone once; number a blank
+      // entry instead of showing an empty option.
+      const deviceName = (item, index) => item.label || t('micDeviceFallback', { n: index + 1 })
+      return h(
+        React.Fragment,
+        null,
+        // Sources live on the general page; this page keeps the device and its processing.
+        h('div', { style: hint() }, t('sourcesInGeneral')),
         section(t('audioMic')),
         settingRow(
           t('micDeviceLabel'),

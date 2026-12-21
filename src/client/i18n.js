@@ -308,6 +308,7 @@ export const DICT = {
     micSourceLabel: '麦克风（现场说话）',
     micSourceHint: '关掉后只录电脑里播放的声音（内录），不采集麦克风。下一场会议生效。',
     sourceAtLeastOne: '至少保留一种录音来源。',
+    sourcesInGeneral: '录音来源（麦克风 / 系统声音）在「常规」页设置。',
     audioMic: '麦克风',
     audioSystem: '系统声音',
     micDeviceLabel: '输入设备',
@@ -720,6 +721,7 @@ export const DICT = {
     micSourceHint:
       'Off records only what the computer plays (system audio), with no microphone capture. Applies to the next meeting.',
     sourceAtLeastOne: 'Keep at least one recording source on.',
+    sourcesInGeneral: 'Recording sources (microphone / system audio) are on the General page.',
     audioMic: 'Microphone',
     audioSystem: 'System audio',
     micDeviceLabel: 'Input device',
@@ -1129,6 +1131,7 @@ export const DICT = {
     micSourceLabel: 'マイク（会場の声）',
     micSourceHint: 'オフにすると PC で再生している音声だけを録音し、マイクは取得しません。次回の会議から有効です。',
     sourceAtLeastOne: '録音ソースは少なくとも 1 つ残してください。',
+    sourcesInGeneral: '録音ソース（マイク / システム音声）は「一般」ページで設定します。',
     audioMic: 'マイク',
     audioSystem: 'システム音声',
     micDeviceLabel: '入力デバイス',
