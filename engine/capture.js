@@ -4,7 +4,7 @@
  * `start`/`stop` are called from both HTTP and the `/ingest` control frames, so
  * they are written to be no-ops when they do not apply rather than to throw.
  */
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRecognizerFor, createSegmenter } from './lib/asr.js'
 import { diarizationAvailable } from './lib/diarize-model.js'
@@ -12,6 +12,7 @@ import { ortInstalled, recutSupported } from './lib/ort-runtime.js'
 import { captionId, normalizeLang } from './lib/caption.js'
 import { missingRecognitionMessage, recognitionStatus, recognizerConfig } from './lib/recognition.js'
 import { isMeaningfulText, segmentRms } from './lib/text-filter.js'
+import { isEchoDuplicate } from './lib/echo.js'
 import { assignRefined, refineAvailable, refineCaptions } from './lib/refine.js'
 import { readWav, WavWriter } from './lib/wav.js'
 import { normalizeSource, pcm16Channels, speakerKey, TRACK_FILES, TRACK_IDS } from './lib/tracks.js'
@@ -349,6 +350,34 @@ export function createCapture(runtime) {
    *
    * @param {{samples: Float32Array, t0: number, t1: number}} segment
    */
+  /**
+   * Take back captions already committed: a microphone echo whose remote
+   * original was transcribed later. The state, the transcript file and the
+   * page all lose them together.
+   */
+  const withdrawCaptions = ids => {
+    const drop = new Set(ids)
+    const { state } = runtime
+    for (let i = state.captions.length - 1; i >= 0; i--) {
+      if (drop.has(state.captions[i].id)) state.captions.splice(i, 1)
+    }
+    try {
+      const path = join(state.dir, MEETING_FILES.transcript)
+      const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
+      const kept = lines.filter(line => {
+        try {
+          return !drop.has(JSON.parse(line).id)
+        } catch {
+          return true
+        }
+      })
+      writeFileSync(path, kept.length > 0 ? `${kept.join('\n')}\n` : '')
+    } catch (error) {
+      console.warn(`[engine] could not rewrite the transcript: ${error?.message ?? error}`)
+    }
+    runtime.broadcast({ type: 'caption', removed: ids })
+  }
+
   service.emit = async segment => {
     const { state, settings } = runtime
     if (!state.dir) return
@@ -371,6 +400,35 @@ export function createCapture(runtime) {
     if (rms < Number(settings.minRms ?? 0.002)) {
       console.log(`[engine] dropped quiet caption (rms=${rms.toFixed(5)}): ${JSON.stringify(result.text)}`)
       return
+    }
+    // Two tracks capture the same room: the microphone also hears what the
+    // computer plays. Keep one copy — the remote one. A microphone caption
+    // that echoes an existing remote caption is dropped; a remote caption that
+    // arrives after its microphone echo withdraws the echo.
+    if (segment.source && tracked) {
+      const bothTracks = tracked.sources.includes('mic') && tracked.sources.includes('remote')
+      if (bothTracks) {
+        const candidate = {
+          source: segment.source,
+          t0: roundToHundredths(segment.t0),
+          t1: roundToHundredths(segment.t1),
+          text: result.text,
+        }
+        if (segment.source === 'mic') {
+          if (state.captions.some(caption => caption.source === 'remote' && isEchoDuplicate(caption, candidate))) {
+            console.log(`[engine] dropped echo caption: ${JSON.stringify(result.text)}`)
+            return
+          }
+        } else if (segment.source === 'remote') {
+          const echoes = state.captions.filter(
+            caption => caption.source === 'mic' && isEchoDuplicate(candidate, caption),
+          )
+          if (echoes.length > 0) {
+            withdrawCaptions(echoes.map(caption => caption.id))
+            console.log(`[engine] withdrew ${echoes.length} microphone echo caption(s)`)
+          }
+        }
+      }
     }
     state.seq += 1
     const caption = {

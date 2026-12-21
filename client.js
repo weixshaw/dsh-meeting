@@ -59,6 +59,7 @@
     retranslateModel: 'auto',
     retranslateEffort: 'auto',
     retranslateBudget: 8e3,
+    micEnabled: true,
     remoteMeeting: true,
     micProcessing: 'clean',
     micDeviceId: '',
@@ -511,6 +512,7 @@
       voiceprintMatchFailed: '声纹匹配失败',
       voiceprintNoProfiles: '尚未保存任何声纹',
       reasonNeedSpeakers: '请先区分说话人',
+      reasonNoSource: '请至少开启一种录音来源（麦克风或系统声音）',
       rememberVoiceprint: '记住此声音',
       rememberVoiceprintHint: '从当前会议中该发言人的高置信度发言提取声纹',
       voiceprintRemembered: '已保存「{name}」的声纹',
@@ -620,7 +622,7 @@
       translateTargets: '翻译目标',
       remoteMeetingLabel: '系统声音（采集电脑内部声音）',
       remoteMeetingHint:
-        '开启后电脑输出单独记为系统声音轨，与麦克风分别识别、分别区分说话人；建议戴耳机。下一场会议生效。',
+        '开启后电脑输出单独记为系统声音轨，与麦克风分别识别、分别区分说话人。戴耳机最干净；外放时麦克风里重复的那句会自动去掉。下一场会议生效。',
       remoteMeetingOn: '系统声音 · 双轨',
       remoteAudioStarting: '正在准备系统声音采集…首次使用需要允许「音频录制」。',
       remoteAudioReady: '系统声音采集已就绪',
@@ -629,6 +631,10 @@
       remoteAudioFailed: '系统声音采集不可用：{reason}。请检查「系统设置 → 隐私与安全性 → 音频录制」，然后重试。',
       remoteAudioRetry: '重试系统声音',
       remoteAudioFallback: '系统声音未接入 · 本场仅麦克风',
+      sourceGroup: '录音来源',
+      micSourceLabel: '麦克风（现场说话）',
+      micSourceHint: '关掉后只录电脑里播放的声音（内录），不采集麦克风。下一场会议生效。',
+      sourceAtLeastOne: '至少保留一种录音来源。',
       audioMic: '麦克风',
       audioSystem: '系统声音',
       micDeviceLabel: '输入设备',
@@ -910,6 +916,7 @@
       voiceprintMatchFailed: 'Voiceprint matching failed',
       voiceprintNoProfiles: 'No saved voiceprints yet',
       reasonNeedSpeakers: 'Separate speakers first',
+      reasonNoSource: 'Turn on the microphone or system audio first',
       rememberVoiceprint: 'Remember this voice',
       rememberVoiceprintHint: 'Extract a voiceprint from this speaker’s high-confidence speech in this meeting',
       voiceprintRemembered: 'Saved the voiceprint for “{name}”',
@@ -1025,7 +1032,7 @@
       translateTargets: 'Translation targets',
       remoteMeetingLabel: 'System audio (capture computer output)',
       remoteMeetingHint:
-        'The computer output is recorded as a separate system-audio track, transcribed and separated independently from the microphone; headphones recommended. Applies to the next meeting.',
+        'The computer output is recorded as a separate system-audio track, transcribed and separated independently from the microphone. Headphones are cleanest; when playing through speakers the duplicated microphone echo is removed automatically. Applies to the next meeting.',
       remoteMeetingOn: 'System audio · two tracks',
       remoteAudioStarting: 'Preparing system audio capture… the first use asks for Audio Recording permission.',
       remoteAudioReady: 'System audio capture is ready',
@@ -1035,6 +1042,11 @@
         'System audio capture is unavailable: {reason}. Check System Settings → Privacy & Security → Audio Recording, then retry.',
       remoteAudioRetry: 'Retry system audio',
       remoteAudioFallback: 'System audio not connected · microphone only',
+      sourceGroup: 'Recording sources',
+      micSourceLabel: 'Microphone (people in the room)',
+      micSourceHint:
+        'Off records only what the computer plays (system audio), with no microphone capture. Applies to the next meeting.',
+      sourceAtLeastOne: 'Keep at least one recording source on.',
       audioMic: 'Microphone',
       audioSystem: 'System audio',
       micDeviceLabel: 'Input device',
@@ -1318,6 +1330,7 @@
       voiceprintMatchFailed: '声紋の照合に失敗しました',
       voiceprintNoProfiles: '保存済みの声紋がありません',
       reasonNeedSpeakers: '先に話者を分けてください',
+      reasonNoSource: 'マイクかシステム音声をオンにしてください',
       rememberVoiceprint: 'この声を記憶',
       rememberVoiceprintHint: 'この会議の当該話者の高信頼発言から声紋を抽出',
       voiceprintRemembered: '「{name}」の声紋を保存しました',
@@ -1429,7 +1442,7 @@
       translateTargets: '翻訳先',
       remoteMeetingLabel: 'システム音声（PC の出力音声を取得）',
       remoteMeetingHint:
-        'PC の出力音声をシステム音声トラックとして別に録音し、マイクとは別々に文字起こし・話者分離します。ヘッドホン推奨。次回の会議から有効です。',
+        'PC の出力音声をシステム音声トラックとして別に録音し、マイクとは別々に文字起こし・話者分離します。ヘッドホンが最もきれいで、スピーカー再生時のマイクのかぶりは自動で除きます。次回の会議から有効です。',
       remoteMeetingOn: 'システム音声 · 2 トラック',
       remoteAudioStarting: 'システム音声の取得を準備中… 初回は「音声の録音」の許可が必要です。',
       remoteAudioReady: 'システム音声の取得準備完了',
@@ -1439,6 +1452,10 @@
         'システム音声を取得できません：{reason}。「システム設定 → プライバシーとセキュリティ → 音声の録音」を確認して再試行してください。',
       remoteAudioRetry: 'システム音声を再試行',
       remoteAudioFallback: 'システム音声未接続 · 今回はマイクのみ',
+      sourceGroup: '録音ソース',
+      micSourceLabel: 'マイク（会場の声）',
+      micSourceHint: 'オフにすると PC で再生している音声だけを録音し、マイクは取得しません。次回の会議から有効です。',
+      sourceAtLeastOne: '録音ソースは少なくとも 1 つ残してください。',
       audioMic: 'マイク',
       audioSystem: 'システム音声',
       micDeviceLabel: '入力デバイス',
@@ -1922,6 +1939,20 @@ class CaptureProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('dsh-meeting-capture', CaptureProcessor)
 `
+
+  // src/client/sources.js
+  function captureSources({ micEnabled, remoteMeeting, remoteReady }) {
+    const mic = micEnabled !== false
+    const remote = remoteMeeting === true && remoteReady === true
+    const sources = [...(mic ? ['mic'] : []), ...(remote ? ['remote'] : [])]
+    return {
+      mic,
+      remote,
+      sources,
+      channels: sources.length,
+      trackQuery: sources.length > 0 ? `?tracks=${sources.join(',')}` : '',
+    }
+  }
 
   // src/client/notice-policy.js
   var NOTICE_TTL = {
@@ -2662,6 +2693,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           let reconnects = 0
           let keepAlive = null
           let keepAliveGain = null
+          let silentSource = null
           let micLabel = ''
           let peak = 0
           let remotePeak = 0
@@ -2671,8 +2703,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           const remoteAudioState = engineStore.state.remoteAudio
           const remoteReady =
             remoteAudioState == null ? Boolean(engineStore.state.remoteAudioPort) : remoteAudioState.status === 'ready'
-          const remotePort =
-            engineStore.state.remoteMeeting === true && remoteReady ? engineStore.state.remoteAudioPort : null
+          const plan = captureSources({
+            micEnabled: engineStore.state.micEnabled,
+            remoteMeeting: engineStore.state.remoteMeeting,
+            remoteReady,
+          })
+          const micEnabled = plan.mic
+          const remotePort = plan.remote ? engineStore.state.remoteAudioPort : null
           let remoteSocket = null
           let remoteTimer = null
           const MAX_QUEUED = 16e3 * 20
@@ -2741,7 +2778,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             if (disposed) return
             const token = await getEngineToken()
             if (disposed) return
-            const trackQuery = tracked ? `?tracks=${channels === 2 ? 'mic,remote' : 'mic'}` : ''
+            const trackQuery = tracked ? plan.trackQuery : ''
             const separator = trackQuery ? '&' : '?'
             const ws = new WebSocket(`${WS_ORIGIN}/ingest${trackQuery}${separator}token=${encodeURIComponent(token)}`)
             socket = ws
@@ -2770,9 +2807,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               audio.removeEventListener('statechange', resumeAudio)
             }
             resumeAudio()
-            const source = audio.createMediaStreamSource(stream)
             tracked = Boolean(audio.audioWorklet)
-            channels = tracked && remotePort ? 2 : 1
+            if (!tracked && !micEnabled) {
+              console.error('[dsh-meeting] system-audio-only recording needs AudioWorklet')
+              return
+            }
+            channels = tracked ? Math.max(1, plan.channels) : 1
+            const source = stream ? audio.createMediaStreamSource(stream) : null
             void connect()
             const micResampler = audio.sampleRate === 16e3 ? null : createResampler(audio.sampleRate)
             const remoteResampler = audio.sampleRate === 16e3 ? null : createResampler(audio.sampleRate)
@@ -2837,6 +2878,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   reportDrop()
                   return
                 }
+                if (!micEnabled) {
+                  if (message.remote) pushFrame(toPcm(message.remote, remoteResampler, 'remote'), null)
+                  return
+                }
                 if (!message.mic) return
                 pushFrame(
                   toPcm(message.mic, micResampler, 'mic'),
@@ -2897,7 +2942,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             statsTimer = setInterval(sendStats, 5e3)
             gain = audio.createGain()
             gain.gain.value = 0
-            source.connect(node)
+            let driver = source
+            if (!driver) {
+              silentSource = audio.createConstantSource()
+              silentSource.offset.value = 0
+              silentSource.start()
+              driver = silentSource
+            }
+            driver.connect(node)
             node.connect(gain)
             gain.connect(audio.destination)
             keepAlive = audio.createOscillator()
@@ -2910,10 +2962,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           }
           const start = async () => {
             const { micProcessing, micDeviceId } = engineStore.state
-            stream = await openMicrophone(micProcessing, micDeviceId)
-            if (disposed) return
-            const track = stream.getAudioTracks()[0]
-            micLabel = track ? track.label : ''
+            if (micEnabled) {
+              stream = await openMicrophone(micProcessing, micDeviceId)
+              if (disposed) return
+              const track = stream.getAudioTracks()[0]
+              micLabel = track ? track.label : ''
+            }
             await startFallback()
           }
           start().catch(error => console.error('[dsh-meeting] microphone unavailable:', error))
@@ -2926,6 +2980,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               remoteSocket && remoteSocket.close()
             } catch {}
             if (remoteTimer) clearTimeout(remoteTimer)
+            try {
+              silentSource && silentSource.stop()
+            } catch {}
+            try {
+              silentSource && silentSource.disconnect()
+            } catch {}
             try {
               keepAlive && keepAlive.stop()
             } catch {}
@@ -6178,6 +6238,34 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         return h(
           React.Fragment,
           null,
+          section(t('sourceGroup')),
+          toggleRow(t('micSourceLabel'), settings.micEnabled !== false, value => {
+            if (!value && settings.remoteMeeting !== true) return
+            void onPatch({ micEnabled: value })
+          }),
+          h('div', { style: { ...label22(), marginLeft: space2.xl } }, t('micSourceHint')),
+          toggleRow(t('remoteMeetingLabel'), settings.remoteMeeting === true, value => {
+            if (!value && settings.micEnabled === false) return
+            void onPatch({ remoteMeeting: value })
+          }),
+          h('div', { style: { ...label22(), marginLeft: space2.xl } }, t('remoteMeetingHint')),
+          remoteStatusLine,
+          remoteStatus &&
+            (remoteStatus === 'failed' || remoteStatus === 'unavailable') &&
+            systemAudioSupported &&
+            settings.remoteMeeting === true
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  onClick: retryRemoteAudio,
+                  style: { ...btnSecondary2(), marginLeft: space2.xl, marginTop: space2.sm },
+                },
+                t('remoteAudioRetry'),
+              )
+            : null,
+          h('div', { style: { ...label22(), marginLeft: space2.xl, marginTop: space2.xs } }, t('sourceAtLeastOne')),
           section(t('audioMic')),
           settingRow(
             t('micDeviceLabel'),
@@ -6216,29 +6304,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ),
             { hint: t('micProcessingHint') },
           ),
-          section(t('audioSystem')),
-          toggleRow(
-            t('remoteMeetingLabel'),
-            settings.remoteMeeting === true,
-            value => void onPatch({ remoteMeeting: value }),
-          ),
-          h('div', { style: { ...label22(), marginLeft: space2.xl } }, t('remoteMeetingHint')),
-          remoteStatusLine,
-          remoteStatus &&
-            (remoteStatus === 'failed' || remoteStatus === 'unavailable') &&
-            systemAudioSupported &&
-            settings.remoteMeeting === true
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dshm-btn',
-                  onClick: retryRemoteAudio,
-                  style: { ...btnSecondary2(), marginLeft: space2.xl, marginTop: space2.sm },
-                },
-                t('remoteAudioRetry'),
-              )
-            : null,
         )
       }
       function SettingsSpeakers({
@@ -7597,9 +7662,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ? t('reasonOffline')
             : runningJob
               ? runningJob
-              : recognitionMissing
-                ? recognitionMissing
-                : null
+              : config.settings.micEnabled === false && config.settings.remoteMeeting !== true
+                ? t('reasonNoSource')
+                : recognitionMissing
+                  ? recognitionMissing
+                  : null
         const stopReason = state.status === 'offline' ? t('reasonOffline') : null
         const offline = state.status === 'offline'
         const locale = uiLocale()

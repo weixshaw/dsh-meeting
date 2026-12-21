@@ -1284,6 +1284,55 @@ try {
   assert.ok(audioText.includes('micProcessingLabel'), 'the microphone processing mode is selectable')
   assert.ok(audioText.includes('micProcessingClean'), 'the clean mode is offered')
   assert.ok(audioText.includes('remoteMeetingLabel'), 'the remote meeting switch lives in the audio tab')
+  // Recording sources: the microphone can be switched off for system-audio-only
+  // (internal) recording, and the last source on cannot be switched off.
+  assert.ok(
+    audioText.includes('sourceGroup') && audioText.includes('micSourceLabel'),
+    'the audio tab starts with its recording sources',
+  )
+  assert.ok(
+    audioText.includes('micSourceHint') && audioText.includes('sourceAtLeastOne'),
+    'the switches explain what off means',
+  )
+  const sourceSwitch = key => {
+    const found = []
+    walk(tree, node => {
+      if (node.type === 'label' && textOf(node).includes(key))
+        walk(node, child => {
+          if (child.type === 'input' && child.props?.type === 'checkbox') found.push(child)
+        })
+    })
+    return found[0]
+  }
+  assert.equal(sourceSwitch('micSourceLabel').props.checked, true, 'the microphone is on by default')
+  sourceSwitch('remoteMeetingLabel').props.onChange({ target: { checked: true } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.equal(settingsPayload.remoteMeeting, true, 'the system audio switch saves its setting')
+  sourceSwitch('micSourceLabel').props.onChange({ target: { checked: false } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.equal(settingsPayload.micEnabled, false, 'the microphone can be switched off for internal recording only')
+  assert.equal(sourceSwitch('micSourceLabel').props.checked, false, 'the switch reflects the saved value')
+  // With the microphone already off, switching system audio off would leave no
+  // source; that change is refused and nothing is saved.
+  const savesBefore = fetchBodies.filter(call => call.path === '/settings' && call.body).length
+  sourceSwitch('remoteMeetingLabel').props.onChange({ target: { checked: false } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(settingsPayload.remoteMeeting, true, 'the last recording source stays on')
+  assert.equal(
+    fetchBodies.filter(call => call.path === '/settings' && call.body).length,
+    savesBefore,
+    'no save is attempted for it',
+  )
+  sourceSwitch('micSourceLabel').props.onChange({ target: { checked: true } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  sourceSwitch('remoteMeetingLabel').props.onChange({ target: { checked: false } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.equal(settingsPayload.micEnabled, true, 'the microphone can be switched back on')
+  assert.equal(settingsPayload.remoteMeeting, false, 'the system audio switch can be switched back off')
   click(tree, 'close')
   tree = render()
   assert.equal(controls(tree, node => node.props?.role === 'dialog').length, 0, 'the dialog closes')

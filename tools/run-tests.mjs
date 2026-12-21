@@ -86,6 +86,8 @@ const TESTS = [
   { name: 'minutes-write', file: 'test-minutes-write.js' },
   { name: 'remote-mixer', file: 'test-remote-mixer.mjs' },
   { name: 'tracks-unit', file: 'test-tracks-unit.mjs' },
+  { name: 'echo-unit', file: 'test-echo-unit.mjs' },
+  { name: 'capture-sources', file: 'test-capture-sources.mjs' },
   { name: 'tracked-speakers', file: 'test-tracked-speakers.mjs' },
   { name: 'restore-speaker-names', file: 'test-restore-speaker-names.js' },
   { name: 'speaker-names-rev', file: 'test-speaker-names-rev.mjs' },

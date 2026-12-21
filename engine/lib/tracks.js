@@ -17,6 +17,9 @@ export { TRACK_FILES, TRACK_IDS, TRACKS_FILE }
  * malformed parameter is refused, so a corrupt URL cannot silently turn a
  * two-track recording into a one-track one.
  *
+ * A single-source meeting is valid: `mic` is microphone-only, `remote` is
+ * system-audio-only (internal recording, no microphone requested at all).
+ *
  * @param {string|null|undefined} value
  * @returns {{legacy:boolean, ok:boolean, tracks:string[]}}
  */
@@ -27,7 +30,7 @@ export function parseTrackQuery(value) {
     .map(part => part.trim())
     .filter(Boolean)
   const unique = [...new Set(parts)]
-  if (unique.length === 0 || unique.some(id => !TRACK_IDS.includes(id)) || !unique.includes('mic')) {
+  if (unique.length === 0 || unique.some(id => !TRACK_IDS.includes(id))) {
     return { legacy: false, ok: false, tracks: [] }
   }
   return { legacy: false, ok: true, tracks: TRACK_IDS.filter(id => unique.includes(id)) }

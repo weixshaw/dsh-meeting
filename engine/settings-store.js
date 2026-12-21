@@ -218,6 +218,7 @@ function normalizeValues(stored, platform = process.platform) {
     retranslateModel: normalizeModel(merged.retranslateModel, defaults.retranslateModel),
     retranslateEffort: normalizeEffort(merged.retranslateEffort, defaults.retranslateEffort),
     retranslateBudget: normalizeBudget(merged.retranslateBudget, defaults.retranslateBudget),
+    micEnabled: normalizeBoolean(merged.micEnabled, defaults.micEnabled),
     remoteMeeting: normalizeBoolean(merged.remoteMeeting, defaults.remoteMeeting),
     micProcessing: normalizeMicProcessing(merged.micProcessing),
     micDeviceId: normalizeMicDeviceId(merged.micDeviceId),

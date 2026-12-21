@@ -72,6 +72,7 @@ export function buildStateView({
     retranslateEffort: settings.retranslateEffort ?? 'auto',
     retranslateBudget: settings.retranslateBudget ?? 8000,
     retranslate,
+    micEnabled: settings.micEnabled !== false,
     remoteMeeting: settings.remoteMeeting === true,
     remoteAudioPort: remoteAudioState.port ?? null,
     remoteAudioToken: remoteAudioState.token ?? null,

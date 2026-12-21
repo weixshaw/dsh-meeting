@@ -168,6 +168,7 @@ assert.deepEqual(Object.keys(view), [
   'retranslateEffort',
   'retranslateBudget',
   'retranslate',
+  'micEnabled',
   'remoteMeeting',
   'remoteAudioPort',
   'remoteAudioToken',
@@ -188,6 +189,7 @@ assert.notEqual(view.captions, state.captions, 'the response gets a copy of the 
 assert.equal(state.captions.length, 5, 'building a snapshot must not trim live state')
 assert.equal(view.expectedSpeakers, 2)
 assert.equal(view.translateContext, 3)
+assert.equal(view.micEnabled, true)
 assert.equal(view.remoteMeeting, true)
 assert.equal(view.speakers, 3)
 assert.equal(view.translateRetry, 4)
@@ -235,6 +237,7 @@ assert.equal(minimal.translateContext, 2)
 assert.equal(minimal.retranslateModel, 'auto')
 assert.equal(minimal.retranslateEffort, 'auto')
 assert.equal(minimal.retranslateBudget, 8000)
+assert.equal(minimal.micEnabled, true)
 assert.equal(minimal.remoteMeeting, false)
 assert.equal(minimal.micProcessing, 'clean')
 assert.equal(minimal.micDeviceId, '')

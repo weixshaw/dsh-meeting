@@ -37,6 +37,7 @@ import { initialClientSettings } from './client/initial-settings.js'
 import { createTextView } from './client/text-view.js'
 import { facetsOf, hasLibraryFilter, meetingTitleOf, parseTags, toggleTag } from './client/metadata.js'
 import { CAPTURE_WORKLET_SOURCE } from './client/capture-worklet.js'
+import { captureSources } from './client/sources.js'
 import { noticeExpired, noticeSignature, noticeTtl } from './client/notice-policy.js'
 import { statusReason, reasonText } from './client/reasons.js'
 import { createResampler } from './client/resampler.js'
@@ -458,6 +459,8 @@ window.__ModuleLoader__.load({
         let reconnects = 0
         let keepAlive = null
         let keepAliveGain = null
+        // Remote-only recording has no microphone stream to drive the worklet.
+        let silentSource = null
         /** The capture device's own label, for the stats line in the engine log. */
         let micLabel = ''
         /** The loudest sample since the last stats frame: proves the level is healthy. */
@@ -475,8 +478,15 @@ window.__ModuleLoader__.load({
         const remoteAudioState = engineStore.state.remoteAudio
         const remoteReady =
           remoteAudioState == null ? Boolean(engineStore.state.remoteAudioPort) : remoteAudioState.status === 'ready'
-        const remotePort =
-          engineStore.state.remoteMeeting === true && remoteReady ? engineStore.state.remoteAudioPort : null
+        // What this recording captures: the microphone, the computer output, or both.
+        // Microphone off means system audio only: no microphone is opened at all.
+        const plan = captureSources({
+          micEnabled: engineStore.state.micEnabled,
+          remoteMeeting: engineStore.state.remoteMeeting,
+          remoteReady,
+        })
+        const micEnabled = plan.mic
+        const remotePort = plan.remote ? engineStore.state.remoteAudioPort : null
         let remoteSocket = null
         let remoteTimer = null
 
@@ -554,7 +564,7 @@ window.__ModuleLoader__.load({
           if (disposed) return
           const token = await getEngineToken()
           if (disposed) return
-          const trackQuery = tracked ? `?tracks=${channels === 2 ? 'mic,remote' : 'mic'}` : ''
+          const trackQuery = tracked ? plan.trackQuery : ''
           const separator = trackQuery ? '&' : '?'
           const ws = new WebSocket(`${WS_ORIGIN}/ingest${trackQuery}${separator}token=${encodeURIComponent(token)}`)
           socket = ws
@@ -584,12 +594,17 @@ window.__ModuleLoader__.load({
             audio.removeEventListener('statechange', resumeAudio)
           }
           resumeAudio()
-          const source = audio.createMediaStreamSource(stream)
           // A source-aware capture always runs through AudioWorklet: it owns the
           // shared timeline for the microphone and the computer output. The old
           // ScriptProcessor path stays as a microphone-only compatibility fallback.
           tracked = Boolean(audio.audioWorklet)
-          channels = tracked && remotePort ? 2 : 1
+          if (!tracked && !micEnabled) {
+            console.error('[dsh-meeting] system-audio-only recording needs AudioWorklet')
+            return
+          }
+          // How many channels this capture carries (mic, remote, or both).
+          channels = tracked ? Math.max(1, plan.channels) : 1
+          const source = stream ? audio.createMediaStreamSource(stream) : null
           void connect()
           // At 16 kHz the graph already gives us the rate the engine wants; any other
           // rate is filtered down on each channel with its own filter history.
@@ -664,6 +679,11 @@ window.__ModuleLoader__.load({
                 reportDrop()
                 return
               }
+              if (!micEnabled) {
+                // Only the remote channel is recorded; the silent input just ticks the clock.
+                if (message.remote) pushFrame(toPcm(message.remote, remoteResampler, 'remote'), null)
+                return
+              }
               if (!message.mic) return
               pushFrame(
                 toPcm(message.mic, micResampler, 'mic'),
@@ -731,7 +751,16 @@ window.__ModuleLoader__.load({
 
           gain = audio.createGain()
           gain.gain.value = 0
-          source.connect(node)
+          let driver = source
+          if (!driver) {
+            // Remote-only: a zero-valued constant source ticks the worklet at the
+            // graph rate; the remote samples arrive through its port.
+            silentSource = audio.createConstantSource()
+            silentSource.offset.value = 0
+            silentSource.start()
+            driver = silentSource
+          }
+          driver.connect(node)
           node.connect(gain)
           gain.connect(audio.destination)
 
@@ -750,10 +779,12 @@ window.__ModuleLoader__.load({
           // Read at capture start, not at render: a changed device or mode reaches the
           // microphone with the next meeting rather than restarting this one.
           const { micProcessing, micDeviceId } = engineStore.state
-          stream = await openMicrophone(micProcessing, micDeviceId)
-          if (disposed) return
-          const track = stream.getAudioTracks()[0]
-          micLabel = track ? track.label : ''
+          if (micEnabled) {
+            stream = await openMicrophone(micProcessing, micDeviceId)
+            if (disposed) return
+            const track = stream.getAudioTracks()[0]
+            micLabel = track ? track.label : ''
+          }
           await startFallback()
         }
 
@@ -767,6 +798,12 @@ window.__ModuleLoader__.load({
             remoteSocket && remoteSocket.close()
           } catch {}
           if (remoteTimer) clearTimeout(remoteTimer)
+          try {
+            silentSource && silentSource.stop()
+          } catch {}
+          try {
+            silentSource && silentSource.disconnect()
+          } catch {}
           try {
             keepAlive && keepAlive.stop()
           } catch {}
@@ -4215,6 +4252,35 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
+        section(t('sourceGroup')),
+        toggleRow(t('micSourceLabel'), settings.micEnabled !== false, value => {
+          // At least one source stays on; switching the last one off does nothing.
+          if (!value && settings.remoteMeeting !== true) return
+          void onPatch({ micEnabled: value })
+        }),
+        h('div', { style: { ...label2(), marginLeft: space.xl } }, t('micSourceHint')),
+        toggleRow(t('remoteMeetingLabel'), settings.remoteMeeting === true, value => {
+          if (!value && settings.micEnabled === false) return
+          void onPatch({ remoteMeeting: value })
+        }),
+        h('div', { style: { ...label2(), marginLeft: space.xl } }, t('remoteMeetingHint')),
+        remoteStatusLine,
+        remoteStatus &&
+          (remoteStatus === 'failed' || remoteStatus === 'unavailable') &&
+          systemAudioSupported &&
+          settings.remoteMeeting === true
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                onClick: retryRemoteAudio,
+                style: { ...btnSecondary(), marginLeft: space.xl, marginTop: space.sm },
+              },
+              t('remoteAudioRetry'),
+            )
+          : null,
+        h('div', { style: { ...label2(), marginLeft: space.xl, marginTop: space.xs } }, t('sourceAtLeastOne')),
         section(t('audioMic')),
         settingRow(
           t('micDeviceLabel'),
@@ -4253,29 +4319,6 @@ window.__ModuleLoader__.load({
           ),
           { hint: t('micProcessingHint') },
         ),
-        section(t('audioSystem')),
-        toggleRow(
-          t('remoteMeetingLabel'),
-          settings.remoteMeeting === true,
-          value => void onPatch({ remoteMeeting: value }),
-        ),
-        h('div', { style: { ...label2(), marginLeft: space.xl } }, t('remoteMeetingHint')),
-        remoteStatusLine,
-        remoteStatus &&
-          (remoteStatus === 'failed' || remoteStatus === 'unavailable') &&
-          systemAudioSupported &&
-          settings.remoteMeeting === true
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                onClick: retryRemoteAudio,
-                style: { ...btnSecondary(), marginLeft: space.xl, marginTop: space.sm },
-              },
-              t('remoteAudioRetry'),
-            )
-          : null,
       )
     }
 
@@ -5920,9 +5963,11 @@ window.__ModuleLoader__.load({
           ? t('reasonOffline')
           : runningJob
             ? runningJob
-            : recognitionMissing
-              ? recognitionMissing
-              : null
+            : config.settings.micEnabled === false && config.settings.remoteMeeting !== true
+              ? t('reasonNoSource')
+              : recognitionMissing
+                ? recognitionMissing
+                : null
       const stopReason = state.status === 'offline' ? t('reasonOffline') : null
 
       // ── masthead: status line, title, tracks and engine badge ──

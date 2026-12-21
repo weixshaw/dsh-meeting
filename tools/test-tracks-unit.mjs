@@ -9,7 +9,9 @@ assert.deepEqual(parseTrackQuery(null), { legacy: true, ok: true, tracks: [] })
 assert.deepEqual(parseTrackQuery('mic'), { legacy: false, ok: true, tracks: ['mic'] })
 assert.deepEqual(parseTrackQuery('remote,mic'), { legacy: false, ok: true, tracks: ['mic', 'remote'] })
 assert.equal(parseTrackQuery('mic,mic').tracks.join(','), 'mic')
-assert.equal(parseTrackQuery('remote').ok, false)
+// System-audio-only (internal recording, microphone off) is a valid single source.
+assert.deepEqual(parseTrackQuery('remote'), { legacy: false, ok: true, tracks: ['remote'] })
+assert.deepEqual(parseTrackQuery('mic,remote,mic'), { legacy: false, ok: true, tracks: ['mic', 'remote'] })
 assert.equal(parseTrackQuery('mic,garbage').ok, false)
 assert.equal(parseTrackQuery('').ok, false)
 

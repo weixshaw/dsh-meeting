@@ -83,6 +83,7 @@ assert.deepEqual(Object.keys(DEFAULT_SETTINGS), [
   'retranslateModel',
   'retranslateEffort',
   'retranslateBudget',
+  'micEnabled',
   'remoteMeeting',
   'micProcessing',
   'micDeviceId',
@@ -104,6 +105,8 @@ assert.equal(
   'computer-output capture is on by default: the macOS tap is wired and verified',
 )
 assert.equal(defaultSettingsForPlatform('darwin'), DEFAULT_SETTINGS)
+assert.equal(DEFAULT_SETTINGS.micEnabled, true, 'the microphone is a recording source by default')
+assert.equal(defaultSettingsForPlatform('darwin').micEnabled, true, 'macOS defaults the microphone on')
 assert.equal(defaultSettingsForPlatform('darwin').remoteMeeting, true, 'macOS defaults remote audio on')
 assert.equal(defaultSettingsForPlatform('darwin').refine, DEFAULT_SETTINGS.refine)
 assert.equal(DEFAULT_SETTINGS.remoteMeeting, true, 'platform defaults must not mutate the shared object')
