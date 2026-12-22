@@ -39,6 +39,7 @@ import { facetsOf, hasLibraryFilter, meetingTitleOf, parseTags, toggleTag } from
 import { CAPTURE_WORKLET_SOURCE } from './client/capture-worklet.js'
 import { captureSources } from './client/sources.js'
 import { turnParagraphs } from './client/paragraphs.js'
+import { PASTE_IMAGE_TYPES, imageMarkdown, insertAtSelection, noteImages } from './client/notes-images.js'
 import { noticeExpired, noticeSignature, noticeTtl } from './client/notice-policy.js'
 import { statusReason, reasonText } from './client/reasons.js'
 import { createResampler } from './client/resampler.js'
@@ -1718,9 +1719,24 @@ window.__ModuleLoader__.load({
       return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
     }
 
+    /** Read a pasted image as a data URL for the upload. */
+    const readImageFile = file =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error ?? new Error('cannot read image'))
+        reader.readAsDataURL(file)
+      })
+
     /** 「笔记与提问」: one's own notes beside the record, and questions to the AI. */
-    function NotesQaPane({ t, notes, qa, onSaveNotes, onAsk }) {
+    function NotesQaPane({ t, notes, qa, meetingId = null, onSaveNotes, onAsk }) {
       const [saveState, setSaveState] = React.useState('')
+      // The text is local while typing or pasting; a remount (another meeting)
+      // falls back to the saved notes prop.
+      const [draft, setDraft] = React.useState(null)
+      const value = typeof draft === 'string' ? draft : (notes ?? '')
+      const areaRef = React.useRef(null)
+      const [token, setToken] = React.useState('')
       // An empty string shows an empty input regardless of what a reused slot held.
       const [question, setQuestion] = React.useState(null)
       const questionText = typeof question === 'string' ? question : ''
@@ -1747,8 +1763,20 @@ window.__ModuleLoader__.load({
         setSaveState('saving')
         void Promise.resolve(onSaveNotes(value)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
       }
+      React.useEffect(() => {
+        let live = true
+        void getEngineToken()
+          .then(next => {
+            if (live) setToken(next || '')
+          })
+          .catch(() => {})
+        return () => {
+          live = false
+        }
+      }, [])
       const change = event => {
         latest.current = event.target.value
+        setDraft(event.target.value)
         setSaveState('')
         if (timer.current) clearTimeout(timer.current)
         timer.current = setTimeout(() => commit(latest.current), 900)
@@ -1758,6 +1786,64 @@ window.__ModuleLoader__.load({
         clearTimeout(timer.current)
         commit(latest.current)
       }
+      /** Put a snippet into the notes at the caret (or replace the selection) and save shortly. */
+      const insertText = snippet => {
+        const area = areaRef.current
+        const current = latest.current ?? ''
+        const start = area && typeof area.selectionStart === 'number' ? area.selectionStart : current.length
+        const end = area && typeof area.selectionEnd === 'number' ? area.selectionEnd : current.length
+        const next = insertAtSelection(current, snippet, start, end)
+        latest.current = next
+        setDraft(next)
+        setSaveState('')
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(() => commit(latest.current), 900)
+      }
+      // Pasting an image file uploads it beside the notes and inserts its Markdown.
+      const pasteImages = async files => {
+        for (const file of files) {
+          try {
+            const data = await readImageFile(file)
+            const result = await postJson('/notes/image', {
+              ...(meetingId ? { id: meetingId } : {}),
+              mime: file.type,
+              data,
+            })
+            const name = result.ok ? result.data?.name : null
+            if (typeof name !== 'string' || !name) {
+              setSaveState('failed')
+              continue
+            }
+            insertText(imageMarkdown(name))
+          } catch {
+            setSaveState('failed')
+          }
+        }
+      }
+      const paste = event => {
+        const clipboard = event.clipboardData
+        if (!clipboard) return
+        const files = []
+        for (const item of Array.from(clipboard.items || [])) {
+          if (typeof item.type === 'string' && PASTE_IMAGE_TYPES.includes(item.type)) {
+            const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null
+            if (file) files.push(file)
+          }
+        }
+        if (files.length === 0 && clipboard.files) {
+          for (const file of Array.from(clipboard.files)) {
+            if (file && PASTE_IMAGE_TYPES.includes(file.type)) files.push(file)
+          }
+        }
+        if (files.length === 0) return
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        void pasteImages(files)
+      }
+      const imageNames = noteImages(value)
+      const imageUrl = name =>
+        `${HTTP_ORIGIN}/notes/image?name=${encodeURIComponent(name)}` +
+        (meetingId ? `&meeting=${encodeURIComponent(meetingId)}` : '') +
+        `&token=${encodeURIComponent(token)}`
       const send = () => {
         const text = questionText.trim()
         if (!text) return
@@ -1774,11 +1860,13 @@ window.__ModuleLoader__.load({
           t('myNotes'),
         ),
         h('textarea', {
-          defaultValue: notes ?? '',
+          value,
+          ref: areaRef,
           placeholder: t('notesPlaceholder'),
           'aria-label': t('myNotes'),
           onChange: change,
           onBlur: blur,
+          onPaste: paste,
           style: {
             ...design.field(),
             margin: `0 ${space.lg}px`,
@@ -1800,6 +1888,37 @@ window.__ModuleLoader__.load({
                 ? t('notesSaveFailed')
                 : t('notesHint'),
         ),
+        imageNames.length > 0
+          ? h(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', gap: space.xs, padding: `0 ${space.lg}px ${space.sm}px` } },
+              ...imageNames.map(name =>
+                token
+                  ? h(
+                      'a',
+                      {
+                        key: name,
+                        href: imageUrl(name),
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        style: { display: 'block', maxWidth: '100%' },
+                      },
+                      h('img', {
+                        src: imageUrl(name),
+                        alt: t('noteImage'),
+                        style: {
+                          maxWidth: '100%',
+                          maxHeight: 180,
+                          borderRadius: radius.sm,
+                          border: `1px solid ${T.border1}`,
+                          display: 'block',
+                        },
+                      }),
+                    )
+                  : null,
+              ),
+            )
+          : null,
         h(
           'div',
           {
@@ -7029,6 +7148,7 @@ window.__ModuleLoader__.load({
                     notesProps: {
                       t,
                       meetingKey,
+                      meetingId: notesMeetingId,
                       notes: meetingNotes,
                       qa: meetingQa,
                       onSaveNotes: saveNotes,
@@ -7081,6 +7201,7 @@ window.__ModuleLoader__.load({
                     ? h(NotesQaPane, {
                         key: meetingKey,
                         t,
+                        meetingId: notesMeetingId,
                         notes: meetingNotes,
                         qa: meetingQa,
                         onSaveNotes: saveNotes,

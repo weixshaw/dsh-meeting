@@ -313,6 +313,8 @@ const fakeFetch = async (url, options = {}) => {
   }
   if (path.startsWith('/minutes')) return json({ minutes: '', dir: engineState.dir })
   if (path.startsWith('/speakers/registry')) return json({ names: [] })
+  // A pasted image: the engine stores it and answers the asset name.
+  if (path === '/notes/image') return json({ ok: true, name: 'notes-assets/pasted-1.png' })
   return json({})
 }
 
@@ -1806,7 +1808,7 @@ try {
   tree = render()
   const notesBox = controls(tree, node => node.type === 'textarea' && node.props?.['aria-label'] === 'myNotes')[0]
   assert.ok(notesBox, 'the right column has a notes box')
-  assert.equal(notesBox.props.defaultValue, '旧笔记：先记下估值', 'the notes of the meeting on screen are shown')
+  assert.equal(notesBox.props.value, '旧笔记：先记下估值', 'the notes of the meeting on screen are shown')
   assert.ok(
     textOf(tree).includes('估值多少？') && textOf(tree).includes('10.06 亿 [s0001]'),
     'earlier questions and answers are listed',
@@ -1836,6 +1838,64 @@ try {
     ),
     'the question is sent for the viewed meeting',
   )
+  // Pasting an image uploads it into the meeting's notes-assets and inserts its Markdown.
+  const previousFileReader = globalThis.FileReader
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      this.result = file.dataUrl
+      setTimeout(() => this.onload && this.onload(), 0)
+    }
+  }
+  let pastePrevented = false
+  notesBox.props.onPaste({
+    clipboardData: {
+      items: [
+        { type: 'image/png', getAsFile: () => ({ type: 'image/png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }) },
+        { type: 'text/plain', getAsFile: () => null },
+      ],
+    },
+    preventDefault: () => {
+      pastePrevented = true
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 80))
+  tree = render()
+  assert.ok(pastePrevented, 'a paste that carries an image is taken over')
+  const imagePost = fetchBodies.filter(call => call.path === '/notes/image').pop()
+  assert.ok(imagePost, 'the pasted image is uploaded')
+  assert.deepEqual(
+    {
+      mime: JSON.parse(imagePost.body).mime,
+      id: JSON.parse(imagePost.body).id,
+      data: JSON.parse(imagePost.body).data.slice(0, 24),
+    },
+    { mime: 'image/png', id: wideId, data: 'data:image/png;base64,iV' },
+    'the upload names the meeting and carries the image data',
+  )
+  const pastedBox = controls(tree, node => node.type === 'textarea' && node.props?.['aria-label'] === 'myNotes')[0]
+  assert.ok(
+    pastedBox.props.value.includes('![图片](notes-assets/pasted-1.png)'),
+    'the note text receives the image Markdown at the caret',
+  )
+  const notePictures = []
+  walk(tree, node => {
+    if (node.type === 'img' && node.props?.['alt'] === 'noteImage') notePictures.push(node)
+  })
+  assert.equal(notePictures.length, 1, 'the pasted image is shown in the notes')
+  assert.ok(
+    notePictures[0].props.src.includes('/notes/image?name=notes-assets%2Fpasted-1.png') &&
+      notePictures[0].props.src.includes('meeting=20261209-090000') &&
+      notePictures[0].props.src.includes('token=render-token'),
+    'the image is served for this meeting with the capability',
+  )
+  pastedBox.props.onBlur()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const savedNote = fetchBodies.filter(call => call.path === '/notes').pop()
+  assert.ok(
+    JSON.parse(savedNote.body).text.includes('![图片](notes-assets/pasted-1.png)'),
+    'the saved note carries the image reference',
+  )
+  globalThis.FileReader = previousFileReader
   delete globalThis.ResizeObserver
   if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) click(tree, 'backToCurrent')
   tree = render()

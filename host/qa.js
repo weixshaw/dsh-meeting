@@ -13,7 +13,10 @@ export const QA_TIMEOUT_MS = Math.max(15000, Number(process.env.DSH_MEETING_QA_T
  */
 export const askPrompt = ({ question, captions, notes }) => {
   const lines = captions.map(formatCaption).join('\n')
-  const notesText = String(notes ?? '').trim()
+  // Pasted-image markdown is not words; keep the text of the notes for the model.
+  const notesText = String(notes ?? '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .trim()
   return [
     "You answer the user's question about the meeting they are in right now.",
     'Use ONLY the transcript below as evidence about what was said. If it does not cover the question, say so plainly and say what is missing; do not invent facts, numbers or names.',

@@ -52,6 +52,13 @@ try {
   const noCaptions = askPrompt({ question: '现在说了什么？', captions: [], notes: '' })
   assert.ok(noCaptions.includes('(no transcript yet)'), 'an empty transcript is stated, not implied')
   assert.ok(!noCaptions.includes('Notes the user'), 'empty notes are not mentioned')
+  const withImage = askPrompt({
+    question: '这是什么？',
+    captions: [],
+    notes: '看图\n![图片](notes-assets/abc.png)\n关注点',
+  })
+  assert.ok(withImage.includes('关注点'), 'the words of the notes still reach the model')
+  assert.ok(!withImage.includes('notes-assets/abc.png'), 'image markdown is not sent to the model as words')
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

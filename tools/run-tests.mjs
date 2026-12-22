@@ -90,6 +90,7 @@ const TESTS = [
   { name: 'capture-sources', file: 'test-capture-sources.mjs' },
   { name: 'paragraphs', file: 'test-paragraphs.mjs' },
   { name: 'notes-qa', file: 'test-notes-qa.mjs' },
+  { name: 'notes-images', file: 'test-notes-images.mjs' },
   { name: 'tracked-speakers', file: 'test-tracked-speakers.mjs' },
   { name: 'restore-speaker-names', file: 'test-restore-speaker-names.js' },
   { name: 'speaker-names-rev', file: 'test-speaker-names-rev.mjs' },

@@ -341,7 +341,8 @@
       notes: '笔记',
       myNotes: '我的笔记',
       notesPlaceholder: '边听边记，想到什么写什么…',
-      notesHint: '自动保存',
+      notesHint: '自动保存 · 可以直接粘贴图片',
+      noteImage: '笔记图片',
       notesSaved: '已保存',
       notesSaveFailed: '保存失败，请重试',
       askAi: '问 AI',
@@ -748,7 +749,8 @@
       notes: 'Notes',
       myNotes: 'My notes',
       notesPlaceholder: 'Jot things down while listening…',
-      notesHint: 'Saved automatically',
+      notesHint: 'Saved automatically · paste images directly',
+      noteImage: 'Note image',
       notesSaved: 'Saved',
       notesSaveFailed: 'Could not save; try again',
       askAi: 'Ask AI',
@@ -1176,7 +1178,8 @@
       notes: 'メモ',
       myNotes: '自分のメモ',
       notesPlaceholder: '聞きながらメモを取る…',
-      notesHint: '自動保存',
+      notesHint: '自動保存 · 画像を直接貼り付けられます',
+      noteImage: 'メモの画像',
       notesSaved: '保存しました',
       notesSaveFailed: '保存に失敗しました。もう一度お試しください',
       askAi: 'AI に質問',
@@ -2071,6 +2074,29 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       source: turn?.source,
       first: index === 0,
     }))
+  }
+
+  // src/client/notes-images.js
+  var IMAGE_REFERENCE = /!\[[^\]]*\]\((notes-assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif))\)/g
+  var PASTE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+  function noteImages(text) {
+    const out = []
+    for (const match of String(text ?? '').matchAll(IMAGE_REFERENCE)) {
+      if (!out.includes(match[1])) out.push(match[1])
+    }
+    return out
+  }
+  var imageMarkdown = name => `![图片](${name})`
+  function insertAtSelection(text, snippet, start, end) {
+    const source = String(text ?? '')
+    const clamp = value => Math.max(0, Math.min(Number.isFinite(value) ? value : source.length, source.length))
+    const from = clamp(start)
+    const to = Math.max(from, clamp(end))
+    const before = source.slice(0, from)
+    const after = source.slice(to)
+    const prefix = before && !before.endsWith('\n') ? '\n' : ''
+    const suffix = after && !after.startsWith('\n') ? '\n' : ''
+    return `${before}${prefix}${snippet}${suffix}${after}`
   }
 
   // src/client/notice-policy.js
@@ -3925,8 +3951,19 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }
         return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
       }
-      function NotesQaPane({ t, notes, qa, onSaveNotes, onAsk }) {
+      const readImageFile = file =>
+        new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result ?? ''))
+          reader.onerror = () => reject(reader.error ?? new Error('cannot read image'))
+          reader.readAsDataURL(file)
+        })
+      function NotesQaPane({ t, notes, qa, meetingId = null, onSaveNotes, onAsk }) {
         const [saveState, setSaveState] = React.useState('')
+        const [draft, setDraft] = React.useState(null)
+        const value = typeof draft === 'string' ? draft : (notes ?? '')
+        const areaRef = React.useRef(null)
+        const [token, setToken] = React.useState('')
         const [question, setQuestion] = React.useState(null)
         const questionText = typeof question === 'string' ? question : ''
         const timer = React.useRef(null)
@@ -3946,13 +3983,25 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           },
           [],
         )
-        const commit = value => {
+        const commit = value2 => {
           timer.current = null
           setSaveState('saving')
-          void Promise.resolve(onSaveNotes(value)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
+          void Promise.resolve(onSaveNotes(value2)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
         }
+        React.useEffect(() => {
+          let live = true
+          void getEngineToken()
+            .then(next => {
+              if (live) setToken(next || '')
+            })
+            .catch(() => {})
+          return () => {
+            live = false
+          }
+        }, [])
         const change = event => {
           latest.current = event.target.value
+          setDraft(event.target.value)
           setSaveState('')
           if (timer.current) clearTimeout(timer.current)
           timer.current = setTimeout(() => commit(latest.current), 900)
@@ -3962,6 +4011,62 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           clearTimeout(timer.current)
           commit(latest.current)
         }
+        const insertText = snippet => {
+          const area = areaRef.current
+          const current = latest.current ?? ''
+          const start = area && typeof area.selectionStart === 'number' ? area.selectionStart : current.length
+          const end = area && typeof area.selectionEnd === 'number' ? area.selectionEnd : current.length
+          const next = insertAtSelection(current, snippet, start, end)
+          latest.current = next
+          setDraft(next)
+          setSaveState('')
+          if (timer.current) clearTimeout(timer.current)
+          timer.current = setTimeout(() => commit(latest.current), 900)
+        }
+        const pasteImages = async files => {
+          for (const file of files) {
+            try {
+              const data = await readImageFile(file)
+              const result = await postJson('/notes/image', {
+                ...(meetingId ? { id: meetingId } : {}),
+                mime: file.type,
+                data,
+              })
+              const name = result.ok ? result.data?.name : null
+              if (typeof name !== 'string' || !name) {
+                setSaveState('failed')
+                continue
+              }
+              insertText(imageMarkdown(name))
+            } catch {
+              setSaveState('failed')
+            }
+          }
+        }
+        const paste = event => {
+          const clipboard = event.clipboardData
+          if (!clipboard) return
+          const files = []
+          for (const item of Array.from(clipboard.items || [])) {
+            if (typeof item.type === 'string' && PASTE_IMAGE_TYPES.includes(item.type)) {
+              const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null
+              if (file) files.push(file)
+            }
+          }
+          if (files.length === 0 && clipboard.files) {
+            for (const file of Array.from(clipboard.files)) {
+              if (file && PASTE_IMAGE_TYPES.includes(file.type)) files.push(file)
+            }
+          }
+          if (files.length === 0) return
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          void pasteImages(files)
+        }
+        const imageNames = noteImages(value)
+        const imageUrl = name =>
+          `${HTTP_ORIGIN}/notes/image?name=${encodeURIComponent(name)}` +
+          (meetingId ? `&meeting=${encodeURIComponent(meetingId)}` : '') +
+          `&token=${encodeURIComponent(token)}`
         const send = () => {
           const text = questionText.trim()
           if (!text) return
@@ -3980,11 +4085,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             t('myNotes'),
           ),
           h('textarea', {
-            defaultValue: notes ?? '',
+            value,
+            ref: areaRef,
             placeholder: t('notesPlaceholder'),
             'aria-label': t('myNotes'),
             onChange: change,
             onBlur: blur,
+            onPaste: paste,
             style: {
               ...field(),
               margin: `0 ${space2.lg}px`,
@@ -4006,6 +4113,44 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   ? t('notesSaveFailed')
                   : t('notesHint'),
           ),
+          imageNames.length > 0
+            ? h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: space2.xs,
+                    padding: `0 ${space2.lg}px ${space2.sm}px`,
+                  },
+                },
+                ...imageNames.map(name =>
+                  token
+                    ? h(
+                        'a',
+                        {
+                          key: name,
+                          href: imageUrl(name),
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                          style: { display: 'block', maxWidth: '100%' },
+                        },
+                        h('img', {
+                          src: imageUrl(name),
+                          alt: t('noteImage'),
+                          style: {
+                            maxWidth: '100%',
+                            maxHeight: 180,
+                            borderRadius: radius2.sm,
+                            border: `1px solid ${T2.border1}`,
+                            display: 'block',
+                          },
+                        }),
+                      )
+                    : null,
+                ),
+              )
+            : null,
           h(
             'div',
             {
@@ -8773,6 +8918,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       notesProps: {
                         t,
                         meetingKey,
+                        meetingId: notesMeetingId,
                         notes: meetingNotes,
                         qa: meetingQa,
                         onSaveNotes: saveNotes,
@@ -8825,6 +8971,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       ? h(NotesQaPane, {
                           key: meetingKey,
                           t,
+                          meetingId: notesMeetingId,
                           notes: meetingNotes,
                           qa: meetingQa,
                           onSaveNotes: saveNotes,
