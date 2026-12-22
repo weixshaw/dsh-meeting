@@ -12,6 +12,7 @@ import { ortInstalled, recutSupported } from './lib/ort-runtime.js'
 import { captionId, normalizeLang } from './lib/caption.js'
 import { missingRecognitionMessage, recognitionStatus, recognizerConfig } from './lib/recognition.js'
 import { isMeaningfulText, segmentRms } from './lib/text-filter.js'
+import { readNotes, readQa } from './lib/notes-qa.js'
 import { isEchoDuplicate } from './lib/echo.js'
 import { assignRefined, refineAvailable, refineCaptions } from './lib/refine.js'
 import { readWav, WavWriter } from './lib/wav.js'
@@ -174,6 +175,9 @@ export function createCapture(runtime) {
     state.speakerTracks = null
     state.clientStats = null
     state.diarizationRev = 0
+    // A new meeting starts with blank notes and no questions.
+    state.notes = ''
+    state.qa = []
     state.speakerNamesRev = 0
     runtime.voiceprints?.resetLive()
     runtime.refinement.resetForNewMeeting()
@@ -718,6 +722,8 @@ export function createCapture(runtime) {
       state.captions = captions
       state.seq = captions[captions.length - 1].seq
       state.dir = dir
+      state.notes = readNotes(dir)
+      state.qa = readQa(dir)
       const report = runtime.store.readSpeakerReport(dir)
       state.speakerQuality = report?.quality ?? null
       state.speakerTracks = report?.tracks ?? null

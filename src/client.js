@@ -38,6 +38,7 @@ import { createTextView } from './client/text-view.js'
 import { facetsOf, hasLibraryFilter, meetingTitleOf, parseTags, toggleTag } from './client/metadata.js'
 import { CAPTURE_WORKLET_SOURCE } from './client/capture-worklet.js'
 import { captureSources } from './client/sources.js'
+import { turnParagraphs } from './client/paragraphs.js'
 import { noticeExpired, noticeSignature, noticeTtl } from './client/notice-policy.js'
 import { statusReason, reasonText } from './client/reasons.js'
 import { createResampler } from './client/resampler.js'
@@ -315,7 +316,9 @@ window.__ModuleLoader__.load({
                   message.type === 'speakers' ||
                   message.type === 'voiceprints' ||
                   message.type === 'diarization' ||
-                  message.type === 'retranslate')
+                  message.type === 'retranslate' ||
+                  message.type === 'qa' ||
+                  message.type === 'notes')
               ) {
                 engineRefreshSoon()
               }
@@ -1488,7 +1491,8 @@ window.__ModuleLoader__.load({
      * translations sit beneath it. The left rule marks the turn; a search hit
      * tints it, and a hit inside the text is marked.
      */
-    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered }) {
+    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered, captionsById }) {
+      const paragraphs = turnParagraphs(turn, captionsById)
       const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
       const playing = playingId === first.id
       const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
@@ -1538,10 +1542,41 @@ window.__ModuleLoader__.load({
             ? h('span', { style: { fontSize: type.xs, color: T.label2 } }, t('turnCount', { n: turn.count }))
             : null,
         ),
-        h(
-          'p',
-          { style: { margin: 0, fontSize: type.md, lineHeight: 1.65, color: T.label } },
-          markText(turn.text, query),
+        ...paragraphs.map((para, index) =>
+          h(
+            'p',
+            {
+              key: `${para.captionId ?? 'p'}${index}`,
+              id: index > 0 && para.first && para.captionId ? domKey('mtg', para.captionId) : undefined,
+              style: {
+                margin: index === 0 ? 0 : `${space.xs}px 0 0`,
+                fontSize: type.md,
+                lineHeight: 1.65,
+                color: T.label,
+              },
+            },
+            index > 0 && para.first && para.captionId && para.t0 != null
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => onPlay({ id: para.captionId, t0: para.t0, t1: para.t1, source: para.source }),
+                    title: `${playingId === para.captionId ? t('stopClip') : t('playClip')} · ${para.captionId}`,
+                    'aria-label': `${t('playClip')} ${fmtTime(para.t0)}`,
+                    style: {
+                      ...textButton(),
+                      ...mono,
+                      color: playingId === para.captionId ? ACCENT : T.label2,
+                      padding: 0,
+                      marginRight: space.xs,
+                      fontSize: type.xs,
+                    },
+                  },
+                  fmtTime(para.t0),
+                )
+              : null,
+            markText(para.text, query),
+          ),
         ),
         translations.length > 0
           ? h(
@@ -1566,7 +1601,11 @@ window.__ModuleLoader__.load({
      * turns come from the engine (`/state.turns` live, `/meetings/<id>.turns`
      * saved), built from the same captions the caption rows would show.
      */
-    function DialogueView({ t, turns, status, query, highlight, playingId, onPlay }) {
+    function DialogueView({ t, turns, status, query, highlight, playingId, onPlay, captions }) {
+      const captionsById = React.useMemo(
+        () => new Map((Array.isArray(captions) ? captions : []).map(caption => [String(caption.id), caption])),
+        [captions],
+      )
       if (!Array.isArray(turns) || turns.length === 0) {
         return h(
           'div',
@@ -1581,7 +1620,7 @@ window.__ModuleLoader__.load({
       }
       const numbered = numberedSources(turns)
       return turns.map(turn =>
-        h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered }),
+        h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered, captionsById }),
       )
     }
 
@@ -1677,6 +1716,206 @@ window.__ModuleLoader__.load({
         parts[current].push(line)
       }
       return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
+    }
+
+    /** 「笔记与提问」: one's own notes beside the record, and questions to the AI. */
+    function NotesQaPane({ t, notes, qa, onSaveNotes, onAsk }) {
+      const [saveState, setSaveState] = React.useState('')
+      // An empty string shows an empty input regardless of what a reused slot held.
+      const [question, setQuestion] = React.useState(null)
+      const questionText = typeof question === 'string' ? question : ''
+      const timer = React.useRef(null)
+      const latest = React.useRef(notes ?? '')
+      const saveRef = React.useRef(onSaveNotes)
+      saveRef.current = onSaveNotes
+      React.useEffect(() => {
+        latest.current = notes ?? ''
+      }, [notes])
+      // Leaving the pane saves what was typed but not yet committed.
+      React.useEffect(
+        () => () => {
+          if (timer.current) {
+            clearTimeout(timer.current)
+            timer.current = null
+            void saveRef.current(latest.current)
+          }
+        },
+        [],
+      )
+      const commit = value => {
+        timer.current = null
+        setSaveState('saving')
+        void Promise.resolve(onSaveNotes(value)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
+      }
+      const change = event => {
+        latest.current = event.target.value
+        setSaveState('')
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(() => commit(latest.current), 900)
+      }
+      const blur = () => {
+        if (!timer.current) return
+        clearTimeout(timer.current)
+        commit(latest.current)
+      }
+      const send = () => {
+        const text = questionText.trim()
+        if (!text) return
+        setQuestion('')
+        void onAsk(text)
+      }
+      const items = Array.isArray(qa) ? qa : []
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+        h(
+          'div',
+          { style: { padding: `${space.sm}px ${space.lg}px`, fontSize: type.sm, fontWeight: 600, color: T.label } },
+          t('myNotes'),
+        ),
+        h('textarea', {
+          defaultValue: notes ?? '',
+          placeholder: t('notesPlaceholder'),
+          'aria-label': t('myNotes'),
+          onChange: change,
+          onBlur: blur,
+          style: {
+            ...design.field(),
+            margin: `0 ${space.lg}px`,
+            minHeight: 90,
+            flex: '0 0 auto',
+            resize: 'vertical',
+            fontFamily: 'inherit',
+            lineHeight: 1.6,
+          },
+        }),
+        h(
+          'div',
+          { style: { ...label2(), padding: `${space.xs}px ${space.lg}px`, minHeight: 18 } },
+          saveState === 'saving'
+            ? t('saving')
+            : saveState === 'saved'
+              ? t('notesSaved')
+              : saveState === 'failed'
+                ? t('notesSaveFailed')
+                : t('notesHint'),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              borderTop: `1px solid ${T.border1}`,
+              margin: `${space.xs}px 0 0`,
+              padding: `${space.sm}px ${space.lg}px 0`,
+              fontSize: type.sm,
+              fontWeight: 600,
+              color: T.label,
+            },
+          },
+          t('askAi'),
+        ),
+        h(
+          'div',
+          { style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: `${space.xs}px ${space.lg}px` } },
+          items.length === 0
+            ? h('div', { style: hint() }, t('askHint'))
+            : items.map(item =>
+                h(
+                  'div',
+                  { key: item.qid, style: { marginBottom: space.sm, fontSize: type.sm, lineHeight: 1.6 } },
+                  h('div', { style: { fontWeight: 600, color: T.label } }, `Q  ${item.q}`),
+                  item.pending
+                    ? h('div', { style: { ...label2(), marginTop: 2 } }, t('askPending'))
+                    : item.error
+                      ? h('div', { style: { color: T.error, marginTop: 2 } }, t('askFailed', { reason: item.error }))
+                      : h('div', { style: { color: T.label, marginTop: 2, whiteSpace: 'pre-wrap' } }, item.a),
+                ),
+              ),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              gap: space.xs,
+              padding: `${space.xs}px ${space.lg}px ${space.sm}px`,
+              borderTop: `1px solid ${T.border1}`,
+            },
+          },
+          h('input', {
+            type: 'text',
+            value: questionText,
+            placeholder: t('askPlaceholder'),
+            'aria-label': t('askAi'),
+            onChange: event => setQuestion(event.target.value),
+            onKeyDown: event => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault()
+                send()
+              }
+            },
+            style: { ...design.field(), flex: 1, minWidth: 0 },
+          }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              onClick: send,
+              disabled: !questionText.trim(),
+              style: { ...btnPrimary(), ...(questionText.trim() ? {} : disabledStyle) },
+            },
+            t('askSend'),
+          ),
+        ),
+      )
+    }
+
+    /** The wide layout's right column: AI minutes, or one's own notes and questions. */
+    function MeetingRightPane({ t, minutesProps, notesProps }) {
+      // null means minutes; only an explicit notes pick switches.
+      const [picked, setPicked] = React.useState(null)
+      const tab = picked === 'notes' ? 'notes' : 'minutes'
+      const tabs = [
+        ['minutes', t('minutes')],
+        ['notes', t('notes')],
+      ]
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
+        h(
+          'div',
+          {
+            role: 'tablist',
+            'aria-label': t('minutes'),
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.xs,
+              padding: `0 ${space.md}px`,
+              borderBottom: `1px solid ${T.border1}`,
+            },
+          },
+          ...tabs.map(([key, label]) =>
+            h(
+              'button',
+              {
+                key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': tab === key ? 'true' : 'false',
+                onClick: () => setPicked(key === 'notes' ? 'notes' : null),
+                className: 'dshm-btn',
+                style: tab === key ? tabActive() : tabIdle(),
+              },
+              label,
+            ),
+          ),
+        ),
+        tab === 'minutes'
+          ? h(MinutesSplitPane, minutesProps)
+          : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
+      )
     }
 
     /** The minutes as tabbed sections, the way a notes app shows them beside the record. */
@@ -1926,6 +2165,7 @@ window.__ModuleLoader__.load({
             ? h(DialogueView, {
                 t,
                 turns,
+                captions,
                 status,
                 query: view.query,
                 highlight: view.highlight,
@@ -2962,7 +3202,7 @@ window.__ModuleLoader__.load({
     const mastheadChip = (label, title) => h('span', { title, style: chip() }, label)
 
     /** The page tabs in order; the tablist's arrow keys walk this list. */
-    const PAGE_TABS = ['transcript', 'minutes', 'library']
+    const PAGE_TABS = ['transcript', 'minutes', 'notes', 'library']
     const SETTINGS_TABS = ['general', 'minutes', 'translate', 'speakers', 'audio']
 
     /**
@@ -4645,6 +4885,10 @@ window.__ModuleLoader__.load({
               // re-cut inside its directory, if one exists.
               recutOf: summary.recutOf || null,
               recutId: summary.recutId || null,
+              // The dialogue reading and the meeting's own notes/questions.
+              turns: Array.isArray(value.turns) ? value.turns : [],
+              notes: typeof value.notes === 'string' ? value.notes : '',
+              qa: Array.isArray(value.qa) ? value.qa : [],
             }
             setViewing(next)
             if (options.open === true) setTab('transcript')
@@ -6421,6 +6665,18 @@ window.__ModuleLoader__.load({
         reportBlocked,
         pushEvent,
       } = session
+      // Notes and questions belong to the meeting on screen: the saved one when
+      // viewing history, otherwise the live/current meeting.
+      const notesMeetingId = book.viewing ? book.viewing.id : null
+      const meetingNotes = book.viewing ? (book.viewing.notes ?? '') : (state.notes ?? '')
+      const meetingQa = book.viewing ? (book.viewing.qa ?? []) : (state.qa ?? [])
+      const saveNotes = async text => {
+        const result = await postJson('/notes', notesMeetingId ? { id: notesMeetingId, text } : { text })
+        return result.ok
+      }
+      const askAi = async question => {
+        await postJson('/ask', notesMeetingId ? { id: notesMeetingId, question } : { question })
+      }
       const listRef = React.useRef(null)
       /** The masthead's Settings button, focused again when the dialog closes. */
       const settingsButtonRef = React.useRef(null)
@@ -6760,18 +7016,25 @@ window.__ModuleLoader__.load({
                     onListScroll,
                   }),
                   h('div', { style: { width: 1, flex: '0 0 1px', background: T.border1 } }),
-                  h(
-                    'div',
-                    { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } },
-                    h(MinutesSplitPane, {
+                  h(MeetingRightPane, {
+                    t,
+                    minutesProps: {
                       t,
                       minutes: minutes.minutes,
                       audit: book.viewing ? book.viewing.audit : minutes.audit,
                       viewing: book.viewing,
                       onJump: view.jump,
                       onCopy: text => void writeClipboard(text),
-                    }),
-                  ),
+                    },
+                    notesProps: {
+                      t,
+                      meetingKey,
+                      notes: meetingNotes,
+                      qa: meetingQa,
+                      onSaveNotes: saveNotes,
+                      onAsk: askAi,
+                    },
+                  }),
                 )
             : viewingLoading
               ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
@@ -6780,6 +7043,7 @@ window.__ModuleLoader__.load({
                   ? h(DialogueView, {
                       t,
                       turns,
+                      captions,
                       status: state.status,
                       query: view.query,
                       highlight: view.highlight,
@@ -6813,38 +7077,47 @@ window.__ModuleLoader__.load({
                       viewing: book.viewing,
                       onJump: view.jump,
                     })
-                  : h(LibraryPane, {
-                      t,
-                      rows: library.rows,
-                      snippets: library.snippets,
-                      query: library.query,
-                      filter: library.filter,
-                      onFilter: library.setFilter,
-                      facets: library.facets,
-                      searching: library.searching,
-                      searchFailed: library.searchFailed,
-                      loaded: library.active || book.history !== null,
-                      selected: book.selected,
-                      onToggleSelected: toggleSelected,
-                      onOpen: book.openMeeting,
-                      onEdit: editor.open,
-                      exportMenuId,
-                      onToggleExport: toggleExport,
-                      onExport: exportRow,
-                      locale,
-                      editor: editor.item
-                        ? {
-                            item: editor.item,
-                            draft: editor.draft,
-                            saving: editor.saving,
-                            onDraft: editor.update,
-                            onAddTag: editor.addTag,
-                            onRemoveTag: editor.removeTag,
-                            onSave: () => void editor.save(),
-                            onClose: editor.close,
-                          }
-                        : null,
-                    }),
+                  : tab === 'notes'
+                    ? h(NotesQaPane, {
+                        key: meetingKey,
+                        t,
+                        notes: meetingNotes,
+                        qa: meetingQa,
+                        onSaveNotes: saveNotes,
+                        onAsk: askAi,
+                      })
+                    : h(LibraryPane, {
+                        t,
+                        rows: library.rows,
+                        snippets: library.snippets,
+                        query: library.query,
+                        filter: library.filter,
+                        onFilter: library.setFilter,
+                        facets: library.facets,
+                        searching: library.searching,
+                        searchFailed: library.searchFailed,
+                        loaded: library.active || book.history !== null,
+                        selected: book.selected,
+                        onToggleSelected: toggleSelected,
+                        onOpen: book.openMeeting,
+                        onEdit: editor.open,
+                        exportMenuId,
+                        onToggleExport: toggleExport,
+                        onExport: exportRow,
+                        locale,
+                        editor: editor.item
+                          ? {
+                              item: editor.item,
+                              draft: editor.draft,
+                              saving: editor.saving,
+                              onDraft: editor.update,
+                              onAddTag: editor.addTag,
+                              onRemoveTag: editor.removeTag,
+                              onSave: () => void editor.save(),
+                              onClose: editor.close,
+                            }
+                          : null,
+                      }),
         ),
         h(PageFooter, { t, state, settings: config.settings }),
       ]

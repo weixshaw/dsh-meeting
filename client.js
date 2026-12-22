@@ -338,6 +338,18 @@
       copyMinutes: '复制纪要',
       refine: '精修',
       transcript: '对话',
+      notes: '笔记',
+      myNotes: '我的笔记',
+      notesPlaceholder: '边听边记，想到什么写什么…',
+      notesHint: '自动保存',
+      notesSaved: '已保存',
+      notesSaveFailed: '保存失败，请重试',
+      askAi: '问 AI',
+      askHint: '针对当前会议提问，例如“刚才提到的关键数字是什么？” 回答只依据转写内容。',
+      askPlaceholder: '向 AI 提问…',
+      askSend: '提问',
+      askPending: '正在思考…',
+      askFailed: '没有答上来：{reason}',
       speakerMe: '我',
       speakerRemote: '对方',
       speakerRemoteNumbered: '对方 {n}',
@@ -733,6 +745,18 @@
       copyMinutes: 'Copy minutes',
       refine: 'Refine',
       transcript: 'Dialogue',
+      notes: 'Notes',
+      myNotes: 'My notes',
+      notesPlaceholder: 'Jot things down while listening…',
+      notesHint: 'Saved automatically',
+      notesSaved: 'Saved',
+      notesSaveFailed: 'Could not save; try again',
+      askAi: 'Ask AI',
+      askHint: 'Ask about this meeting, e.g. “what were the key figures?” Answers rely only on the transcript.',
+      askPlaceholder: 'Ask the AI…',
+      askSend: 'Ask',
+      askPending: 'Thinking…',
+      askFailed: 'No answer: {reason}',
       speakerMe: 'Me',
       speakerRemote: 'Other side',
       speakerRemoteNumbered: 'Other side {n}',
@@ -1149,6 +1173,18 @@
       copyMinutes: '議事録をコピー',
       refine: '再認識',
       transcript: '対話',
+      notes: 'メモ',
+      myNotes: '自分のメモ',
+      notesPlaceholder: '聞きながらメモを取る…',
+      notesHint: '自動保存',
+      notesSaved: '保存しました',
+      notesSaveFailed: '保存に失敗しました。もう一度お試しください',
+      askAi: 'AI に質問',
+      askHint: 'この会議について質問できます（例：「さっきの重要な数字は？」）。回答は文字起こしだけに基づきます。',
+      askPlaceholder: 'AI に質問…',
+      askSend: '質問',
+      askPending: '考えています…',
+      askFailed: '回答できませんでした：{reason}',
       speakerMe: '自分',
       speakerRemote: '相手',
       speakerRemoteNumbered: '相手 {n}',
@@ -1954,6 +1990,89 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     }
   }
 
+  // src/client/paragraphs.js
+  var SENTENCE_END = '。！？!?；;…\n'
+  var TRAILING_CLOSERS = `”’）)]」』】"'`
+  function sentences(text) {
+    const out = []
+    let current = ''
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i]
+      current += char
+      const ends = SENTENCE_END.includes(char) || (char === '.' && (i + 1 >= text.length || /\s/.test(text[i + 1])))
+      if (!ends) continue
+      while (i + 1 < text.length && TRAILING_CLOSERS.includes(text[i + 1])) current += text[++i]
+      if (current.trim()) out.push(current.trim())
+      current = ''
+    }
+    if (current.trim()) out.push(current.trim())
+    return out
+  }
+  function breakLong(piece, max) {
+    if (piece.length <= max * 1.5) return [piece]
+    const out = []
+    let rest = piece
+    while (rest.length > max * 1.5) {
+      let cut = -1
+      for (let i = Math.min(max, rest.length - 1); i > max * 0.4; i--) {
+        if ('，,、 	'.includes(rest[i])) {
+          cut = i + (rest[i] === ' ' || rest[i] === '	' ? 0 : 1)
+          break
+        }
+      }
+      if (cut < 0) cut = max
+      out.push(rest.slice(0, cut).trim())
+      rest = rest.slice(cut).trim()
+    }
+    if (rest) out.push(rest)
+    return out
+  }
+  function splitParagraphs(text, { min = 70, max = 170 } = {}) {
+    const source = String(text ?? '').trim()
+    if (!source) return []
+    const out = []
+    let current = ''
+    for (const sentence of sentences(source)) {
+      for (const piece of breakLong(sentence, max)) {
+        if (current && (current.length >= min || current.length + piece.length > max)) {
+          out.push(current.trim())
+          current = ''
+        }
+        current += piece
+      }
+    }
+    if (current.trim()) out.push(current.trim())
+    return out
+  }
+  function turnParagraphs(turn, captionsById) {
+    const ids = Array.isArray(turn?.captionIds) ? turn.captionIds : []
+    const captions = ids.map(id => captionsById && captionsById.get(String(id))).filter(Boolean)
+    if (captions.length > 0) {
+      const out = []
+      for (const caption of captions) {
+        splitParagraphs(caption.text ?? '').forEach((text, index) => {
+          out.push({
+            text,
+            captionId: String(caption.id),
+            t0: caption.t0,
+            t1: caption.t1,
+            source: caption.source,
+            first: index === 0,
+          })
+        })
+      }
+      return out
+    }
+    return splitParagraphs(turn?.text ?? '').map((text, index) => ({
+      text,
+      captionId: ids[0],
+      t0: turn?.t0,
+      t1: turn?.t1,
+      source: turn?.source,
+      first: index === 0,
+    }))
+  }
+
   // src/client/notice-policy.js
   var NOTICE_TTL = {
     progress: 0,
@@ -2584,7 +2703,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     message.type === 'speakers' ||
                     message.type === 'voiceprints' ||
                     message.type === 'diarization' ||
-                    message.type === 'retranslate')
+                    message.type === 'retranslate' ||
+                    message.type === 'qa' ||
+                    message.type === 'notes')
                 ) {
                   engineRefreshSoon()
                 }
@@ -3588,7 +3709,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         if (at < source.length) out.push(source.slice(at))
         return out
       }
-      function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered }) {
+      function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered, captionsById }) {
+        const paragraphs = turnParagraphs(turn, captionsById)
         const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
         const playing = playingId === first.id
         const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
@@ -3638,10 +3760,41 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               ? h('span', { style: { fontSize: type2.xs, color: T2.label2 } }, t('turnCount', { n: turn.count }))
               : null,
           ),
-          h(
-            'p',
-            { style: { margin: 0, fontSize: type2.md, lineHeight: 1.65, color: T2.label } },
-            markText(turn.text, query),
+          ...paragraphs.map((para, index) =>
+            h(
+              'p',
+              {
+                key: `${para.captionId ?? 'p'}${index}`,
+                id: index > 0 && para.first && para.captionId ? domKey('mtg', para.captionId) : void 0,
+                style: {
+                  margin: index === 0 ? 0 : `${space2.xs}px 0 0`,
+                  fontSize: type2.md,
+                  lineHeight: 1.65,
+                  color: T2.label,
+                },
+              },
+              index > 0 && para.first && para.captionId && para.t0 != null
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => onPlay({ id: para.captionId, t0: para.t0, t1: para.t1, source: para.source }),
+                      title: `${playingId === para.captionId ? t('stopClip') : t('playClip')} · ${para.captionId}`,
+                      'aria-label': `${t('playClip')} ${fmtTime(para.t0)}`,
+                      style: {
+                        ...textButton2(),
+                        ...mono2,
+                        color: playingId === para.captionId ? ACCENT2 : T2.label2,
+                        padding: 0,
+                        marginRight: space2.xs,
+                        fontSize: type2.xs,
+                      },
+                    },
+                    fmtTime(para.t0),
+                  )
+                : null,
+              markText(para.text, query),
+            ),
           ),
           translations.length > 0
             ? h(
@@ -3660,7 +3813,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             : null,
         )
       }
-      function DialogueView({ t, turns, status, query, highlight, playingId, onPlay }) {
+      function DialogueView({ t, turns, status, query, highlight, playingId, onPlay, captions }) {
+        const captionsById = React.useMemo(
+          () => new Map((Array.isArray(captions) ? captions : []).map(caption => [String(caption.id), caption])),
+          [captions],
+        )
         if (!Array.isArray(turns) || turns.length === 0) {
           return h(
             'div',
@@ -3675,7 +3832,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }
         const numbered = numberedSources(turns)
         return turns.map(turn =>
-          h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered }),
+          h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered, captionsById }),
         )
       }
       function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {
@@ -3767,6 +3924,201 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           parts[current].push(line)
         }
         return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
+      }
+      function NotesQaPane({ t, notes, qa, onSaveNotes, onAsk }) {
+        const [saveState, setSaveState] = React.useState('')
+        const [question, setQuestion] = React.useState(null)
+        const questionText = typeof question === 'string' ? question : ''
+        const timer = React.useRef(null)
+        const latest = React.useRef(notes ?? '')
+        const saveRef = React.useRef(onSaveNotes)
+        saveRef.current = onSaveNotes
+        React.useEffect(() => {
+          latest.current = notes ?? ''
+        }, [notes])
+        React.useEffect(
+          () => () => {
+            if (timer.current) {
+              clearTimeout(timer.current)
+              timer.current = null
+              void saveRef.current(latest.current)
+            }
+          },
+          [],
+        )
+        const commit = value => {
+          timer.current = null
+          setSaveState('saving')
+          void Promise.resolve(onSaveNotes(value)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
+        }
+        const change = event => {
+          latest.current = event.target.value
+          setSaveState('')
+          if (timer.current) clearTimeout(timer.current)
+          timer.current = setTimeout(() => commit(latest.current), 900)
+        }
+        const blur = () => {
+          if (!timer.current) return
+          clearTimeout(timer.current)
+          commit(latest.current)
+        }
+        const send = () => {
+          const text = questionText.trim()
+          if (!text) return
+          setQuestion('')
+          void onAsk(text)
+        }
+        const items = Array.isArray(qa) ? qa : []
+        return h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+          h(
+            'div',
+            {
+              style: { padding: `${space2.sm}px ${space2.lg}px`, fontSize: type2.sm, fontWeight: 600, color: T2.label },
+            },
+            t('myNotes'),
+          ),
+          h('textarea', {
+            defaultValue: notes ?? '',
+            placeholder: t('notesPlaceholder'),
+            'aria-label': t('myNotes'),
+            onChange: change,
+            onBlur: blur,
+            style: {
+              ...field(),
+              margin: `0 ${space2.lg}px`,
+              minHeight: 90,
+              flex: '0 0 auto',
+              resize: 'vertical',
+              fontFamily: 'inherit',
+              lineHeight: 1.6,
+            },
+          }),
+          h(
+            'div',
+            { style: { ...label22(), padding: `${space2.xs}px ${space2.lg}px`, minHeight: 18 } },
+            saveState === 'saving'
+              ? t('saving')
+              : saveState === 'saved'
+                ? t('notesSaved')
+                : saveState === 'failed'
+                  ? t('notesSaveFailed')
+                  : t('notesHint'),
+          ),
+          h(
+            'div',
+            {
+              style: {
+                borderTop: `1px solid ${T2.border1}`,
+                margin: `${space2.xs}px 0 0`,
+                padding: `${space2.sm}px ${space2.lg}px 0`,
+                fontSize: type2.sm,
+                fontWeight: 600,
+                color: T2.label,
+              },
+            },
+            t('askAi'),
+          ),
+          h(
+            'div',
+            { style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: `${space2.xs}px ${space2.lg}px` } },
+            items.length === 0
+              ? h('div', { style: hint2() }, t('askHint'))
+              : items.map(item =>
+                  h(
+                    'div',
+                    { key: item.qid, style: { marginBottom: space2.sm, fontSize: type2.sm, lineHeight: 1.6 } },
+                    h('div', { style: { fontWeight: 600, color: T2.label } }, `Q  ${item.q}`),
+                    item.pending
+                      ? h('div', { style: { ...label22(), marginTop: 2 } }, t('askPending'))
+                      : item.error
+                        ? h('div', { style: { color: T2.error, marginTop: 2 } }, t('askFailed', { reason: item.error }))
+                        : h('div', { style: { color: T2.label, marginTop: 2, whiteSpace: 'pre-wrap' } }, item.a),
+                  ),
+                ),
+          ),
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                gap: space2.xs,
+                padding: `${space2.xs}px ${space2.lg}px ${space2.sm}px`,
+                borderTop: `1px solid ${T2.border1}`,
+              },
+            },
+            h('input', {
+              type: 'text',
+              value: questionText,
+              placeholder: t('askPlaceholder'),
+              'aria-label': t('askAi'),
+              onChange: event => setQuestion(event.target.value),
+              onKeyDown: event => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  send()
+                }
+              },
+              style: { ...field(), flex: 1, minWidth: 0 },
+            }),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                onClick: send,
+                disabled: !questionText.trim(),
+                style: { ...btnPrimary2(), ...(questionText.trim() ? {} : disabledStyle2) },
+              },
+              t('askSend'),
+            ),
+          ),
+        )
+      }
+      function MeetingRightPane({ t, minutesProps, notesProps }) {
+        const [picked, setPicked] = React.useState(null)
+        const tab = picked === 'notes' ? 'notes' : 'minutes'
+        const tabs = [
+          ['minutes', t('minutes')],
+          ['notes', t('notes')],
+        ]
+        return h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
+          h(
+            'div',
+            {
+              role: 'tablist',
+              'aria-label': t('minutes'),
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: space2.xs,
+                padding: `0 ${space2.md}px`,
+                borderBottom: `1px solid ${T2.border1}`,
+              },
+            },
+            ...tabs.map(([key, label]) =>
+              h(
+                'button',
+                {
+                  key,
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': tab === key ? 'true' : 'false',
+                  onClick: () => setPicked(key === 'notes' ? 'notes' : null),
+                  className: 'dshm-btn',
+                  style: tab === key ? tabActive2() : tabIdle2(),
+                },
+                label,
+              ),
+            ),
+          ),
+          tab === 'minutes'
+            ? h(MinutesSplitPane, minutesProps)
+            : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
+        )
       }
       function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy }) {
         const source = viewing ? viewing.minutes : minutes
@@ -4007,6 +4359,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               ? h(DialogueView, {
                   t,
                   turns,
+                  captions,
                   status,
                   query: view.query,
                   highlight: view.highlight,
@@ -4988,7 +5341,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
       }
       const mastheadChip = (label, title) => h('span', { title, style: chip2() }, label)
-      const PAGE_TABS = ['transcript', 'minutes', 'library']
+      const PAGE_TABS = ['transcript', 'minutes', 'notes', 'library']
       const SETTINGS_TABS = ['general', 'minutes', 'translate', 'speakers', 'audio']
       function MeetingMasthead({
         t,
@@ -6586,6 +6939,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 // re-cut inside its directory, if one exists.
                 recutOf: summary.recutOf || null,
                 recutId: summary.recutId || null,
+                // The dialogue reading and the meeting's own notes/questions.
+                turns: Array.isArray(value.turns) ? value.turns : [],
+                notes: typeof value.notes === 'string' ? value.notes : '',
+                qa: Array.isArray(value.qa) ? value.qa : [],
               }
               setViewing(next)
               if (options.open === true) setTab('transcript')
@@ -8088,6 +8445,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           reportBlocked,
           pushEvent,
         } = session
+        const notesMeetingId = book.viewing ? book.viewing.id : null
+        const meetingNotes = book.viewing ? (book.viewing.notes ?? '') : (state.notes ?? '')
+        const meetingQa = book.viewing ? (book.viewing.qa ?? []) : (state.qa ?? [])
+        const saveNotes = async text => {
+          const result = await postJson('/notes', notesMeetingId ? { id: notesMeetingId, text } : { text })
+          return result.ok
+        }
+        const askAi = async question => {
+          await postJson('/ask', notesMeetingId ? { id: notesMeetingId, question } : { question })
+        }
         const listRef = React.useRef(null)
         const settingsButtonRef = React.useRef(null)
         const pinnedRef = React.useRef(true)
@@ -8393,18 +8760,25 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       onListScroll,
                     }),
                     h('div', { style: { width: 1, flex: '0 0 1px', background: T2.border1 } }),
-                    h(
-                      'div',
-                      { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } },
-                      h(MinutesSplitPane, {
+                    h(MeetingRightPane, {
+                      t,
+                      minutesProps: {
                         t,
                         minutes: minutes.minutes,
                         audit: book.viewing ? book.viewing.audit : minutes.audit,
                         viewing: book.viewing,
                         onJump: view.jump,
                         onCopy: text => void writeClipboard(text),
-                      }),
-                    ),
+                      },
+                      notesProps: {
+                        t,
+                        meetingKey,
+                        notes: meetingNotes,
+                        qa: meetingQa,
+                        onSaveNotes: saveNotes,
+                        onAsk: askAi,
+                      },
+                    }),
                   )
               : viewingLoading
                 ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
@@ -8413,6 +8787,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     ? h(DialogueView, {
                         t,
                         turns,
+                        captions,
                         status: state.status,
                         query: view.query,
                         highlight: view.highlight,
@@ -8446,38 +8821,47 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         viewing: book.viewing,
                         onJump: view.jump,
                       })
-                    : h(LibraryPane, {
-                        t,
-                        rows: library.rows,
-                        snippets: library.snippets,
-                        query: library.query,
-                        filter: library.filter,
-                        onFilter: library.setFilter,
-                        facets: library.facets,
-                        searching: library.searching,
-                        searchFailed: library.searchFailed,
-                        loaded: library.active || book.history !== null,
-                        selected: book.selected,
-                        onToggleSelected: toggleSelected,
-                        onOpen: book.openMeeting,
-                        onEdit: editor.open,
-                        exportMenuId,
-                        onToggleExport: toggleExport,
-                        onExport: exportRow,
-                        locale,
-                        editor: editor.item
-                          ? {
-                              item: editor.item,
-                              draft: editor.draft,
-                              saving: editor.saving,
-                              onDraft: editor.update,
-                              onAddTag: editor.addTag,
-                              onRemoveTag: editor.removeTag,
-                              onSave: () => void editor.save(),
-                              onClose: editor.close,
-                            }
-                          : null,
-                      }),
+                    : tab === 'notes'
+                      ? h(NotesQaPane, {
+                          key: meetingKey,
+                          t,
+                          notes: meetingNotes,
+                          qa: meetingQa,
+                          onSaveNotes: saveNotes,
+                          onAsk: askAi,
+                        })
+                      : h(LibraryPane, {
+                          t,
+                          rows: library.rows,
+                          snippets: library.snippets,
+                          query: library.query,
+                          filter: library.filter,
+                          onFilter: library.setFilter,
+                          facets: library.facets,
+                          searching: library.searching,
+                          searchFailed: library.searchFailed,
+                          loaded: library.active || book.history !== null,
+                          selected: book.selected,
+                          onToggleSelected: toggleSelected,
+                          onOpen: book.openMeeting,
+                          onEdit: editor.open,
+                          exportMenuId,
+                          onToggleExport: toggleExport,
+                          onExport: exportRow,
+                          locale,
+                          editor: editor.item
+                            ? {
+                                item: editor.item,
+                                draft: editor.draft,
+                                saving: editor.saving,
+                                onDraft: editor.update,
+                                onAddTag: editor.addTag,
+                                onRemoveTag: editor.removeTag,
+                                onSave: () => void editor.save(),
+                                onClose: editor.close,
+                              }
+                            : null,
+                        }),
           ),
           h(PageFooter, { t, state, settings: config.settings }),
         ]

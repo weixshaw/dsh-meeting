@@ -226,6 +226,8 @@ const detailFor = id =>
             ],
             minutes: wideMinutes,
             audit: null,
+            notes: '旧笔记：先记下估值',
+            qa: [{ qid: 'q1', q: '估值多少？', a: '10.06 亿 [s0001]', at: 1, pending: false }],
           }
         : null
 
@@ -1590,6 +1592,7 @@ try {
     await settle()
     tree = render()
   }
+  const dialogueOriginalCaptions = engineState.captions
   engineState.turns = [
     {
       id: 't0001',
@@ -1599,7 +1602,7 @@ try {
       t0: 0,
       t1: 5,
       count: 2,
-      text: '大家好，今天讨论 Qwen3 的接入方案',
+      text: '大家好，今天讨论 Qwen3 的接入方案 先看第一版时间安排和负责人分工',
       captionIds: ['s0001', 's0002'],
       translations: {},
     },
@@ -1616,6 +1619,12 @@ try {
       translations: { en: 'Let me add a word on budget' },
     },
   ]
+  // The captions the turns were built from: a long turn holds several recognised segments.
+  engineState.captions = [
+    { id: 's0001', seq: 1, t0: 0, t1: 2, text: '大家好，今天讨论 Qwen3 的接入方案', lang: 'zh', translations: {} },
+    { id: 's0002', seq: 2, t0: 3, t1: 5, text: '先看第一版时间安排和负责人分工', lang: 'zh', translations: {} },
+    { id: 's0003', seq: 3, t0: 6, t1: 9, text: '我先补充一点预算', lang: 'zh', translations: {} },
+  ]
   tree = render()
   if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) {
     click(tree, 'backToCurrent')
@@ -1631,13 +1640,22 @@ try {
     dialogue.includes('speakerMe') && dialogue.includes('李四'),
     'a turn names its speaker: the track before separation, the name after',
   )
-  assert.ok(dialogue.includes('大家好，今天讨论 Qwen3 的接入方案'), 'a turn shows its joined text as one paragraph')
+  assert.ok(dialogue.includes('大家好，今天讨论 Qwen3 的接入方案'), 'a turn shows its text')
+  const turnParagraphs = []
+  walk(tree, node => {
+    if (node.type === 'p') turnParagraphs.push(textOf(node))
+  })
+  assert.ok(
+    turnParagraphs.some(text => text.includes('大家好，今天讨论 Qwen3 的接入方案')) &&
+      turnParagraphs.some(text => text.includes('先看第一版时间安排和负责人分工')),
+    "one speaker's long turn is shown as separate paragraphs, one per recognised segment",
+  )
   assert.ok(dialogue.includes('turnCount'), 'a merged turn says how many lines it holds')
   assert.ok(dialogue.includes('Let me add a word on budget'), 'translations sit under their turn')
   const turnTimes = buttons(tree).filter(
     item => item.props?.type === 'button' && /^\d{1,2}:\d{2}$/.test(textOf(item).trim()),
   )
-  assert.equal(turnTimes.length, 2, 'every turn has a time button that plays it')
+  assert.equal(turnTimes.length, 3, 'every turn has a time button, and each later segment its own')
   assert.ok(!dialogue.includes('First line'), 'caption rows are replaced by turns')
   // A search hit marks the text inside the turn.
   const transcriptSearch = controls(tree, node => node.props?.placeholder === 'searchPlaceholder')[0]
@@ -1653,6 +1671,7 @@ try {
   await settle()
   // A track the diarizer split into several speakers numbers them; a single
   // speaker on a track keeps the plain 我 / 对方.
+  engineState.captions = []
   engineState.turns = [
     {
       id: 't0001',
@@ -1697,6 +1716,7 @@ try {
   assert.ok(numberedText.includes('speakerRemoteNumbered'), 'a split remote track numbers its speakers')
   assert.ok(!numberedText.includes('speakerRemote '), 'a split remote track no longer shows a bare 对方')
   // Without turns (an older engine) the caption rows come back.
+  engineState.captions = dialogueOriginalCaptions
   engineState.turns = undefined
   tree = render()
   const fallbackText = textOf(tree)
@@ -1779,6 +1799,42 @@ try {
   assert.ok(
     buttons(tree).some(item => item.props?.['aria-label'] === 'pause'),
     'the player is running',
+  )
+  // 笔记与提问: the right column switches from the minutes to the meeting's notes
+  // and AI questions; a note saves on blur, a question posts to the engine.
+  click(tree, 'notes')
+  tree = render()
+  const notesBox = controls(tree, node => node.type === 'textarea' && node.props?.['aria-label'] === 'myNotes')[0]
+  assert.ok(notesBox, 'the right column has a notes box')
+  assert.equal(notesBox.props.defaultValue, '旧笔记：先记下估值', 'the notes of the meeting on screen are shown')
+  assert.ok(
+    textOf(tree).includes('估值多少？') && textOf(tree).includes('10.06 亿 [s0001]'),
+    'earlier questions and answers are listed',
+  )
+  change(notesBox, '更新后的笔记')
+  notesBox.props.onBlur()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(
+    fetchBodies.some(
+      call =>
+        call.path === '/notes' && JSON.parse(call.body).text === '更新后的笔记' && JSON.parse(call.body).id === wideId,
+    ),
+    'a note is saved for the viewed meeting',
+  )
+  const askInput = controls(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'askAi')[0]
+  change(askInput, '发行规模是多少')
+  await settle()
+  tree = render()
+  click(tree, 'askSend')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(
+    fetchBodies.some(
+      call =>
+        call.path === '/ask' &&
+        JSON.parse(call.body).question === '发行规模是多少' &&
+        JSON.parse(call.body).id === wideId,
+    ),
+    'the question is sent for the viewed meeting',
   )
   delete globalThis.ResizeObserver
   if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) click(tree, 'backToCurrent')

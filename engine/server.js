@@ -30,6 +30,7 @@ import { translateRoutes } from './routes/translate.js'
 import { meetingRoutes } from './routes/meetings.js'
 import { speakerRoutes } from './routes/speakers.js'
 import { minuteRoutes } from './routes/minutes.js'
+import { noteRoutes } from './routes/notes.js'
 import { settingsRoutes } from './routes/settings.js'
 import { modelRoutes } from './routes/models.js'
 import { recordingRoutes } from './routes/recording.js'
@@ -132,6 +133,7 @@ const routeTable = flattenRoutes([
   voiceprintRoutes,
   recordingRoutes,
   systemAudioRoutes,
+  noteRoutes,
 ])
 
 /**

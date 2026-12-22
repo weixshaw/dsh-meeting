@@ -85,5 +85,8 @@ export function buildStateView({
     captions: state.captions.slice(-caps.stateCaptionWindow),
     // The same captions as dialogue: one entry per speaker turn.
     turns: buildTurns(state.captions.slice(-caps.stateCaptionWindow)),
+    // The current meeting's own notes and AI questions (see routes/notes.js).
+    notes: typeof state.notes === 'string' ? state.notes : '',
+    qa: Array.isArray(state.qa) ? state.qa : [],
   }
 }

@@ -180,6 +180,9 @@ assert.deepEqual(Object.keys(view), [
   'speakers',
   'captions',
   'turns',
+  // notes and AI questions kept beside the meeting
+  'notes',
+  'qa',
 ])
 assert.equal(view.status, 'recording')
 assert.equal(view.count, 5, 'count is the in-memory caption array length')

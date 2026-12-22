@@ -13,6 +13,7 @@ import { normalizeSource } from '../lib/tracks.js'
 import { corsHeadersFor, decodeSegment, readJsonBody, sendJson } from '../http.js'
 import { meetingAudioFile, readMinutesAudit } from '../meeting-files.js'
 import { readMeetingMeta } from '../meeting-files.js'
+import { readNotes, readQa } from '../lib/notes-qa.js'
 import { contentDisposition, renderExport } from '../meeting-export.js'
 import { buildTurns } from '../meeting-turns.js'
 
@@ -176,6 +177,8 @@ export const meetingRoutes = [
         captions,
         minutes,
         audit,
+        notes: readNotes(dir),
+        qa: readQa(dir),
         speakers: report
           ? {
               version: report.version ?? 2,
