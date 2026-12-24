@@ -2038,23 +2038,25 @@ window.__ModuleLoader__.load({
     }
 
     /** The minutes as tabbed sections, the way a notes app shows them beside the record. */
-    function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy }) {
+    function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy, busy = false, onGenerate }) {
       const source = viewing ? viewing.minutes : minutes
+      const loaded = source !== null
+      const hasMinutes = loaded && source.trim().length > 0
       // null means "the first section the minutes have".
       const [section, setSection] = React.useState(null)
-      if (source === null)
-        return h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
-      if (!source.trim()) return h(MinutesPane, { t, minutes, audit, viewing, onJump })
-      const parts = splitMinutesSections(source)
-      const tabs = [
-        ['overview', t('sectionOverview')],
-        ['chapters', t('sectionChapters')],
-        ['qa', t('sectionQa')],
-        ['metrics', t('sectionMetrics')],
-        ['all', t('sectionAll')],
-      ].filter(([key]) => key === 'all' || parts[key])
-      const active = tabs.some(([key]) => key === section) ? section : tabs[0][0]
-      const shown = active === 'all' ? source : parts[active]
+      const parts = hasMinutes ? splitMinutesSections(source) : {}
+      const tabs = hasMinutes
+        ? [
+            ['overview', t('sectionOverview')],
+            ['chapters', t('sectionChapters')],
+            ['qa', t('sectionQa')],
+            ['metrics', t('sectionMetrics')],
+            ['all', t('sectionAll')],
+          ].filter(([key]) => key === 'all' || parts[key])
+        : []
+      const active = tabs.some(([key]) => key === section) ? section : tabs[0]?.[0]
+      const shown = hasMinutes ? (active === 'all' ? source : parts[active]) : ''
+      const generateLabel = busy ? t('minutesGenerating') : hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } },
@@ -2089,13 +2091,38 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('span', { style: { flex: 1 } }),
+          // The generate/regenerate control lives on the minutes pane itself: in
+          // the two-column layout the page tab is the dialogue, so the tab bar's
+          // minutes actions are not on screen. A failed or empty run stays
+          // clickable the moment it is no longer generating.
           h(
             'button',
             {
               type: 'button',
               className: 'dshm-btn',
-              style: { ...textButton(), color: T.label2 },
+              onClick: () => {
+                if (onGenerate) onGenerate()
+              },
+              disabled: busy,
+              'aria-label': generateLabel,
+              style: {
+                ...btnSecondary(),
+                height: 26,
+                padding: '0 10px',
+                fontSize: type.sm,
+                ...(busy ? disabledStyle : {}),
+              },
+            },
+            generateLabel,
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              style: { ...textButton(), color: T.label2, ...(hasMinutes ? {} : disabledStyle) },
               onClick: () => void onCopy(source),
+              disabled: !hasMinutes,
             },
             t('copyMinutes'),
           ),
@@ -2112,8 +2139,16 @@ window.__ModuleLoader__.load({
               lineHeight: 1.7,
             },
           },
-          active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
-          renderMarkdown(shown, onJump),
+          !loaded
+            ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+            : !hasMinutes
+              ? h(MinutesPane, { t, minutes, audit, viewing, onJump })
+              : h(
+                  React.Fragment,
+                  null,
+                  active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
+                  renderMarkdown(shown, onJump),
+                ),
         ),
       )
     }
@@ -7144,6 +7179,8 @@ window.__ModuleLoader__.load({
                       viewing: book.viewing,
                       onJump: view.jump,
                       onCopy: text => void writeClipboard(text),
+                      busy: minutes.busy,
+                      onGenerate: () => void minutes.requestMinutes(),
                     },
                     notesProps: {
                       t,

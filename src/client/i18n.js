@@ -40,7 +40,7 @@ export const DICT = {
     emptyTranscript: '还没有对话记录。点「开始新会议」，然后说话。',
     emptyTitle: '还没有记录',
     engineDown: '会议引擎未启动。刷新页面或检查插件日志。',
-    minutesEmpty: '纪要生成中，或尚未生成。也可在对话里让 DSH 写。',
+    minutesEmpty: '纪要还没生成。点右上方「生成纪要」就可以生成；在「设置 → 常规」可以打开自动生成。',
     minutesEmptyTitle: '纪要尚未生成',
     minutesHint:
       '用 meeting_transcript 读取转写，再用 meeting_write_minutes 提交带原文引用的候选条目；通过核实后写入 minutes.md。',
@@ -68,6 +68,7 @@ export const DICT = {
     minutesPromptPlaceholder:
       '本次为研发/自动化方向的日报会。\n下文出现的与会人员与术语模糊音请尽可能纠偏，同人/同义请归一。\n与会人员：\n1. “张工”=“張さん”；\n2. “贺工”。\n术语：“车铣复合”、“外圆磨”。\n列表之外的名称、术语与同义关系不要擅自改动。',
     generateMinutes: '生成纪要',
+    regenerateMinutes: '重新生成纪要',
     minutesGenerating: '生成中…',
     minutesFailed: '生成纪要失败，请稍后重试',
     minutesTimeout: '生成超时，请稍后重试（长会议需要更久）',
@@ -446,7 +447,8 @@ export const DICT = {
     emptyTranscript: 'No dialogue yet. Press “New meeting” and start talking.',
     emptyTitle: 'Nothing recorded yet',
     engineDown: 'Engine is not running. Reload the page or check the plugin log.',
-    minutesEmpty: 'Minutes are being generated, or not generated yet. You can also ask DSH in the chat.',
+    minutesEmpty:
+      'No minutes yet. Use “Generate minutes” above to create them, or turn on automatic minutes in Settings → General.',
     minutesEmptyTitle: 'No minutes yet',
     minutesHint:
       'Use meeting_transcript to read the meeting, then submit cited claims to meeting_write_minutes. The tool writes minutes.md only after verification.',
@@ -476,6 +478,7 @@ export const DICT = {
     minutesPromptPlaceholder:
       'This is a daily stand-up in software/automation.\nFix homophones for the people and terms below wherever possible, and normalise aliases to one form.\nPeople:\n1. "Zhang" = "張さん";\n2. "He".\nTerms: "turn-mill", "cylindrical grinding".\nDo not change names, terms or synonym pairs outside this list.',
     generateMinutes: 'Generate minutes',
+    regenerateMinutes: 'Regenerate minutes',
     minutesGenerating: 'Generating…',
     minutesFailed: 'Could not generate minutes; try again later.',
     minutesTimeout: 'Generation timed out; try again later (long meetings take longer).',
@@ -904,6 +907,7 @@ export const DICT = {
     minutesPromptPlaceholder:
       '本回はソフトウェア開発/自動化の日報会です。\n以下の参加者と用語の同音誤りはできるだけ補正し、同一人物/同義は一つに統一してください。\n参加者：\n1. 「張工」＝「張さん」；\n2. 「贺工」。\n用語：「車銑複合」、「外円研削」。\nリスト外の名前・用語・同義関係は変更しないでください。',
     generateMinutes: '議事録を生成',
+    regenerateMinutes: '議事録を再生成',
     minutesGenerating: '生成中…',
     minutesFailed: '議事録の生成に失敗しました。後でもう一度お試しください。',
     minutesTimeout: '生成がタイムアウトしました。後でもう一度お試しください（長い会議ほど時間がかかります）。',

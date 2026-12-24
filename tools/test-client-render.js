@@ -1896,6 +1896,27 @@ try {
     'the saved note carries the image reference',
   )
   globalThis.FileReader = previousFileReader
+  // The minutes pane carries its own generate control: with two columns the page
+  // tab is the dialogue, so the tab bar's minutes actions are never on screen.
+  click(tree, 'minutes')
+  tree = render()
+  assert.ok(
+    buttons(tree).some(item => textOf(item).trim() === 'regenerateMinutes'),
+    'a minutes pane with content offers regenerate right on the pane',
+  )
+  const generateBefore = fetchBodies.filter(call => call.path === '/minutes/generate').length
+  click(tree, 'regenerateMinutes')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(
+    fetchBodies.filter(call => call.path === '/minutes/generate').length,
+    generateBefore + 1,
+    'clicking regenerate asks the engine for new minutes',
+  )
+  tree = render()
+  assert.ok(
+    buttons(tree).some(item => textOf(item).trim() === 'minutesGenerating'),
+    'while generating, the control reads as in progress',
+  )
   delete globalThis.ResizeObserver
   if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) click(tree, 'backToCurrent')
   tree = render()

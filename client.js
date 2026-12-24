@@ -365,7 +365,7 @@
       emptyTranscript: '还没有对话记录。点「开始新会议」，然后说话。',
       emptyTitle: '还没有记录',
       engineDown: '会议引擎未启动。刷新页面或检查插件日志。',
-      minutesEmpty: '纪要生成中，或尚未生成。也可在对话里让 DSH 写。',
+      minutesEmpty: '纪要还没生成。点右上方「生成纪要」就可以生成；在「设置 → 常规」可以打开自动生成。',
       minutesEmptyTitle: '纪要尚未生成',
       minutesHint:
         '用 meeting_transcript 读取转写，再用 meeting_write_minutes 提交带原文引用的候选条目；通过核实后写入 minutes.md。',
@@ -393,6 +393,7 @@
       minutesPromptPlaceholder:
         '本次为研发/自动化方向的日报会。\n下文出现的与会人员与术语模糊音请尽可能纠偏，同人/同义请归一。\n与会人员：\n1. “张工”=“張さん”；\n2. “贺工”。\n术语：“车铣复合”、“外圆磨”。\n列表之外的名称、术语与同义关系不要擅自改动。',
       generateMinutes: '生成纪要',
+      regenerateMinutes: '重新生成纪要',
       minutesGenerating: '生成中…',
       minutesFailed: '生成纪要失败，请稍后重试',
       minutesTimeout: '生成超时，请稍后重试（长会议需要更久）',
@@ -773,7 +774,8 @@
       emptyTranscript: 'No dialogue yet. Press “New meeting” and start talking.',
       emptyTitle: 'Nothing recorded yet',
       engineDown: 'Engine is not running. Reload the page or check the plugin log.',
-      minutesEmpty: 'Minutes are being generated, or not generated yet. You can also ask DSH in the chat.',
+      minutesEmpty:
+        'No minutes yet. Use “Generate minutes” above to create them, or turn on automatic minutes in Settings → General.',
       minutesEmptyTitle: 'No minutes yet',
       minutesHint:
         'Use meeting_transcript to read the meeting, then submit cited claims to meeting_write_minutes. The tool writes minutes.md only after verification.',
@@ -803,6 +805,7 @@
       minutesPromptPlaceholder:
         'This is a daily stand-up in software/automation.\nFix homophones for the people and terms below wherever possible, and normalise aliases to one form.\nPeople:\n1. "Zhang" = "張さん";\n2. "He".\nTerms: "turn-mill", "cylindrical grinding".\nDo not change names, terms or synonym pairs outside this list.',
       generateMinutes: 'Generate minutes',
+      regenerateMinutes: 'Regenerate minutes',
       minutesGenerating: 'Generating…',
       minutesFailed: 'Could not generate minutes; try again later.',
       minutesTimeout: 'Generation timed out; try again later (long meetings take longer).',
@@ -1231,6 +1234,7 @@
       minutesPromptPlaceholder:
         '本回はソフトウェア開発/自動化の日報会です。\n以下の参加者と用語の同音誤りはできるだけ補正し、同一人物/同義は一つに統一してください。\n参加者：\n1. 「張工」＝「張さん」；\n2. 「贺工」。\n用語：「車銑複合」、「外円研削」。\nリスト外の名前・用語・同義関係は変更しないでください。',
       generateMinutes: '議事録を生成',
+      regenerateMinutes: '議事録を再生成',
       minutesGenerating: '生成中…',
       minutesFailed: '議事録の生成に失敗しました。後でもう一度お試しください。',
       minutesTimeout: '生成がタイムアウトしました。後でもう一度お試しください（長い会議ほど時間がかかります）。',
@@ -4265,22 +4269,24 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
         )
       }
-      function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy }) {
+      function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy, busy = false, onGenerate }) {
         const source = viewing ? viewing.minutes : minutes
+        const loaded = source !== null
+        const hasMinutes = loaded && source.trim().length > 0
         const [section2, setSection] = React.useState(null)
-        if (source === null)
-          return h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
-        if (!source.trim()) return h(MinutesPane, { t, minutes, audit, viewing, onJump })
-        const parts = splitMinutesSections(source)
-        const tabs = [
-          ['overview', t('sectionOverview')],
-          ['chapters', t('sectionChapters')],
-          ['qa', t('sectionQa')],
-          ['metrics', t('sectionMetrics')],
-          ['all', t('sectionAll')],
-        ].filter(([key]) => key === 'all' || parts[key])
-        const active = tabs.some(([key]) => key === section2) ? section2 : tabs[0][0]
-        const shown = active === 'all' ? source : parts[active]
+        const parts = hasMinutes ? splitMinutesSections(source) : {}
+        const tabs = hasMinutes
+          ? [
+              ['overview', t('sectionOverview')],
+              ['chapters', t('sectionChapters')],
+              ['qa', t('sectionQa')],
+              ['metrics', t('sectionMetrics')],
+              ['all', t('sectionAll')],
+            ].filter(([key]) => key === 'all' || parts[key])
+          : []
+        const active = tabs.some(([key]) => key === section2) ? section2 : tabs[0]?.[0]
+        const shown = hasMinutes ? (active === 'all' ? source : parts[active]) : ''
+        const generateLabel = busy ? t('minutesGenerating') : hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
         return h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } },
@@ -4315,13 +4321,38 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               ),
             ),
             h('span', { style: { flex: 1 } }),
+            // The generate/regenerate control lives on the minutes pane itself: in
+            // the two-column layout the page tab is the dialogue, so the tab bar's
+            // minutes actions are not on screen. A failed or empty run stays
+            // clickable the moment it is no longer generating.
             h(
               'button',
               {
                 type: 'button',
                 className: 'dshm-btn',
-                style: { ...textButton2(), color: T2.label2 },
+                onClick: () => {
+                  if (onGenerate) onGenerate()
+                },
+                disabled: busy,
+                'aria-label': generateLabel,
+                style: {
+                  ...btnSecondary2(),
+                  height: 26,
+                  padding: '0 10px',
+                  fontSize: type2.sm,
+                  ...(busy ? disabledStyle2 : {}),
+                },
+              },
+              generateLabel,
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                style: { ...textButton2(), color: T2.label2, ...(hasMinutes ? {} : disabledStyle2) },
                 onClick: () => void onCopy(source),
+                disabled: !hasMinutes,
               },
               t('copyMinutes'),
             ),
@@ -4338,8 +4369,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 lineHeight: 1.7,
               },
             },
-            active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
-            renderMarkdown(shown, onJump),
+            !loaded
+              ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
+              : !hasMinutes
+                ? h(MinutesPane, { t, minutes, audit, viewing, onJump })
+                : h(
+                    React.Fragment,
+                    null,
+                    active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
+                    renderMarkdown(shown, onJump),
+                  ),
           ),
         )
       }
@@ -8914,6 +8953,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         viewing: book.viewing,
                         onJump: view.jump,
                         onCopy: text => void writeClipboard(text),
+                        busy: minutes.busy,
+                        onGenerate: () => void minutes.requestMinutes(),
                       },
                       notesProps: {
                         t,
