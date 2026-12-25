@@ -4,6 +4,7 @@
  */
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { formatCaption } from './minutes.js'
 
 const evidenceSchema = {
@@ -87,7 +88,7 @@ export function registerTools({ ctx, client, meetings, minutes, logThrottled }) 
     defineTool({
       name: 'meeting_transcript',
       description:
-        'Read the live meeting transcript, one line per caption, formatted as [segment_id mm:ss] 麦克风发言人N: text or 远程端发言人N: text (or a user-assigned name). When AI correction changed a caption, the same id shows RAW and AI-CORRECTED versions. RAW is the citation record; AI-CORRECTED is a proposed contextual reading that can be the better meaning. The two source prefixes are separate speaker groups. To write minutes, read this transcript and pass a structured draft to meeting_write_minutes; that tool verifies every citation and writes minutes.md. Do not write minutes.md directly with a generic file tool if you want it marked verified. Do not paste the transcript into minutes.md.',
+        'Read the live meeting transcript, one line per caption, formatted as [segment_id mm:ss] 说话人N: text (or a user-assigned name). Speaker numbers are consistent across the whole meeting, regardless of microphone or system-audio track. When AI correction changed a caption, the same id shows RAW and AI-CORRECTED versions. RAW is the citation record; AI-CORRECTED is a proposed contextual reading that can be the better meaning. To write minutes, read this transcript and pass a structured draft to meeting_write_minutes; that tool verifies every citation and writes minutes.md. Do not write minutes.md directly with a generic file tool if you want it marked verified. Do not paste the transcript into minutes.md.',
       parameters: {
         limit: { type: 'number', description: 'Maximum number of recent captions to return (default 400, max 2000).' },
         id: {
@@ -128,7 +129,9 @@ export function registerTools({ ctx, client, meetings, minutes, logThrottled }) 
             logThrottled('transcript-detail', `meeting detail failed: ${error.message}`)
           }
         }
-        const lines = captions.slice(-limit).map(formatCaption)
+        const recent = captions.slice(-limit)
+        const ordinals = speakerOrdinals(captions)
+        const lines = recent.map(caption => formatCaption(caption, ordinals))
         const result = { status: wanted ? 'idle' : state.status, transcript: lines.join('\n'), count: lines.length }
         if (targetId) result.dir = join(meetings, targetId)
         else if (state.dir) result.dir = state.dir

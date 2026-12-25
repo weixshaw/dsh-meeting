@@ -186,6 +186,11 @@ try {
     recutClip.status === 200 && recutClip.headers.get('content-type') === 'audio/wav',
     `status=${recutClip.status}`,
   )
+  const exact = await request(`/meetings/${originalId}/clip?t0=0.25&t1=0.75&exact=1`)
+  check(
+    'exact playback reads half a second without margins',
+    exact.status === 200 && Number(exact.headers.get('content-length')) === 16044,
+  )
   const retranslate = await request('/translate/retranslate/start', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

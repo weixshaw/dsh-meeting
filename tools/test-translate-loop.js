@@ -47,6 +47,7 @@ const world = {
   drop: new Set(),
   calls: [],
   models: [],
+  liveModels: [],
   job: null,
   add(text) {
     this.seq += 1
@@ -155,7 +156,7 @@ const engine = createServer(async (req, res) => {
       mode: world.mode,
       maxSeq: world.seq,
       targets: ['zh'],
-      translateModel: 'auto',
+      translateModel: 'think|think-model',
       translateEffort: 'off',
       overlayLines: 3,
       retry: world.retry,
@@ -327,6 +328,12 @@ const ctx = {
       const caption = world.captions.find(item => item.text && prompt.includes(item.text))
       if (caption) world.calls.push(prompt)
       world.models.push(options.model)
+      if (
+        prompt.includes('Translate this meeting subtitle into:') ||
+        prompt.includes('Translate these meeting subtitles.')
+      ) {
+        world.liveModels.push(options.model)
+      }
       return (async function* () {
         if (!caption) return
         if (caption.text.includes('HANG')) {
@@ -402,6 +409,9 @@ try {
   assert.equal(tokenStatus, 200)
   assert.equal(JSON.parse(tokenBody).token.length >= 32, true, 'the host route returns the per-launch capability')
 
+  // Start counting after the model catalogue has been published.
+  world.liveModels.length = 0
+
   // A. the plain backfill path
   const first = world.add('normal one')
   const second = world.add('normal two')
@@ -450,6 +460,14 @@ try {
   const after = world.add('after hang')
   await waitFor(() => world.translated(after.id), 20000, 'the caption behind the stalled call')
   assert.equal(world.translated(hung.id), false)
+
+  assert.ok(world.liveModels.length > 0, 'live translation requests were made')
+  assert.ok(world.liveModels.length > 0, 'live translation requests were made')
+  assert.deepEqual(
+    [...new Set(world.liveModels)],
+    ['think-model'],
+    'every live translation uses the explicitly chosen model',
+  )
 
   // G. retranslation: its own model, batches sized by the token budget, and a
   // truncated reply that must be split instead of losing the whole batch.

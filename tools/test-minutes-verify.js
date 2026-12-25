@@ -23,6 +23,7 @@ import {
   transcriptDigest,
   verificationPrompt,
 } from '../lib/minutes-verify.js'
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 
 const captions = [
   {
@@ -75,18 +76,24 @@ const supported = (ids, reason = 'Supported by the quoted transcript.') => ({
   })),
 })
 
+const speakerNumbers = speakerOrdinals(captions)
 assert.equal(formatMinuteTime(0), '00:00')
 assert.equal(formatMinuteTime(65.9), '01:05')
 assert.equal(formatMinuteTime(3725.2), '62:05')
 assert.equal(minuteSpeakerKey(captions[0]), 'mic:1')
 assert.equal(minuteSpeakerLabel(captions[0]), 'Alice')
-assert.equal(minuteSpeakerLabel(captions[2]), '远程端发言人2')
-assert.equal(minuteSpeakerLabel({ source: 'mic', speaker: 2 }), '麦克风发言人2')
 assert.equal(
-  [...minuteSpeakerLabel({ source: 'mic', speaker: 2 })].length,
-  [...minuteSpeakerLabel({ source: 'remote', speaker: 2 })].length,
-  'microphone and remote speaker labels have the same character count',
+  minuteSpeakerLabel(captions[2], speakerNumbers),
+  '说话人3',
+  'remote speaker 2 follows the named mic/remote speakers',
 )
+assert.equal(minuteSpeakerLabel({ source: 'mic', speaker: 2 }), '说话人2')
+assert.equal(
+  minuteSpeakerLabel({ source: 'remote', speaker: 2 }),
+  '说话人2',
+  'the same number has the same label on every track',
+)
+assert.equal(minuteSpeakerLabel(captions[3], speakerNumbers), 'Carol', 'a user name still wins')
 
 const digest = transcriptDigest(captions)
 assert.equal(transcriptDigest(captions.map(caption => ({ ...caption, translations: { zh: 'ignored' } }))), digest)
@@ -195,7 +202,7 @@ assert.match(
   built.markdown,
   /\| Task \| Owner \| Due \| Evidence \|\n\| --- \| --- \| --- \| --- \|\n\| Prepare the release notes\. \| Bob \| Monday \| \[01:05 · Bob\]\(#s0002\) \|/,
 )
-assert.match(built.markdown, /## Open questions\n\n- The launch may be delayed\. \[02:00 · 远程端发言人2\]\(#s0003\)/)
+assert.match(built.markdown, /## Open questions\n\n- The launch may be delayed\. \[02:00 · 说话人3\]\(#s0003\)/)
 assert.ok(!built.markdown.includes('Needs review'))
 
 // A wrong id and a wrong quote are repaired only when the verifier supplies a

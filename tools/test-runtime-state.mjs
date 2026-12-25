@@ -117,6 +117,7 @@ const view = buildStateView({
   remoteAudioState: { port: 43000, token: 'secret', audio: { status: 'ready' } },
   downloadState: null,
   overlayLines: 3,
+  overlayState: { status: 'running', pid: 4242 },
   caps: { stateCaptionWindow: 3 },
 })
 
@@ -149,6 +150,7 @@ assert.deepEqual(Object.keys(view), [
   'download',
   'translateTo',
   'overlayLines',
+  'overlay',
   'minutesModel',
   'minutesLanguage',
   'minutesEffort',
@@ -211,6 +213,7 @@ assert.equal(view.remoteAudioToken, 'secret')
 assert.equal(view.minutesGenerating, false)
 assert.equal(view.support.overlay, true)
 assert.equal(view.overlayLines, 3)
+assert.deepEqual(view.overlay, { status: 'running', pid: 4242 }, 'the caption overlay state is projected explicitly')
 
 // Missing optional state/settings use the same safe fallbacks as the old route.
 const minimal = buildStateView({
@@ -245,6 +248,7 @@ assert.equal(minimal.remoteMeeting, false)
 assert.equal(minimal.micProcessing, 'clean')
 assert.equal(minimal.micDeviceId, '')
 assert.equal(minimal.remoteAudio.status, 'off')
+assert.deepEqual(minimal.overlay, { status: 'off' }, 'a missing overlayState falls back to off')
 assert.deepEqual(minimal.captions, [])
 
 console.log('runtime state and /state projection: all assertions passed')

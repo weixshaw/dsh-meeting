@@ -74,7 +74,7 @@ export const SERIF =
   "'Iowan Old Style', 'Palatino Linotype', Palatino, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif"
 
 /** Type scale in px; body copy keeps a line-height of at least 1.55. */
-export const type = Object.freeze({ xs: 12, sm: 12.5, md: 14, lg: 17, xl: 22 })
+export const type = Object.freeze({ xs: 12, sm: 13, md: 15, lg: 19, xl: 24 })
 
 /** Tabular numerals for timestamps, counters and durations. */
 export const mono = Object.freeze({ fontVariantNumeric: 'tabular-nums' })
@@ -108,6 +108,14 @@ export const CSS = `
   outline: 2px solid ${T.brand};
   outline-offset: 2px;
 }
+.${PAGE_CLASS} .dshm-resize {
+  display: grid; place-items: center; cursor: col-resize; touch-action: none; user-select: none;
+  background: linear-gradient(${T.border1}, ${T.border1}) center / 1px 100% no-repeat;
+}
+.${PAGE_CLASS} .dshm-resize::before {
+  content: ''; width: 4px; height: 34px; border-radius: 2px; background: ${T.border2};
+}
+.${PAGE_CLASS} .dshm-resize:is(:hover, :active, :focus-visible)::before { background: ${T.brand}; }
 .${PAGE_CLASS} .dshm-hover:hover {
   background: ${T.bgLayer1};
 }
@@ -123,6 +131,37 @@ export const CSS = `
 .${PAGE_CLASS} .dshm-btn:active {
   filter: brightness(0.92);
 }
+.${PAGE_CLASS} .dshm-scrub {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1 1 60px;
+  min-width: 40px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.${PAGE_CLASS} .dshm-scrub::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(to right, ${ACCENT} var(--dshm-progress, 0%), ${T.bgLayer2} var(--dshm-progress, 0%));
+}
+.${PAGE_CLASS} .dshm-scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: ${T.brand};
+  border: 2px solid ${T.bgBase};
+  box-sizing: border-box;
+}
+.${PAGE_CLASS} .dshm-scrub:hover::-webkit-slider-thumb { transform: scale(1.15); }
+.${PAGE_CLASS} .dshm-scrub::-moz-range-track { height: 4px; border-radius: 4px; background: ${T.bgLayer2}; }
+.${PAGE_CLASS} .dshm-scrub::-moz-range-progress { height: 4px; border-radius: 4px; background: ${ACCENT}; }
+.${PAGE_CLASS} .dshm-scrub::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; border: 2px solid ${T.bgBase}; background: ${T.brand}; }
+.${PAGE_CLASS} .dshm-scrub:disabled { opacity: 0.45; cursor: not-allowed; }
 `.trim()
 
 /** Shared control primitives. */
@@ -139,7 +178,7 @@ const buttonBase = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  height: 28,
+  height: 30,
   padding: '0 12px',
   borderRadius: radius.sm,
   fontSize: type.sm,
@@ -150,10 +189,10 @@ const buttonBase = {
   whiteSpace: 'nowrap',
 }
 
-/** A 28 px text field, select or number input. */
+/** A 30 px text field, select or number input. */
 export const field = () => ({
   ...controlBase,
-  height: 28,
+  height: 30,
   padding: '0 8px',
   borderRadius: radius.sm,
   fontSize: type.sm,
@@ -182,8 +221,8 @@ export const chip = (variant = 'idle') => ({
   whiteSpace: 'nowrap',
   verticalAlign: 'bottom',
   fontSize: type.xs,
-  lineHeight: 1.6,
-  padding: '1px 8px',
+  lineHeight: 1.55,
+  padding: '2px 9px',
   borderRadius: 999,
   border: `1px solid ${T.border1}`,
   color: T.label2,
@@ -213,7 +252,7 @@ export const chipName = () => ({ overflow: 'hidden', textOverflow: 'ellipsis', m
 /** The primary action: warm accent tint, accent text, never a filled block. */
 export const btnPrimary = () => ({
   ...buttonBase,
-  height: 30,
+  height: 32,
   padding: '0 14px',
   fontWeight: 600,
   color: COLORS.accentText,

@@ -3,6 +3,7 @@
  * loop reads the pending questions, asks the model with the transcript as
  * context, and stores the answer back. Questions can arrive while recording.
  */
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { formatCaption } from './minutes.js'
 
 export const QA_TIMEOUT_MS = Math.max(15000, Number(process.env.DSH_MEETING_QA_TIMEOUT_MS) || 120000)
@@ -12,7 +13,8 @@ export const QA_TIMEOUT_MS = Math.max(15000, Number(process.env.DSH_MEETING_QA_T
  * answer can point at the passage it came from.
  */
 export const askPrompt = ({ question, captions, notes }) => {
-  const lines = captions.map(formatCaption).join('\n')
+  const ordinals = speakerOrdinals(captions)
+  const lines = captions.map(caption => formatCaption(caption, ordinals)).join('\n')
   // Pasted-image markdown is not words; keep the text of the notes for the model.
   const notesText = String(notes ?? '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')

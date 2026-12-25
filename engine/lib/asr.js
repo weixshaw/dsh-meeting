@@ -102,7 +102,32 @@ export function mapLanguageTag(value) {
 }
 
 /** Strip a trailing slash so `baseUrl` joins cleanly whichever way it was typed. */
-const joinUrl = (baseUrl, path) => `${String(baseUrl).replace(/\/+$/, '')}${path}`
+/** Normalize a service root, `/v1`, or a full endpoint; keep query parameters. */
+export function recognitionEndpoints(baseUrl) {
+  const input = String(baseUrl ?? '').trim()
+  try {
+    const url = new URL(input)
+    let path = url.pathname.replace(/\/+$/, '')
+    const full = /\/audio\/transcriptions$/i.test(path)
+    if (full) path = path.slice(0, -'/audio/transcriptions'.length)
+    else if (/\/models$/i.test(path)) path = path.slice(0, -'/models'.length)
+    if (!full && !/\/v1$/i.test(path)) path += '/v1'
+    path = path.replace(/\/v1$/i, '/v1')
+    const root = url.origin + path
+    return {
+      base: root,
+      models: root + '/models' + url.search,
+      transcriptions: root + '/audio/transcriptions' + url.search,
+    }
+  } catch {
+    const base = input.replace(/\/+$/, '')
+    return { base, models: base + '/v1/models', transcriptions: base + '/v1/audio/transcriptions' }
+  }
+}
+
+export function recognitionApiBase(baseUrl) {
+  return recognitionEndpoints(baseUrl).base
+}
 
 /**
  * What `/v1/models` lists, with the one model that transcribes speech picked
@@ -117,7 +142,9 @@ const joinUrl = (baseUrl, path) => `${String(baseUrl).replace(/\/+$/, '')}${path
 export async function listTranscriptionModels(baseUrl, { fetchImpl = fetch, timeoutMs = 5_000 } = {}) {
   const started = Date.now()
   try {
-    const response = await fetchImpl(joinUrl(baseUrl, '/v1/models'), { signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetchImpl(recognitionEndpoints(baseUrl).models, {
+      signal: AbortSignal.timeout(timeoutMs),
+    })
     if (!response.ok)
       return { ok: false, error: `HTTP ${response.status}`, models: [], picked: null, ms: Date.now() - started }
     const json = await response.json()
@@ -174,14 +201,14 @@ export function createHttpRecognizer({
   fetchImpl = fetch,
 }) {
   if (!/^https?:\/\//i.test(String(baseUrl ?? ''))) throw new Error(`invalid transcription server address: ${baseUrl}`)
-  const endpoint = joinUrl(baseUrl, '/v1/audio/transcriptions')
+  const endpoint = recognitionEndpoints(baseUrl).transcriptions
   /** undefined = not looked up yet, null = the server lists none. */
   let discovered = undefined
 
   async function resolveModel() {
     if (model) return model
     if (discovered === undefined) discovered = await discoverTranscriptionModel(baseUrl, { fetchImpl, timeoutMs })
-    if (!discovered) throw new Error(`no speech model listed by ${joinUrl(baseUrl, '/v1/models')}; set asrModel`)
+    if (!discovered) throw new Error(`no speech model listed by ${recognitionApiBase(baseUrl)}/models; set asrModel`)
     return discovered
   }
 

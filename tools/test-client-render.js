@@ -134,7 +134,7 @@ const originalId = '20261210-130000'
 const recutId = `${originalId}/recut`
 const wideId = '20261209-090000'
 const wideMinutes =
-  '# 分栏测试\n\n## 速览\n\n一句话总结。\n\n## 章节\n\n### 00:00 开场\n\n- 开场白。\n\n## 关键指标\n\n| 指标 | 数值 | 依据 |\n| --- | --- | --- |\n| 预算 | 100 万 | 00:02 |\n\n## 待确认\n\n- 待定。\n'
+  '# 分栏测试\n\n## 速览\n\n一句话总结。〔资料编号〕\n\n## 章节\n\n### 00:00 开场\n\n- 开场白。\n\n## 关键指标\n\n| 指标 | 数值 | 依据 |\n| --- | --- | --- |\n| 预算 | 100 万 〔待核实：单位〕 | 00:02 |\n\n## 待确认\n\n- 待定。〔Needs review: Date〕\n\n依据见[这里是引用](#s0002)。\n'
 const meetingList = [
   {
     id: originalId,
@@ -152,7 +152,13 @@ const meetingList = [
   },
   {
     id: wideId,
-    info: { title: '分栏测试', project: '', tags: ['路演'], notes: '', updatedAt: null },
+    info: {
+      title: '分栏测试',
+      project: '',
+      tags: ['路演', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7'],
+      notes: '',
+      updatedAt: null,
+    },
     startedAt: '2026-12-09T09:00:00.000Z',
     durationSeconds: 9,
     captions: 3,
@@ -207,9 +213,14 @@ const detailFor = id =>
               recutId: null,
               title: '分栏测试',
               startedAt: '2026-12-09T09:00:00.000Z',
+              durationSeconds: 9,
               info: { title: '分栏测试', project: '', tags: ['路演'], notes: '' },
             },
-            captions: engineState.captions,
+            captions: [
+              { id: 's0001', seq: 1, t0: 0, t1: 3, text: 'First line', lang: 'en', translations: {} },
+              { id: 's0002', seq: 2, t0: 4, t1: 6, text: 'Second line', lang: 'en', translations: {} },
+              { id: 's0003', seq: 3, t0: 7, t1: 9, text: 'Third line', lang: 'en', translations: {} },
+            ],
             turns: [
               {
                 id: 't0001',
@@ -221,6 +232,30 @@ const detailFor = id =>
                 count: 1,
                 text: 'First line',
                 captionIds: ['s0001'],
+                translations: {},
+              },
+              {
+                id: 't0002',
+                source: 'mic',
+                speaker: null,
+                name: null,
+                t0: 4,
+                t1: 6,
+                count: 1,
+                text: 'Second line',
+                captionIds: ['s0002'],
+                translations: {},
+              },
+              {
+                id: 't0003',
+                source: 'mic',
+                speaker: null,
+                name: null,
+                t0: 7,
+                t1: 9,
+                count: 1,
+                text: 'Third line',
+                captionIds: ['s0003'],
                 translations: {},
               },
             ],
@@ -258,6 +293,14 @@ const fakeFetch = async (url, options = {}) => {
   if (options.body) fetchBodies.push({ path, body: options.body })
   const json = value => ({ ok: true, status: 200, json: async () => value })
   if (path === '/dsh-meeting/token') return json({ token: 'render-token' })
+  if (path.includes('/clip?')) {
+    const query = new URLSearchParams(path.split('?')[1])
+    return {
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new ArrayBuffer(44 + (Number(query.get('t1')) - Number(query.get('t0'))) * 32000),
+    }
+  }
   if (path === '/recut' && heldRecut) {
     const hold = heldRecut
     await hold.promise
@@ -318,6 +361,35 @@ const fakeFetch = async (url, options = {}) => {
   return json({})
 }
 
+const audioContexts = []
+globalThis.AudioContext = class {
+  constructor() {
+    this.currentTime = 0
+    this.destination = {}
+    this.nodes = []
+    this.closed = 0
+    audioContexts.push(this)
+  }
+  async resume() {}
+  async close() {
+    this.closed++
+  }
+  async decodeAudioData(data) {
+    return { duration: (data.byteLength - 44) / 32000 }
+  }
+  createBufferSource() {
+    const node = {
+      playbackRate: { value: 1 },
+      connect() {},
+      start() {
+        this.started = true
+      },
+      stop() {},
+    }
+    this.nodes.push(node)
+    return node
+  }
+}
 globalThis.fetch = fakeFetch
 globalThis.WebSocket = undefined
 globalThis.window = {
@@ -346,6 +418,10 @@ Object.defineProperty(globalThis, 'navigator', {
 })
 // A document just real enough for the injected stylesheet and the export anchor.
 const documentIds = new Map()
+const playbackScrolls = []
+for (const id of ['s0001', 's0002', 's0003']) {
+  documentIds.set('mtg-' + id, { scrollIntoView: options => playbackScrolls.push({ id, options }) })
+}
 const downloads = []
 const anchors = []
 globalThis.document = {
@@ -493,6 +569,25 @@ const meetingCheckboxes = tree => {
 }
 
 /** Form controls by attribute: `placeholder`, `aria-label`, `type`, `name`. */
+const playingLines = tree => {
+  const lines = []
+  walk(tree, node => {
+    if (node.props?.['data-playing'] === 'true') lines.push(textOf(node))
+  })
+  return lines
+}
+
+const followPlayback = () => {
+  for (const effect of hooks.effects) {
+    if (
+      typeof effect === 'function' &&
+      String(effect).includes('activeId') &&
+      (String(effect).includes('scrollIntoView') || String(effect).includes('scrollTranscriptTo'))
+    )
+      effect()
+  }
+}
+
 const controls = (tree, predicate) => {
   const found = []
   walk(tree, node => {
@@ -559,6 +654,29 @@ try {
   const transcriptText = textOf(tree)
   assert.ok(transcriptText.includes('First line'), 'the transcript shows the captions')
   assert.ok(transcriptText.includes('第一行'), 'the transcript shows the translations')
+  for (const key of ['quickSourceMic', 'quickSourceSystem', 'quickSourceBoth', 'quickModelLabel', 'quickOverlay'])
+    assert.ok(transcriptText.includes(key), `quick setting ${key} is visible without opening Settings`)
+  assert.ok(transcriptText.includes('overlayStandby'), 'the footer explains that floating captions wait for recording')
+  const discovery = controls(
+    tree,
+    node => node.type === 'select' && node.props?.['aria-label'] === 'quickModelLabel',
+  )[0]
+  assert.ok(discovery, 'the quick bar offers a direct recognition-model selector')
+  const discoveredValues = []
+  walk(discovery, node => {
+    if (node.type === 'option') discoveredValues.push(node.props.value)
+  })
+  assert.ok(
+    discoveredValues.includes('remote:qwen3-asr'),
+    'models discovered from the configured service appear without pressing Test connection: ' +
+      discoveredValues.join(','),
+  )
+  assert.equal(
+    controls(tree, node => node.props?.['aria-label'] === 'quickMore').length,
+    0,
+    'More settings is a native disclosure',
+  )
+  assert.ok(textOf(tree).includes('quickMore'), 'the remaining model and device settings are one click away')
 
   // The masthead names the live meeting from the library list, shows the active
   // track and the engine, carries the quiet tabs, and injected its one stylesheet.
@@ -671,6 +789,21 @@ try {
     recutMinutesText.includes('Pending budget claim') && recutMinutesText.includes('〔待核实：reasonPending〕'),
     'the annotation is attached to the item in place',
   )
+  // This harness shares hook slots across unrelated panes. Isolate the
+  // navigation clicks so they cannot seed the settings pane's state.
+  const beforeNavigation = hooks.states.slice()
+  click(tree, 'minutesPendingNextShort')
+  tree = render()
+  const activeNote = () => {
+    const active = []
+    walk(render(), node => {
+      if (node.props?.['data-minutes-annotation'] === 'current') active.push(textOf(node))
+    })
+    return active
+  }
+  assert.deepEqual(activeNote(), ['〔待核实：reasonPending〕'])
+  hooks.states = beforeNavigation
+  tree = render()
   click(tree, 'copyMinutes')
   await new Promise(resolve => setTimeout(resolve, 0))
   const copiedMinutes = copied.at(-1) ?? ''
@@ -751,6 +884,29 @@ try {
     false,
     'reset waits for a filter',
   )
+
+  const tagButton = label =>
+    buttons(render()).find(item => textOf(item).trim() === label && item.props['aria-pressed'] != null)
+  assert.equal(tagButton('#路演'), undefined)
+  click(tree, 'libraryTagsMore')
+  tagButton('#路演').props.onClick()
+  click(render(), 'libraryTagsLess')
+  assert.equal(tagButton('#路演').props['aria-pressed'], 'true', 'folding keeps the selected tag visible')
+  const dates = () => controls(render(), node => node.props?.type === 'date').map(node => node.props.value)
+  click(render(), 'libraryToday')
+  const [today, end] = dates()
+  assert.ok(today && today === end)
+  click(render(), 'libraryLast7')
+  const [start, last] = dates()
+  assert.equal(last, today)
+  assert.equal(Date.parse(last) - Date.parse(start), 6 * 86400000)
+  change(controls(render(), node => node.props?.type === 'date')[1], '2000-01-01')
+  assert.ok(textOf(render()).includes('libraryDateOrder'), 'reversed dates explain how to fix the range')
+  click(render(), 'libraryClearDates')
+  assert.deepEqual(dates(), ['', ''])
+  assert.equal(tagButton('#路演').props['aria-pressed'], 'true')
+  click(render(), 'libraryReset')
+  tree = render()
 
   // Typing debounces into one search request; a hit shows its snippet. The
   // chain (timer → state → effect) needs the stub to run effects a second time.
@@ -1053,6 +1209,35 @@ try {
       })
   })
   assert.ok(autoMinutesToggle[0], 'the automatic-minutes toggle is on the general page')
+  const labelledToggle = (tree2, key) => {
+    let found = null
+    walk(tree2, node => {
+      if (node.type === 'label' && textOf(node).includes(key))
+        walk(node, child => {
+          if (child.type === 'input' && child.props?.type === 'checkbox') found = child
+        })
+    })
+    return found
+  }
+  const translateToggle = labelledToggle(tree, 'translateEnabled')
+  assert.ok(
+    translateToggle && translateToggle.props.checked,
+    'the general settings translation switch reflects the saved targets',
+  )
+  translateToggle.props.onChange({ target: { checked: false } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  await settle()
+  tree = render()
+  assert.deepEqual(settingsPayload.translateTo, [], 'turning the settings switch off disables translation targets')
+  assert.equal(labelledToggle(tree, 'translateEnabled').props.checked, false)
+  labelledToggle(tree, 'translateEnabled').props.onChange({ target: { checked: true } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  await settle()
+  tree = render()
+  assert.ok(settingsPayload.translateTo.length > 0, 'turning it on selects a usable target again')
+  assert.equal(labelledToggle(tree, 'translateEnabled').props.checked, true)
   settingsFailNext = true
   autoMinutesToggle[0].props.onChange({ target: { checked: true } })
   await new Promise(resolve => setTimeout(resolve, 30))
@@ -1084,20 +1269,33 @@ try {
       })
   })
   assert.equal(autoMinutesAfter[0].props.checked, false, 'the refused value rolls back to what the engine holds')
-  const engineRadios = controls(tree, node => node.props?.type === 'radio' && node.props?.name === 'asrEngine')
-  assert.deepEqual(
-    engineRadios.map(node => node.props.value),
-    ['sensevoice', 'openai-http'],
-    'both engines are offered',
+  const settingsRecognition = tree =>
+    controls(tree, node => node.type === 'select' && node.props?.id === 'dshm-asr-model-picker')[0]
+  const recognitionOptions = tree => {
+    const values = []
+    walk(settingsRecognition(tree), node => {
+      if (node.type === 'option') values.push(node.props.value)
+    })
+    return values
+  }
+  assert.equal(settingsRecognition(tree).props.value, 'local:sensevoice', 'the configured local model is selected')
+  assert.ok(
+    recognitionOptions(tree).includes('remote:qwen3-asr'),
+    'Settings offers the discovered remote models in the same picker as the quick bar',
   )
-  assert.equal(engineRadios[0].props.checked, true, 'the configured engine is selected')
+  assert.ok(recognitionOptions(tree).includes('remote:'), 'Settings can pick automatic remote model discovery')
+  assert.equal(
+    controls(tree, node => node.props?.type === 'radio' && node.props?.name === 'asrEngine').length,
+    0,
+    'the old engine radios are gone',
+  )
   const generalNow = textOf(tree)
   assert.ok(generalNow.includes('engineLocal') && generalNow.includes('engineHttp'), 'each engine is named')
   assert.ok(generalNow.includes('recognitionStatus'), 'the engine-reported status is shown in the dialog')
   assert.equal(
     controls(tree, node => node.props?.placeholder === 'engineModelPlaceholder').length,
-    0,
-    'server fields stay hidden for the local engine',
+    1,
+    'remote API address and model name can be configured even while the local engine is selected',
   )
 
   // Closing with a field still focused must not lose its last edit: Escape blurs
@@ -1204,13 +1402,15 @@ try {
   await settle()
   tree = render()
 
-  // Switching to the HTTP engine reveals the server fields and the connection test.
-  engineRadios[1].props.onChange({})
+  // Picking a remote model in Settings sets its engine and model together.
+  settingsRecognition(tree).props.onChange({ target: { value: 'remote:qwen3-asr' } })
   await new Promise(resolve => setTimeout(resolve, 30))
   tree = render()
   await settle()
   tree = render()
-  assert.equal(settingsPayload.asrEngine, 'openai-http', 'the engine choice is saved')
+  assert.equal(settingsPayload.asrEngine, 'openai-http', 'choosing a remote model switches to the compatible service')
+  assert.equal(settingsPayload.asrModel, 'qwen3-asr', 'the chosen model is saved')
+  assert.equal(settingsRecognition(tree).props.value, 'remote:qwen3-asr', 'the saved remote model remains selected')
   const urlField = controls(tree, node => node.props?.['aria-label'] === 'engineBaseUrl')[0]
   const modelField = controls(tree, node => node.props?.placeholder === 'engineModelPlaceholder')[0]
   const timeoutField = controls(
@@ -1294,6 +1494,8 @@ try {
   await settle()
   tree = render()
   const settingsText = textOf(tree)
+  assert.ok(settingsText.includes('translateEnabled'), 'the translation tab exposes its switch')
+  assert.ok(settingsText.includes('translateToggleHint'), 'the tab explains that translation is opt-in')
   assert.ok(settingsText.includes('retranslateModel'), 'the retranslate model is selectable')
   assert.ok(settingsText.includes('retranslateEffort'), 'the retranslate effort is selectable')
   assert.ok(settingsText.includes('retranslateBudget'), 'the retranslate budget is editable')
@@ -1369,10 +1571,13 @@ try {
   await settle()
   tree = render()
   const trackedText = textOf(tree)
-  // The stub t() returns the key itself (placeholders live in the real locale
-  // dictionary), so these assertions check the source-specific key chosen.
-  assert.ok(trackedText.includes('micSpeaker'), 'microphone speakers carry the microphone prefix')
-  assert.ok(trackedText.includes('remoteSpeaker'), 'remote speakers carry the remote prefix')
+  // The stub t() returns the key itself. Track-specific labels are gone; the
+  // numbering itself is covered in test-client-modules with the real helper.
+  assert.ok(trackedText.includes('speakerNumbered'), 'diarized speakers use the neutral speaker label')
+  assert.ok(
+    !trackedText.includes('micSpeaker') && !trackedText.includes('remoteSpeaker'),
+    'track names do not appear in speaker labels',
+  )
   engineState.speakerTracks.mic.quality = {
     lowConfidence: false,
     units: 4,
@@ -1389,7 +1594,7 @@ try {
   const diagnosticText = textOf(tree)
   assert.ok(diagnosticText.includes('diarizeDetailHint'), 'unassigned/mixed caption diagnostics are shown')
   assert.ok(diagnosticText.includes('diarizeCountMismatch'), 'a requested-count mismatch is surfaced')
-  click(tree, 'micSpeaker')
+  click(tree, 'speakerNumbered')
   tree = render()
   let popover = null
   walk(tree, node => {
@@ -1398,7 +1603,7 @@ try {
   assert.ok(popover, 'clicking a speaker chip opens its menu')
   const menuLabels = buttons(popover).map(item => textOf(item).trim())
   assert.equal(
-    menuLabels.filter(label => label === 'micSpeaker').length,
+    menuLabels.filter(label => label === 'speakerNumbered').length,
     2,
     'the microphone menu lists both microphone speakers',
   )
@@ -1415,7 +1620,7 @@ try {
     false,
     'Escape closes the speaker popover',
   )
-  const speakerChip = buttons(tree).find(item => textOf(item).trim() === 'micSpeaker')
+  const speakerChip = buttons(tree).find(item => textOf(item).trim() === 'speakerNumbered')
   speakerChip.props.onClick({
     currentTarget: {
       getBoundingClientRect: () => ({ left: 300, bottom: 200, right: 420 }),
@@ -1639,8 +1844,8 @@ try {
   tree = render()
   const dialogue = textOf(tree)
   assert.ok(
-    dialogue.includes('speakerMe') && dialogue.includes('李四'),
-    'a turn names its speaker: the track before separation, the name after',
+    dialogue.includes('speakerNumbered') && dialogue.includes('李四'),
+    'unseparated tracks and named speakers share the generic dialogue layout',
   )
   assert.ok(dialogue.includes('大家好，今天讨论 Qwen3 的接入方案'), 'a turn shows its text')
   const turnParagraphs = []
@@ -1671,8 +1876,7 @@ try {
   assert.deepEqual(turnMarks, ['Qwen3'], 'the hit inside a turn is marked, case-insensitively')
   change(transcriptSearch, '')
   await settle()
-  // A track the diarizer split into several speakers numbers them; a single
-  // speaker on a track keeps the plain 我 / 对方.
+  // Every diarized speaker is numbered as one person within the meeting.
   engineState.captions = []
   engineState.turns = [
     {
@@ -1714,9 +1918,11 @@ try {
   ]
   tree = render()
   const numberedText = textOf(tree)
-  assert.ok(numberedText.includes('speakerMe'), 'the microphone track is still 我')
-  assert.ok(numberedText.includes('speakerRemoteNumbered'), 'a split remote track numbers its speakers')
-  assert.ok(!numberedText.includes('speakerRemote '), 'a split remote track no longer shows a bare 对方')
+  assert.ok(numberedText.includes('speakerNumbered'), 'all separated speakers use the neutral label')
+  assert.ok(
+    !numberedText.includes('speakerMe') && !numberedText.includes('speakerRemoteNumbered'),
+    'no track-specific labels are rendered',
+  )
   // Without turns (an older engine) the caption rows come back.
   engineState.captions = dialogueOriginalCaptions
   engineState.turns = undefined
@@ -1726,8 +1932,17 @@ try {
     !fallbackText.includes('speakerMe') && /▶ \d{1,2}:\d{2}/.test(fallbackText),
     'an engine without turns falls back to caption rows',
   )
-
-  // ── a wide panel shows the record and the minutes side by side ──
+  let fallbackTarget
+  walk(tree, node => {
+    if (node.props?.['data-transcript-play']) fallbackTarget = node
+  })
+  assert.ok(fallbackTarget && fallbackTarget.props.role === 'button', 'caption-row transcript text is a play target')
+  const clickableCaptionText = []
+  walk(tree, node => {
+    if (typeof node.props?.onClick === 'function' && textOf(node).includes(textOf(fallbackTarget).slice(0, 8)))
+      clickableCaptionText.push(node)
+  })
+  assert.ok(clickableCaptionText.length > 0, 'clicking caption-row transcript text starts playback')
   click(tree, 'library')
   tree = render()
   await settle()
@@ -1746,12 +1961,14 @@ try {
     textOf(tree).includes('分栏测试') && textOf(tree).includes('viewingHistory'),
     'the meeting opened from the library',
   )
+  let resizePanel
   globalThis.ResizeObserver = class {
     constructor(callback) {
       this.callback = callback
     }
     observe() {
-      this.callback([{ contentRect: { width: 1000 } }])
+      resizePanel = width => this.callback([{ contentRect: { width } }])
+      resizePanel(1000)
     }
     disconnect() {}
   }
@@ -1762,6 +1979,32 @@ try {
   tree = render()
   await settleAll()
   tree = render()
+  const separator = () => {
+    let handle
+    walk(render(), node => {
+      if (node.props?.role === 'separator' && node.props?.['aria-orientation'] === 'vertical') handle = node.props
+    })
+    return handle
+  }
+  const moveColumn = key => separator().onKeyDown({ key, preventDefault() {}, stopPropagation() {} })
+  assert.equal(separator()['aria-valuenow'], 50)
+  moveColumn('ArrowRight')
+  assert.equal(separator()['aria-valuenow'], 52)
+  moveColumn('Home')
+  assert.equal(separator()['aria-valuenow'], separator()['aria-valuemin'])
+  const handle = {
+    parentElement: { getBoundingClientRect: () => ({ left: 20, width: 1000 }) },
+    hasPointerCapture: id => id === 3,
+  }
+  separator().onPointerMove({ currentTarget: handle, pointerId: 3, clientX: 619 })
+  assert.equal(separator()['aria-valuenow'], 60)
+  resizePanel(760)
+  assert.ok(separator()['aria-valuenow'] < 55, 'protect both columns when the window shrinks')
+  resizePanel(1000)
+  assert.equal(separator()['aria-valuenow'], 60, 'restore preferred ratio when there is room')
+  separator().onDoubleClick()
+  assert.equal(separator()['aria-valuenow'], 50)
+  assert.equal(buttons(tree).filter(item => textOf(item).trim() === 'copyTranscript').length, 1)
   const wideText = textOf(tree)
   assert.ok(
     wideText.includes('tabMeeting') && !wideText.includes('tabMinutes'),
@@ -1781,8 +2024,17 @@ try {
     wideText.includes('一句话总结') && !wideText.includes('开场白'),
     'the overview section is shown first, alone',
   )
+  click(tree, 'minutesPendingNextShort')
+  assert.deepEqual(activeNote(), ['〔待核实：单位〕'], 'navigation reveals a table cell outside the overview')
+  click(render(), 'minutesPendingPrevShort')
+  assert.deepEqual(activeNote(), ['〔Needs review: Date〕'], 'previous wraps to the last annotation')
+  click(render(), 'minutesPendingNextShort')
+  assert.deepEqual(activeNote(), ['〔待核实：单位〕'], 'next wraps back to the first annotation')
+  tree = render()
   click(tree, 'sectionChapters')
   tree = render()
+  assert.ok(textOf(tree).includes('minutesPendingTotal'), 'changing sections clears the previous position')
+  assert.deepEqual(activeNote(), [])
   assert.ok(
     textOf(tree).includes('开场白') && !textOf(tree).includes('一句话总结'),
     'choosing a section shows that section alone',
@@ -1802,6 +2054,222 @@ try {
     buttons(tree).some(item => item.props?.['aria-label'] === 'pause'),
     'the player is running',
   )
+  assert.equal(audioContexts.length, 1, 'playback uses a fresh audio context')
+  assert.ok(
+    fetchCalls.some(call => call.includes('/clip?t0=0&t1=30&exact=1')),
+    'playback requests a bounded exact window',
+  )
+  assert.ok(
+    buttons(tree).some(item => String(item.props?.title ?? '').startsWith('stopClip')),
+    'the active sentence follows playback',
+  )
+  const speedSelect = controls(tree, node => node.type === 'select' && node.props?.['aria-label'] === 'playSpeed')[0]
+  const speedOptions = []
+  walk(speedSelect, node => {
+    if (node.type === 'option') speedOptions.push(Number(node.props.value))
+  })
+  assert.deepEqual(speedOptions, [1, 1.25, 1.5, 1.75, 2], 'five playback speeds are directly selectable')
+  assert.equal(Number(speedSelect.props.value), 1)
+  speedSelect.props.onChange({ target: { value: '1.75' } })
+  tree = render()
+  assert.equal(audioContexts.at(-1).nodes.at(-1).playbackRate.value, 1.75, 'changing speed updates a live clip')
+  controls(tree, node => node.type === 'select' && node.props?.['aria-label'] === 'playSpeed')[0].props.onChange({
+    target: { value: '1' },
+  })
+  tree = render()
+  assert.equal(audioContexts.at(-1).nodes.at(-1).playbackRate.value, 1, 'return to normal speed')
+  buttons(tree)
+    .find(item => item.props?.['aria-label'] === 'pause')
+    .props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    buttons(tree).some(item => item.props?.['aria-label'] === 'play'),
+    'the player pauses without discarding the position',
+  )
+  const rangeOf = () => controls(render(), node => node.props?.type === 'range')[0]
+  assert.equal(Number(rangeOf().props.max), 9, 'the seek bar spans the recording duration')
+  assert.equal(rangeOf().props.step, 0.1, 'the seek bar allows subsecond positioning')
+  const clipCount = () => fetchCalls.filter(call => call.includes('/clip?')).length
+  const pausedClips = clipCount()
+  rangeOf().props.onChange({ target: { value: '4.5' } })
+  assert.ok(
+    playingLines(render()).some(line => line.includes('Second line')),
+    'paused scrubbing previews the matching sentence',
+  )
+  assert.equal(
+    buttons(render()).some(item => item.props?.['aria-label'] === 'pause'),
+    false,
+    'preview does not start audio',
+  )
+  followPlayback()
+  assert.ok(
+    playbackScrolls.some(item => item.id === 's0002'),
+    'paused scrubbing scrolls the transcript to the sentence',
+  )
+  rangeOf().props.onPointerUp()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(clipCount(), pausedClips, 'a paused seek fetches no audio before Play')
+  tree = render()
+  buttons(tree)
+    .find(item => item.props?.['aria-label'] === 'play')
+    .props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    fetchCalls.some(call => call.includes('/clip?t0=4.5&t1=34.5&exact=1')),
+    'Play resumes from the dragged cursor',
+  )
+  assert.ok(
+    playingLines(render()).some(line => line.includes('Second line')),
+    'the sentence stays highlighted after resuming',
+  )
+  const playingContext = audioContexts.at(-1)
+  const beforeDrag = clipCount()
+  rangeOf().props.onChange({ target: { value: '7.5' } })
+  assert.ok(
+    playingLines(render()).some(line => line.includes('Third line')),
+    'dragging while playing previews the target sentence',
+  )
+  followPlayback()
+  assert.ok(
+    playbackScrolls.some(item => item.id === 's0003'),
+    'dragging while playing scrolls to the target sentence',
+  )
+  assert.equal(clipCount(), beforeDrag, 'dragging does not restart audio until release')
+  rangeOf().props.onPointerUp()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    fetchCalls.some(call => call.includes('/clip?t0=7.5&t1=37.5&exact=1')),
+    'releasing the drag continues playback from that time',
+  )
+  assert.equal(playingContext.closed, 1, 'the old audio is stopped when playback jumps')
+  assert.equal(Number(rangeOf().props.value), 7.5, 'the time readout follows the committed seek')
+  buttons(tree)
+    .find(item => item.props?.['aria-label'] === 'pause')
+    .props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  // Clicking the transcript word itself plays that caption, not only its timestamp button.
+  const transcriptWord = (current, word) => {
+    let found
+    walk(current, node => {
+      if (node.props?.['data-transcript-play'] && textOf(node).includes(word)) found = node
+    })
+    return found
+  }
+  const secondWord = transcriptWord(tree, 'Second line')
+  assert.ok(secondWord && secondWord.props.role === 'button', 'dialogue transcript text is an accessible play target')
+  assert.ok(secondWord.props.title.includes('playClip'), 'hovering the word explains that clicking plays it')
+  const clipsBeforeWord = clipCount()
+  const originalSelection = globalThis.window.getSelection
+  globalThis.window.getSelection = () => ({ toString: () => 'Second line' })
+  transcriptWord(tree, 'Second line').props.onClick({ target: { closest: () => null }, preventDefault() {} })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(clipCount(), clipsBeforeWord, 'selecting text to copy does not start playback')
+  globalThis.window.getSelection = originalSelection
+  secondWord.props.onClick({ target: { closest: () => null }, preventDefault() {} })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(clipCount() > clipsBeforeWord, 'clicking a word starts audio')
+  assert.ok(
+    fetchCalls.some(call => call.includes('/clip?t0=3.5&t1=33.5&exact=1')),
+    'clicking Second line starts there and requests audio beyond that caption for continuous playback',
+  )
+  assert.ok(
+    playingLines(tree).some(line => line.includes('Second line')),
+    'the clicked sentence becomes the active lyric',
+  )
+  // The highlight follows the audio into the next caption, not just the click point.
+  audioContexts.at(-1).currentTime = 3.5
+  await new Promise(resolve => setTimeout(resolve, 300))
+  tree = render()
+  assert.ok(
+    playingLines(tree).some(line => line.includes('Third line')) &&
+      !playingLines(tree).some(line => line.includes('Second line')),
+    'the active lyric advances to the next caption while playback continues',
+  )
+  // Scrolling away pauses auto-follow and offers a clear way back.
+  let transcriptScroller
+  walk(tree, node => {
+    if (node.type === 'div' && typeof node.props?.onScroll === 'function' && node.props?.ref) transcriptScroller = node
+  })
+  assert.ok(transcriptScroller, 'the transcript scroller is present during playback')
+  const activeStub = documentIds.get('mtg-s0003')
+  activeStub.getBoundingClientRect = () => ({ top: -200, bottom: -170 })
+  const scrollHome = {
+    scrollTop: 1200,
+    scrollHeight: 2000,
+    clientHeight: 400,
+    getBoundingClientRect: () => ({ top: 0, bottom: 400, height: 400 }),
+  }
+  transcriptScroller.props.ref.current = scrollHome
+  // Let the smooth auto-scroll grace period pass before simulating the reader's scroll.
+  await new Promise(resolve => setTimeout(resolve, 950))
+  const scrollsBeforeAway = playbackScrolls.length
+  transcriptScroller.props.onScroll({ currentTarget: scrollHome })
+  tree = render()
+  const backToPlayback = buttons(tree).find(item => item.props?.['data-back-to-playback'] === 'true')
+  assert.ok(
+    backToPlayback && textOf(backToPlayback).includes('backToPlayback'),
+    'a return-to-playback button appears after scrolling away',
+  )
+  followPlayback()
+  assert.equal(
+    playbackScrolls.length,
+    scrollsBeforeAway,
+    'manual scrolling is respected: playback no longer pulls the list back',
+  )
+  backToPlayback.props.onClick()
+  tree = render()
+  assert.ok(
+    playbackScrolls.some(item => item.id === 's0003'),
+    'the button returns to the playing sentence',
+  )
+  assert.ok(
+    !buttons(tree).some(item => item.props?.['data-back-to-playback'] === 'true'),
+    'the button disappears after returning',
+  )
+  transcriptWord(tree, 'Third line').props.onClick({ target: { closest: () => null }, preventDefault() {} })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(
+    !buttons(tree).some(item => item.props?.['aria-label'] === 'pause'),
+    'clicking the playing sentence again stops it',
+  )
+  rangeOf().props.onChange({ target: { value: '7.5' } })
+  rangeOf().props.onPointerUp()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  // A minutes citation starts playing at its caption, then the same highlight follows.
+  const minutesCitation = buttons(tree).find(item => item.props?.title === 's0002')
+  assert.ok(minutesCitation, 'the minutes citation exposes the referenced caption')
+  const clipsBeforeCitation = clipCount()
+  minutesCitation.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(clipCount() > clipsBeforeCitation, 'clicking minutes text starts playback at its citation')
+  assert.ok(
+    playingLines(tree).some(line => line.includes('Second line')),
+    'the cited caption becomes highlighted',
+  )
+  audioContexts.at(-1).currentTime = 3.5
+  await new Promise(resolve => setTimeout(resolve, 300))
+  tree = render()
+  assert.ok(
+    playingLines(tree).some(line => line.includes('Third line')),
+    'after entering from minutes, the highlight still follows into the next caption',
+  )
+  transcriptWord(tree, 'Third line').props.onClick({ target: { closest: () => null }, preventDefault() {} })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(!buttons(tree).some(item => item.props?.['aria-label'] === 'pause'), 'the citation playback can be stopped')
+  rangeOf().props.onChange({ target: { value: '7.5' } })
+  rangeOf().props.onPointerUp()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  transcriptScroller.props.ref.current = null
   // 笔记与提问: the right column switches from the minutes to the meeting's notes
   // and AI questions; a note saves on blur, a question posts to the engine.
   click(tree, 'notes')
@@ -1809,6 +2277,20 @@ try {
   const notesBox = controls(tree, node => node.type === 'textarea' && node.props?.['aria-label'] === 'myNotes')[0]
   assert.ok(notesBox, 'the right column has a notes box')
   assert.equal(notesBox.props.value, '旧笔记：先记下估值', 'the notes of the meeting on screen are shown')
+  const composer = controls(
+    tree,
+    node => node.type === 'input' && node.props?.['aria-label'] === 'noteComposerLabel',
+  )[0]
+  assert.ok(composer, 'a dedicated timestamped-note composer is available')
+  change(composer, '记下关键数字')
+  tree = render()
+  click(tree, 'noteAdd')
+  tree = render()
+  const afterNote = controls(tree, node => node.type === 'textarea' && node.props?.['aria-label'] === 'myNotes')[0]
+  assert.ok(
+    afterNote.props.value.includes('旧笔记：先记下估值') && afterNote.props.value.includes('- [00:07] 记下关键数字'),
+    'adding a note writes the current paused playback time at its start',
+  )
   assert.ok(
     textOf(tree).includes('估值多少？') && textOf(tree).includes('10.06 亿 [s0001]'),
     'earlier questions and answers are listed',
@@ -1874,8 +2356,16 @@ try {
   )
   const pastedBox = controls(tree, node => node.type === 'textarea' && node.props?.['aria-label'] === 'myNotes')[0]
   assert.ok(
-    pastedBox.props.value.includes('![图片](notes-assets/pasted-1.png)'),
-    'the note text receives the image Markdown at the caret',
+    pastedBox.props.value.includes('- [00:07] ![图片](notes-assets/pasted-1.png)'),
+    'the pasted image receives the playback time where it was added',
+  )
+  const imageCaptions = []
+  walk(tree, node => {
+    if (node.type === 'figcaption') imageCaptions.push(textOf(node))
+  })
+  assert.ok(
+    imageCaptions.some(text => text.includes('noteImageAt') && text.includes('00:07')),
+    'the image preview shows its timestamp',
   )
   const notePictures = []
   walk(tree, node => {
@@ -1892,10 +2382,21 @@ try {
   await new Promise(resolve => setTimeout(resolve, 40))
   const savedNote = fetchBodies.filter(call => call.path === '/notes').pop()
   assert.ok(
-    JSON.parse(savedNote.body).text.includes('![图片](notes-assets/pasted-1.png)'),
-    'the saved note carries the image reference',
+    JSON.parse(savedNote.body).text.includes('- [00:07] ![图片](notes-assets/pasted-1.png)'),
+    'the saved note carries the timestamp and image reference',
   )
   globalThis.FileReader = previousFileReader
+  resizePanel(540)
+  tree = render()
+  assert.equal(separator(), undefined)
+  assert.ok(textOf(tree).includes('myNotes'), 'narrowing keeps notes on screen')
+  assert.ok(!textOf(tree).includes('deleteSelected'), 'notes never show library actions')
+  resizePanel(1000)
+  tree = render()
+  assert.ok(textOf(tree).includes('myNotes'), 'widening keeps the notes pane selected')
+  click(tree, 'tabMeeting')
+  tree = render()
+  assert.ok(textOf(tree).includes('myNotes'), 'reselecting the meeting leaves the right pane alone')
   // The minutes pane carries its own generate control: with two columns the page
   // tab is the dialogue, so the tab bar's minutes actions are never on screen.
   click(tree, 'minutes')

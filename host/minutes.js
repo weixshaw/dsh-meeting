@@ -15,21 +15,23 @@ import {
   minuteSpeakerLabel,
   verificationPrompt,
 } from '../lib/minutes-verify.js'
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { LANG_NAME } from './llm.js'
 import { backoff } from './util.js'
 
 /**
- * One transcript line: `[s0001 00:12] 麦克风发言人1: text`, or the speaker's own
+ * One transcript line: `[s0001 00:12] 说话人1: text`, or the speaker's own
  * name when the meeting has one. Shared by the minutes prompt and the transcript
  * tool so both describe a caption the same way. When AI correction changed the
  * caption, the immutable RAW text and the proposed AI-CORRECTED reading are
  * shown together under the same id.
  *
  * @param {{id: string, t0: number, text: string, source?: string, speaker?: number, speakerName?: string}} caption
+ * @param {Map<string, number>|null} [ordinals] meeting-wide speaker display numbers
  * @returns {string}
  */
-export const formatCaption = caption => {
-  const speaker = minuteSpeakerLabel(caption)
+export const formatCaption = (caption, ordinals = null) => {
+  const speaker = minuteSpeakerLabel(caption, ordinals)
   const head = `[${caption.id} ${formatMinuteTime(caption.t0)}]${speaker ? ` ${speaker}` : ''}`
   const corrected = correctedCaptionText(caption)
   if (!corrected) return `${head}: ${caption.text}`
@@ -64,7 +66,7 @@ const atomicWrite = (path, text) => {
 const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle }) =>
   [
     'You write structured meeting minutes from a transcript.',
-    'Transcript lines normally look like: [s0001 00:12] 麦克风发言人1: text or [s0002 00:15] 远程端发言人1: text.',
+    'Transcript lines normally look like: [s0001 00:12] 说话人1: text. Speaker numbers are consistent across the whole meeting.',
     'When an AI-corrected subtitle exists, the same caption is shown under one id as:',
     '  RAW: <what speech recognition recorded>',
     '  AI-CORRECTED: <the proposed reading of what the speaker meant>',
@@ -187,7 +189,8 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     const prepared = inspectDraft(draft, captions)
     if (prepared.claims.length === 0) return null
     const language = minutesLanguageFor(captions, settings)
-    const lines = captions.map(formatCaption)
+    const ordinals = speakerOrdinals(captions)
+    const lines = captions.map(caption => formatCaption(caption, ordinals))
     let verdicts = null
     try {
       verdicts = await llmJson(
@@ -231,7 +234,8 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
   }
 
   const generateMinutes = async (dir, captions, settings) => {
-    const lines = captions.map(formatCaption)
+    const ordinals = speakerOrdinals(captions)
+    const lines = captions.map(caption => formatCaption(caption, ordinals))
     const lengthMinutes = captions.length > 0 ? Math.max(1, Math.round(captions[captions.length - 1].t1 / 60)) : 0
     const extraPrompt = String(settings.minutesPrompt ?? '').trim()
     // The archive's title (typed by the user or set by the classifier) outranks a new one.

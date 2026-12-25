@@ -23,7 +23,7 @@ through the engine and replaced atomically:
 `GET /meetings/search?q=&project=&tag=&from=&to=&limit=`
 
 - `q` matches caption text (raw, refined, AI-corrected), minutes text, title, project, notes and tags; case-insensitive.
-- `project` and `tag` filter on exact values (`tag` ignoring case); `from`/`to` are `YYYY-MM-DD` ISO days compared against `startedAt`.
+- `project` and `tag` filter on exact values (`tag` ignoring case). `from`/`to` compare `startedAt` against inclusive `YYYY-MM-DD` calendar dates in the engine’s local time zone.
 - → `{ meetings: Hit[], facets: { projects: string[], tags: string[] } }`, `Hit = Summary & { matches: number, snippet: string|null }`, newest first, at most `limit` (1-200, default 50). `snippet` is the first caption containing `q` with about 40 characters on each side. `facets` lists the distinct projects and tags across all saved meetings for the filter controls. A request without any filter lists meetings without hit counts.
 
 ## Minutes folder and classification

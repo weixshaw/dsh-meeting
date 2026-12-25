@@ -72,6 +72,108 @@
     autoClassify: true,
   })
 
+  // lib/cjk.js
+  var CJK_WORD_SOURCE = '\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af'
+  var CJK_WIDE_SOURCE = '\\u3000-\\u303f\\uff00-\\uffef'
+  var CJK_WORD = new RegExp(`[${CJK_WORD_SOURCE}]`)
+  var CJK_CHAR = new RegExp(`[${CJK_WORD_SOURCE}${CJK_WIDE_SOURCE}]`)
+
+  // lib/speaker-labels.js
+  function speakerIdentity(item) {
+    if (!item) return null
+    if (item.speaker != null) {
+      const source = item.source === 'mic' || item.source === 'remote' ? item.source : null
+      return `${source ? source + ':' : ''}${item.speaker}`
+    }
+    if (item.source === 'mic' || item.source === 'remote') return `track:${item.source}`
+    return null
+  }
+  function speakerOrdinals(items) {
+    const numbers = /* @__PURE__ */ new Map()
+    for (const item of Array.isArray(items) ? items : []) {
+      const identity = speakerIdentity(item)
+      if (identity && !numbers.has(identity) && item.speaker != null && !(Number(item.speaker) > 0)) continue
+      if (identity && !numbers.has(identity)) numbers.set(identity, numbers.size + 1)
+    }
+    return numbers
+  }
+  function speakerNumber(item, numbers = null) {
+    const identity = speakerIdentity(item)
+    if (identity && numbers && numbers.has(identity)) return numbers.get(identity)
+    if (item && item.speaker != null && Number.isFinite(Number(item.speaker))) return Number(item.speaker)
+    if (item && item.speaker == null && item.source === 'mic') return 1
+    if (item && item.speaker == null && item.source === 'remote') return 2
+    return null
+  }
+
+  // engine/meeting-turns.js
+  var TURN_GAP_SECONDS = 45
+  var turnId = index => `t${String(index).padStart(4, '0')}`
+  function speakerOf(caption) {
+    const source = typeof caption.source === 'string' && caption.source ? caption.source : null
+    const speaker = caption.speaker === void 0 || caption.speaker === null ? null : String(caption.speaker)
+    const name =
+      typeof caption.speakerName === 'string' && caption.speakerName.trim() ? caption.speakerName.trim() : null
+    return { key: `${source ?? ''}|${speaker ?? ''}`, speaker, name, source }
+  }
+  var textOf = caption => String(caption.ai?.text ?? caption.text ?? '').trim()
+  var CJK_SPACING = new RegExp(`(?<=[${CJK_WORD_SOURCE}])\\s+(?=[${CJK_WORD_SOURCE}])`, 'gu')
+  function joinTexts(texts) {
+    return texts.filter(Boolean).join(' ').replace(/\s+/g, ' ').replace(CJK_SPACING, '').trim()
+  }
+  function buildTurns(captions, { maxGapSeconds = TURN_GAP_SECONDS } = {}) {
+    const turns = []
+    let current = null
+    for (const caption of captions) {
+      const who = speakerOf(caption)
+      const text = textOf(caption)
+      if (!text) continue
+      const t0 = Number(caption.t0 ?? 0)
+      const t1 = Number(caption.t1 ?? t0)
+      const contiguous = current && current.key === who.key && t0 - current.t1 <= maxGapSeconds
+      if (contiguous) {
+        current.texts.push(text)
+        current.t1 = Math.max(current.t1, t1)
+        current.count += 1
+        current.captionIds.push(String(caption.id))
+        for (const [lang, line] of Object.entries(caption.translations ?? {})) {
+          if (typeof line === 'string' && line.trim()) {
+            const list = current.translationLists.get(lang) ?? []
+            list.push(line.trim())
+            current.translationLists.set(lang, list)
+          }
+        }
+        continue
+      }
+      if (current) turns.push(current)
+      current = {
+        id: turnId(turns.length + 1),
+        key: who.key,
+        source: who.source,
+        speaker: who.speaker,
+        name: who.name,
+        t0,
+        t1,
+        count: 1,
+        texts: [text],
+        captionIds: [String(caption.id)],
+        translationLists: /* @__PURE__ */ new Map(),
+      }
+      for (const [lang, line] of Object.entries(caption.translations ?? {})) {
+        if (typeof line === 'string' && line.trim()) current.translationLists.set(lang, [line.trim()])
+      }
+    }
+    if (current) turns.push(current)
+    return turns.map(turn => {
+      const { key, texts, translationLists, ...rest } = turn
+      return {
+        ...rest,
+        text: joinTexts(texts),
+        translations: Object.fromEntries([...translationLists].map(([lang, lines]) => [lang, joinTexts(lines)])),
+      }
+    })
+  }
+
   // src/client/metadata.js
   var TAG_LIMITS = Object.freeze({ tags: 20, length: 40 })
   function parseTags(text) {
@@ -341,7 +443,11 @@
       notes: '笔记',
       myNotes: '我的笔记',
       notesPlaceholder: '边听边记，想到什么写什么…',
-      notesHint: '自动保存 · 可以直接粘贴图片',
+      notesHint: '自动保存 · 新笔记和粘贴的图片会带上当前录音或回放时间',
+      noteComposerLabel: '添加带时间戳的笔记',
+      noteComposerPlaceholder: '记下此刻的想法，按回车添加…',
+      noteAdd: '添加笔记',
+      noteImageAt: '图片 · {time}',
       noteImage: '笔记图片',
       notesSaved: '已保存',
       notesSaveFailed: '保存失败，请重试',
@@ -353,9 +459,9 @@
       askFailed: '没有答上来：{reason}',
       speakerMe: '我',
       speakerRemote: '对方',
-      speakerRemoteNumbered: '对方 {n}',
-      speakerNumbered: '发言人 {n}',
-      speakerLabel: '发言人',
+      speakerRemoteNumbered: '说话人 {n}',
+      speakerNumbered: '说话人 {n}',
+      speakerLabel: '说话人',
       turnCount: '{n} 句',
       minutes: '纪要',
       library: '会议库',
@@ -371,6 +477,8 @@
         '用 meeting_transcript 读取转写，再用 meeting_write_minutes 提交带原文引用的候选条目；通过核实后写入 minutes.md。',
       autoMinutes: '自动纪要',
       translateModel: '翻译模型',
+      liveTranslateModel: '实时翻译模型',
+      liveTranslateHint: '实时翻译使用此模型；可选较快的本地模型，并在翻译目标中开启语言',
       translateEffort: '翻译思考',
       translateEffortHint: '关闭最快；字幕场景建议保持关闭，其它档会明显变慢。',
       translateContext: '翻译 / AI 参考上文',
@@ -403,6 +511,14 @@
       minutesUnverified: '未校验：没有可用的校验记录',
       minutesStale: '校验已过期：转写、说话人或 AI 校正在这份纪要生成后发生了变更',
       minutesRepaired: '自动修复引用 {n} 处',
+      minutesPendingNav: '待核实批注定位',
+      minutesPendingLabel: '待核实批注',
+      minutesPendingTotal: '共 {n} 条',
+      minutesPendingPosition: '{current} / {total}',
+      minutesPendingPrev: '上一条待核实批注',
+      minutesPendingNext: '下一条待核实批注',
+      minutesPendingPrevShort: '上一条',
+      minutesPendingNextShort: '下一条',
       renameSpeaker: '修改姓名',
       nameBook: '名字簿',
       nameBookEmpty: '还没有保存的名字',
@@ -411,8 +527,8 @@
       micExpectedSpeakers: '麦克风预计人数',
       remoteExpectedSpeakers: '系统声音预计人数',
       speakerTrackHint: '麦克风与系统声音两条轨分别分组，只计实际讲话的人；0 为自动估计，填了就按这个人数分。',
-      micSpeaker: '麦克风发言人 {n}',
-      remoteSpeaker: '远程端发言人 {n}',
+      micSpeaker: '说话人 {n}',
+      remoteSpeaker: '说话人 {n}',
       sourceMic: '麦克风',
       sourceRemote: '系统声音',
       autoLanguage: '自动（会议主导语言）',
@@ -427,6 +543,19 @@
       effortMax: '最高',
       showRefined: '显示精修',
       refinedShort: '精',
+      quickSourceMic: '麦克风',
+      quickSourceSystem: '系统',
+      quickSourceBoth: '双轨',
+      quickOverlay: '浮窗字幕',
+      quickMore: '更多设置',
+      quickRecordingLocked: '录音中不可切换音源或识别设置',
+      quickMicSaved: '已保存的设备',
+      quickExternalAsrModel: '外部 ASR 模型',
+      quickModelHint: '选择本机 SenseVoice，或已配置服务提供的其他模型',
+      quickModelLabel: '识别模型',
+      quickConfigureRemote: '配置远程 API…',
+      quickExternalAsrHint: '外部服务地址未配置，请先在设置中填写。',
+      quickModelsEmpty: '暂无可用模型，请先在设置中配置。',
       libraryEmpty: '还没有保存的会议。',
       librarySearchPlaceholder: '搜索标题、项目、标签或全文…',
       libraryProject: '项目',
@@ -437,6 +566,14 @@
       libraryReset: '重置筛选',
       libraryNoMatch: '没有符合条件的会议。',
       libraryCount: '{n} 场会议',
+      libraryToday: '今天',
+      libraryLast7: '近7天',
+      libraryLast7Hint: '本地日期，含今天',
+      libraryQuickDates: '快捷日期',
+      libraryClearDates: '清除日期',
+      libraryDateOrder: '开始日期不能晚于结束日期。',
+      libraryTagsMore: '还有 {n} 个标签',
+      libraryTagsLess: '收起标签',
       editInfo: '编辑信息',
       infoTitle: '标题',
       infoTitlePlaceholder: '给这场会议起个名字',
@@ -544,6 +681,8 @@
       tabRecognition: '识别',
       tabGeneral: '常规',
       tabMeeting: '会议',
+      columnResize: '调整对话栏宽度',
+      columnResizeHint: '拖动或用左右键调整分栏，双击或按回车恢复等宽',
       sectionOverview: '速览',
       sectionChapters: '章节',
       sectionQa: '问答',
@@ -551,6 +690,10 @@
       sectionAll: '全部',
       wordCount: '{n} 字 · 约 {m} 分钟',
       playSpeed: '倍速',
+      playbackPosition: '播放位置',
+      backToPlayback: '回到播放位置',
+      backToPlaybackHint: '你已滚动查看其他文字；点击回到当前播放的句子并继续跟随',
+      playbackSeekHint: '拖动或使用方向键定位；播放中松开后从该位置继续',
       play: '播放',
       pause: '暂停',
       tabRecognitionAdvanced: '识别（高级）',
@@ -569,6 +712,9 @@
       syncMinutesNone: '没有可同步的纪要，或未设置纪要目录',
       minutesSection: '纪要',
       translateSection: '翻译目标',
+      translateEnabled: '启用翻译',
+      translateToggle: '翻译',
+      translateToggleHint: '默认关闭。开启后，新字幕会翻译成所选目标语言；关闭后不会新增译文，也不会删除已有译文。',
       importAudio: '导入录音',
       importHint: '选择一个音频文件（mp3 / m4a / wav 等），解码后和麦克风录音走同一套流程',
       importing: '导入中 {index}/{count} · {name} · {pct}%',
@@ -587,9 +733,9 @@
       engineHttp: 'OpenAI 兼容服务',
       engineHttpHint: '把每段语音发给 OpenAI 兼容的转写服务（omlx、LM Studio、vLLM 等）。',
       engineBaseUrl: '服务地址',
-      engineBaseUrlHint: 'http 或 https；会自动接上 /v1/audio/transcriptions。',
+      engineBaseUrlHint: '支持 http/https：可填服务根地址、/v1 地址，或完整的 /v1/audio/transcriptions 地址。',
       engineModel: '模型',
-      engineModelPlaceholder: '留空则从 /v1/models 自动发现',
+      engineModelPlaceholder: '输入远程模型 ID；留空则由服务自动发现',
       engineTimeout: '超时（秒）',
       engineTimeoutHint: '每段识别请求的上限；服务宕机会快速失败。',
       testConnection: '测试连接',
@@ -644,6 +790,16 @@
       remoteAudioFailed: '系统声音采集不可用：{reason}。请检查「系统设置 → 隐私与安全性 → 音频录制」，然后重试。',
       remoteAudioRetry: '重试系统声音',
       remoteAudioFallback: '系统声音未接入 · 本场仅麦克风',
+      remoteSilentHint:
+        '系统音轨持续接近无声。请确认会议正在播放声音，并在系统设置 → 隐私与安全性 → 屏幕与系统录音中允许本插件；也可先切换为麦克风录音。',
+      reasonSystemNotReady: '系统声音尚未就绪，请等待连接成功后再开始录音',
+      micPermissionDenied: '未获得麦克风授权',
+      micNotFound: '找不到可用的麦克风',
+      micBusy: '麦克风被其他应用占用',
+      micCaptureFailed: '无法启动麦克风采集',
+      captureFailed: '麦克风不可用：{reason}。请停止录音，检查权限或设备后重试。',
+      micNotEnabled: '麦克风未开启，当前没有可用音源',
+      remoteAudioNoSource: '系统声音未接入，且麦克风未开启 · 当前没有可用音源',
       sourceGroup: '录音来源',
       micSourceLabel: '麦克风（现场说话）',
       micSourceHint: '关掉后只录电脑里播放的声音（内录），不采集麦克风。下一场会议生效。',
@@ -691,6 +847,12 @@
       engineOfflineHint:
         '引擎未启动，暂时无法下载模型。请查看插件目录下的 engine.log；源码目录安装时，先在该目录执行 pnpm install --prod。',
       overlayOn: '浮窗字幕已开启',
+      playbackFailed: '回放失败，请检查录音文件及声音输出（{reason}）',
+      overlayStarting: '字幕浮窗启动中',
+      overlayRunning: '字幕浮窗运行中',
+      overlayFailed: '字幕浮窗启动失败',
+      overlayUnavailable: '字幕浮窗组件不可用',
+      overlayStandby: '已开启浮窗，录音时显示',
       overlayOff: '浮窗字幕已关闭',
       engineLabel: '引擎 127.0.0.1:{port}',
       reasonOff: '精修已关闭',
@@ -750,7 +912,11 @@
       notes: 'Notes',
       myNotes: 'My notes',
       notesPlaceholder: 'Jot things down while listening…',
-      notesHint: 'Saved automatically · paste images directly',
+      notesHint: 'Saved automatically · new notes and pasted images carry the recording or playback time',
+      noteComposerLabel: 'Add a timestamped note',
+      noteComposerPlaceholder: 'Jot a thought at this moment, then press Enter…',
+      noteAdd: 'Add note',
+      noteImageAt: 'Image · {time}',
       noteImage: 'Note image',
       notesSaved: 'Saved',
       notesSaveFailed: 'Could not save; try again',
@@ -762,7 +928,7 @@
       askFailed: 'No answer: {reason}',
       speakerMe: 'Me',
       speakerRemote: 'Other side',
-      speakerRemoteNumbered: 'Other side {n}',
+      speakerRemoteNumbered: 'Speaker {n}',
       speakerNumbered: 'Speaker {n}',
       speakerLabel: 'Speaker',
       turnCount: '{n} lines',
@@ -781,6 +947,9 @@
         'Use meeting_transcript to read the meeting, then submit cited claims to meeting_write_minutes. The tool writes minutes.md only after verification.',
       autoMinutes: 'Auto minutes',
       translateModel: 'Translate model',
+      liveTranslateModel: 'Live translation model',
+      liveTranslateHint:
+        'Used for live subtitles; choose a fast local model and enable target languages in translation settings',
       translateEffort: 'Translation reasoning',
       translateEffortHint: 'Off is fastest; keep it off for subtitles, other levels are noticeably slower.',
       translateContext: 'Translation / AI context',
@@ -816,6 +985,14 @@
       minutesStale:
         'Verification is stale: the transcript, a speaker or AI corrections changed after these minutes were generated',
       minutesRepaired: 'Citations repaired automatically: {n}',
+      minutesPendingNav: 'Locate pending annotations',
+      minutesPendingLabel: 'Needs review',
+      minutesPendingTotal: '{n} total',
+      minutesPendingPosition: '{current} / {total}',
+      minutesPendingPrev: 'Previous pending annotation',
+      minutesPendingNext: 'Next pending annotation',
+      minutesPendingPrevShort: 'Previous',
+      minutesPendingNextShort: 'Next',
       renameSpeaker: 'Rename',
       nameBook: 'Name book',
       nameBookEmpty: 'No saved names yet',
@@ -825,8 +1002,8 @@
       remoteExpectedSpeakers: 'System audio expected speakers',
       speakerTrackHint:
         'The microphone and system-audio tracks are grouped separately, counting only people who actually speak. 0 = automatic; a value is used as the exact count.',
-      micSpeaker: 'Microphone speaker {n}',
-      remoteSpeaker: 'Remote-end speaker {n}',
+      micSpeaker: 'Speaker {n}',
+      remoteSpeaker: 'Speaker {n}',
       sourceMic: 'Microphone',
       sourceRemote: 'System audio',
       autoLanguage: 'Auto (meeting language)',
@@ -841,6 +1018,19 @@
       effortMax: 'Max',
       showRefined: 'Show refined',
       refinedShort: 'R',
+      quickSourceMic: 'Mic',
+      quickSourceSystem: 'System',
+      quickSourceBoth: 'Both',
+      quickOverlay: 'Floating captions',
+      quickMore: 'More settings',
+      quickRecordingLocked: 'Sources and recognition settings are locked while recording',
+      quickMicSaved: 'Saved device',
+      quickExternalAsrModel: 'External ASR model',
+      quickModelHint: 'Choose local SenseVoice or another model offered by the configured service',
+      quickModelLabel: 'Recognition model',
+      quickConfigureRemote: 'Configure remote API…',
+      quickExternalAsrHint: 'External server URL is not configured. Set it in Settings first.',
+      quickModelsEmpty: 'No model routes are available yet. Set them up in Settings first.',
       libraryEmpty: 'No saved meetings yet.',
       librarySearchPlaceholder: 'Search titles, projects, tags or text…',
       libraryProject: 'Project',
@@ -851,6 +1041,14 @@
       libraryReset: 'Reset filters',
       libraryNoMatch: 'No meetings match these filters.',
       libraryCount: '{n} meetings',
+      libraryToday: 'Today',
+      libraryLast7: 'Last 7 days',
+      libraryLast7Hint: 'Local dates, including today',
+      libraryQuickDates: 'Quick date ranges',
+      libraryClearDates: 'Clear dates',
+      libraryDateOrder: 'Start date must be on or before the end date.',
+      libraryTagsMore: 'More tags ({n})',
+      libraryTagsLess: 'Show fewer tags',
       editInfo: 'Edit details',
       infoTitle: 'Title',
       infoTitlePlaceholder: 'Name this meeting',
@@ -963,6 +1161,8 @@
       tabRecognition: 'Recognition',
       tabGeneral: 'General',
       tabMeeting: 'Meeting',
+      columnResize: 'Resize dialogue column',
+      columnResizeHint: 'Drag or use arrow keys to resize. Double-click or press Enter to reset.',
       sectionOverview: 'Overview',
       sectionChapters: 'Chapters',
       sectionQa: 'Q&A',
@@ -970,6 +1170,10 @@
       sectionAll: 'All',
       wordCount: '{n} characters · about {m} min',
       playSpeed: 'Speed',
+      playbackPosition: 'Playback position',
+      backToPlayback: 'Back to playback',
+      backToPlaybackHint: 'You scrolled away; return to the playing sentence and resume following',
+      playbackSeekHint: 'Drag or use the arrow keys to seek. During playback, release to continue from that point.',
       play: 'Play',
       pause: 'Pause',
       tabRecognitionAdvanced: 'Recognition (advanced)',
@@ -991,6 +1195,10 @@
       syncMinutesNone: 'Nothing to sync, or no minutes folder is set',
       minutesSection: 'Minutes',
       translateSection: 'Translation targets',
+      translateEnabled: 'Enable translation',
+      translateToggle: 'Translate',
+      translateToggleHint:
+        'Off by default. When enabled, new subtitles are translated into the selected targets; turning it off adds no translations and keeps existing ones.',
       importAudio: 'Import recording',
       importHint:
         'Pick an audio file (mp3 / m4a / wav …); it is decoded here and goes through the same pipeline as a microphone recording',
@@ -1011,9 +1219,10 @@
       engineHttpHint:
         'Sends each speech segment to an OpenAI-compatible transcription server (omlx, LM Studio, vLLM, …).',
       engineBaseUrl: 'Server URL',
-      engineBaseUrlHint: 'http or https; /v1/audio/transcriptions is appended.',
+      engineBaseUrlHint:
+        'Supports http/https: enter a service root, a /v1 URL, or the full /v1/audio/transcriptions URL.',
       engineModel: 'Model',
-      engineModelPlaceholder: 'Empty: discovered from /v1/models',
+      engineModelPlaceholder: 'Enter a remote model ID, or leave empty to discover it',
       engineTimeout: 'Timeout (s)',
       engineTimeoutHint: 'Per-segment request limit; a down server fails fast.',
       testConnection: 'Test connection',
@@ -1070,6 +1279,17 @@
         'System audio capture is unavailable: {reason}. Check System Settings → Privacy & Security → Audio Recording, then retry.',
       remoteAudioRetry: 'Retry system audio',
       remoteAudioFallback: 'System audio not connected · microphone only',
+      remoteSilentHint:
+        'The system audio track has been nearly silent. Check that the meeting is playing sound, and allow this plugin under System Settings → Privacy & Security → Screen & System Audio Recording. You can also switch to the microphone.',
+      reasonSystemNotReady: 'System audio is not ready yet. Wait until it connects before starting.',
+      micPermissionDenied: 'Microphone permission was not granted',
+      micNotFound: 'No microphone is available',
+      micBusy: 'Another application is using the microphone',
+      micCaptureFailed: 'Microphone capture could not start',
+      captureFailed:
+        'Microphone unavailable: {reason}. Stop recording, check permission or the device, then try again.',
+      micNotEnabled: 'Microphone is off, so there is no usable source',
+      remoteAudioNoSource: 'System audio is not connected and the microphone is off · No usable source',
       sourceGroup: 'Recording sources',
       micSourceLabel: 'Microphone (people in the room)',
       micSourceHint:
@@ -1122,6 +1342,12 @@
       engineOfflineHint:
         'The engine is not running, so models cannot be downloaded. Check engine.log in the plugin folder; for a source-directory install, run pnpm install --prod there first.',
       overlayOn: 'Floating captions on',
+      playbackFailed: 'Playback failed. Check recording and output ({reason})',
+      overlayStarting: 'Starting captions',
+      overlayRunning: 'Caption window running',
+      overlayFailed: 'Caption window failed',
+      overlayUnavailable: 'Caption helper unavailable',
+      overlayStandby: 'Floating captions enabled for recording',
       overlayOff: 'Floating captions off',
       engineLabel: 'Engine 127.0.0.1:{port}',
       reasonOff: 'Refinement is off',
@@ -1181,7 +1407,11 @@
       notes: 'メモ',
       myNotes: '自分のメモ',
       notesPlaceholder: '聞きながらメモを取る…',
-      notesHint: '自動保存 · 画像を直接貼り付けられます',
+      notesHint: '自動保存 · 新しいメモと貼り付けた画像に録音または再生時刻が付きます',
+      noteComposerLabel: 'タイムスタンプ付きメモを追加',
+      noteComposerPlaceholder: 'この時点のメモを入力し、Enter で追加…',
+      noteAdd: 'メモを追加',
+      noteImageAt: '画像 · {time}',
       noteImage: 'メモの画像',
       notesSaved: '保存しました',
       notesSaveFailed: '保存に失敗しました。もう一度お試しください',
@@ -1193,9 +1423,9 @@
       askFailed: '回答できませんでした：{reason}',
       speakerMe: '自分',
       speakerRemote: '相手',
-      speakerRemoteNumbered: '相手 {n}',
-      speakerNumbered: '発言者 {n}',
-      speakerLabel: '発言者',
+      speakerRemoteNumbered: '話者 {n}',
+      speakerNumbered: '話者 {n}',
+      speakerLabel: '話者',
       turnCount: '{n} 行',
       minutes: '議事録',
       library: 'ライブラリ',
@@ -1211,6 +1441,8 @@
         'meeting_transcript で会議を読み、原文引用付きの項目を meeting_write_minutes に渡してください。検証後に minutes.md へ書き込まれます。',
       autoMinutes: '自動議事録',
       translateModel: '翻訳モデル',
+      liveTranslateModel: 'リアルタイム翻訳モデル',
+      liveTranslateHint: 'ライブ字幕に使用します。高速なローカルモデルを選び、翻訳先の言語を有効にしてください',
       translateEffort: '翻訳の思考',
       translateEffortHint: 'オフが最速です。字幕ではオフ推奨、他の段階は明らかに遅くなります。',
       translateContext: '翻訳 / AI の参照文脈',
@@ -1244,6 +1476,14 @@
       minutesUnverified: '未検証：利用できる検証記録がありません',
       minutesStale: '検証が古くなっています：議事録の生成後に文字起こし、話者、または AI 補正が変更されました',
       minutesRepaired: '引用を自動修正：{n} 件',
+      minutesPendingNav: '確認待ち注記の移動',
+      minutesPendingLabel: '確認待ち注記',
+      minutesPendingTotal: '全 {n} 件',
+      minutesPendingPosition: '{current} / {total}',
+      minutesPendingPrev: '前の確認待ち注記',
+      minutesPendingNext: '次の確認待ち注記',
+      minutesPendingPrevShort: '前へ',
+      minutesPendingNextShort: '次へ',
       renameSpeaker: '名前を変更',
       nameBook: '名前帳',
       nameBookEmpty: '保存された名前はまだありません',
@@ -1253,8 +1493,8 @@
       remoteExpectedSpeakers: 'システム音声の想定人数',
       speakerTrackHint:
         'マイクとシステム音声の 2 本のトラックを別々に分けます。数えるのは実際に話した人だけです。0 は自動、値を入れるとその人数で分けます。',
-      micSpeaker: 'マイク側話者 {n}',
-      remoteSpeaker: 'リモート話者 {n}',
+      micSpeaker: '話者 {n}',
+      remoteSpeaker: '話者 {n}',
       sourceMic: 'マイク',
       sourceRemote: 'システム音声',
       autoLanguage: '自動（会議の言語）',
@@ -1269,6 +1509,19 @@
       effortMax: '最高',
       showRefined: '再認識文を表示',
       refinedShort: '再',
+      quickSourceMic: 'マイク',
+      quickSourceSystem: 'システム',
+      quickSourceBoth: '両方',
+      quickOverlay: 'フローティング字幕',
+      quickMore: 'その他の設定',
+      quickRecordingLocked: '録音中は音源と認識設定を変更できません',
+      quickMicSaved: '保存済みデバイス',
+      quickExternalAsrModel: '外部 ASR モデル',
+      quickModelHint: 'ローカル SenseVoice または設定済みサービスが提供するモデルを選びます',
+      quickModelLabel: '認識モデル',
+      quickConfigureRemote: 'リモート API を設定…',
+      quickExternalAsrHint: '外部サービスの URL が未設定です。先に設定で入力してください。',
+      quickModelsEmpty: '利用できるモデルがまだありません。先に設定で構成してください。',
       libraryEmpty: '保存された会議はまだありません。',
       librarySearchPlaceholder: 'タイトル・プロジェクト・タグ・本文を検索…',
       libraryProject: 'プロジェクト',
@@ -1279,6 +1532,14 @@
       libraryReset: 'フィルタを解除',
       libraryNoMatch: '条件に合う会議はありません。',
       libraryCount: '{n} 件の会議',
+      libraryToday: '今日',
+      libraryLast7: '直近7日',
+      libraryLast7Hint: 'ローカル日付・今日を含む',
+      libraryQuickDates: '日付のクイック選択',
+      libraryClearDates: '日付をクリア',
+      libraryDateOrder: '開始日は終了日以前にしてください。',
+      libraryTagsMore: '他に {n} 件のタグ',
+      libraryTagsLess: 'タグを折りたたむ',
       editInfo: '情報を編集',
       infoTitle: 'タイトル',
       infoTitlePlaceholder: 'この会議に名前を付ける',
@@ -1391,6 +1652,8 @@
       tabRecognition: '認識',
       tabGeneral: '一般',
       tabMeeting: '会議',
+      columnResize: '対話欄の幅を調整',
+      columnResizeHint: 'ドラッグまたは左右キーで調整。ダブルクリックまたは Enter で均等に戻す',
       sectionOverview: '概要',
       sectionChapters: '章立て',
       sectionQa: '質疑',
@@ -1398,6 +1661,10 @@
       sectionAll: 'すべて',
       wordCount: '{n} 文字 · 約 {m} 分',
       playSpeed: '速度',
+      playbackPosition: '再生位置',
+      backToPlayback: '再生位置に戻る',
+      backToPlaybackHint: 'スクロールして離れています。再生中の文へ戻り、追従を再開します',
+      playbackSeekHint: 'ドラッグまたは矢印キーで移動。再生中は離した位置から続行します。',
       play: '再生',
       pause: '一時停止',
       tabRecognitionAdvanced: '認識（上級）',
@@ -1417,6 +1684,10 @@
       syncMinutesNone: '同期できる議事録がないか、フォルダが未設定です',
       minutesSection: '議事録',
       translateSection: '翻訳先',
+      translateEnabled: '翻訳を有効にする',
+      translateToggle: '翻訳',
+      translateToggleHint:
+        '既定ではオフです。オンにすると新しい字幕が選択した言語へ翻訳されます。オフにしても既存の翻訳は残ります。',
       importAudio: '録音を読み込む',
       importHint: '音声ファイル（mp3 / m4a / wav など）を選ぶと、ここでデコードしてマイク録音と同じ流れで処理します',
       importing: '読み込み中 {index}/{count} · {name} · {pct}%',
@@ -1435,9 +1706,10 @@
       engineHttp: 'OpenAI 互換サーバー',
       engineHttpHint: '各セグメントを OpenAI 互換の文字起こしサーバー（omlx、LM Studio、vLLM など）へ送ります。',
       engineBaseUrl: 'サーバー URL',
-      engineBaseUrlHint: 'http または https。/v1/audio/transcriptions を補って呼びます。',
+      engineBaseUrlHint:
+        'http/https に対応。サービスルート、/v1 URL、または完全な /v1/audio/transcriptions URL を入力できます。',
       engineModel: 'モデル',
-      engineModelPlaceholder: '空欄で /v1/models から自動選択',
+      engineModelPlaceholder: 'リモートモデル ID を入力。空欄なら自動検出',
       engineTimeout: 'タイムアウト（秒）',
       engineTimeoutHint: '1 セグメントあたりの要求上限。停止中のサーバーでは早く失敗します。',
       testConnection: '接続をテスト',
@@ -1494,6 +1766,16 @@
         'システム音声を取得できません：{reason}。「システム設定 → プライバシーとセキュリティ → 音声の録音」を確認して再試行してください。',
       remoteAudioRetry: 'システム音声を再試行',
       remoteAudioFallback: 'システム音声未接続 · 今回はマイクのみ',
+      remoteSilentHint:
+        'システム音声がほぼ無音のままです。会議の音声が再生されていることを確認し、システム設定 → プライバシーとセキュリティ → 画面とシステムオーディオの録音 でこのプラグインを許可してください。マイクに切り替えることもできます。',
+      reasonSystemNotReady: 'システム音声の準備が完了してから録音を開始してください',
+      micPermissionDenied: 'マイクの使用が許可されていません',
+      micNotFound: '使用できるマイクが見つかりません',
+      micBusy: 'マイクが別のアプリで使用されています',
+      micCaptureFailed: 'マイクの入力が開始できませんでした',
+      captureFailed: 'マイクを使用できません：{reason}。録音を停止し、権限やデバイスを確認して再試行してください。',
+      micNotEnabled: 'マイクがオフのため、使用できる音源がありません',
+      remoteAudioNoSource: 'システム音声が未接続でマイクもオフです · 使用できる音源がありません',
       sourceGroup: '録音ソース',
       micSourceLabel: 'マイク（会場の声）',
       micSourceHint: 'オフにすると PC で再生している音声だけを録音し、マイクは取得しません。次回の会議から有効です。',
@@ -1543,6 +1825,12 @@
       engineOfflineHint:
         'エンジンが起動していないためダウンロードできません。プラグインの engine.log を確認してください。ソースディレクトリから入れた場合は、そこで pnpm install --prod を実行してください。',
       overlayOn: 'フローティング字幕オン',
+      playbackFailed: '再生失敗。録音と出力を確認してください（{reason}）',
+      overlayStarting: '字幕起動中',
+      overlayRunning: '字幕ウィンドウ実行中',
+      overlayFailed: '字幕ウィンドウ起動失敗',
+      overlayUnavailable: '字幕ヘルパー利用不可',
+      overlayStandby: '録音時に字幕を表示',
       overlayOff: 'フローティング字幕オフ',
       engineLabel: 'エンジン 127.0.0.1:{port}',
       reasonOff: '再認識がオフです',
@@ -1607,6 +1895,14 @@
   })
 
   // src/client/text-view.js
+  var minuteTokens = () => /\[([^\]]+)\]\(#([^)]+)\)|〔(?:待核实：|Needs review:|確認待ち：)[^〕\n]+〕/g
+  function pendingAnnotations(markdown) {
+    const offsets = []
+    for (const match of markdown.matchAll(minuteTokens())) {
+      if (match[1] === void 0) offsets.push(match.index)
+    }
+    return offsets
+  }
   function createTextView({
     h,
     LANGS: LANGS2,
@@ -1709,10 +2005,10 @@
       }
       return out.length > 0 ? out : displayText(caption)
     }
-    const inline = (text, onJump) => {
+    const inline = (text, onJump, marks) => {
       text = stripAnchors2(text)
       const parts = []
-      const pattern = /\[([^\]]+)\]\(#([^)]+)\)|〔([^〕]+)〕/g
+      const pattern = minuteTokens()
       let last = 0
       let match
       let index = 0
@@ -1746,18 +2042,25 @@
             ),
           )
         } else {
+          const annotation = marks ? (marks.offset ?? 0) + marks.count++ : null
+          const active = annotation !== null && annotation === marks.current
           parts.push(
             h(
               'span',
               {
                 key: domKey2('a', index++),
+                ...(annotation === null ? {} : { id: domKey2('mtn', annotation) }),
+                'data-minutes-annotation': annotation === null ? void 0 : active ? 'current' : 'pending',
+                'aria-current': active ? 'true' : void 0,
                 style: {
                   color: 'inherit',
-                  background: theme.annotationBg,
+                  background: active ? theme.mark : theme.annotationBg,
                   border: `1px solid ${theme.annotationBorder}`,
+                  ...(active ? { boxShadow: `0 0 0 2px ${theme.annotationBorder}`, fontWeight: 600 } : {}),
                   borderRadius: 4,
                   padding: '0 3px',
                   fontSize: '0.92em',
+                  scrollMarginTop: 72,
                 },
               },
               match[0],
@@ -1769,11 +2072,14 @@
       if (last < text.length) parts.push(text.slice(last))
       return parts.length ? parts : text
     }
-    const renderMarkdown = (markdown, onJump) => {
+    const renderMarkdown = (markdown, onJump, annotationMarks = null) => {
       const lines = markdown.split('\n')
       const out = []
       let key = 0
       let table = null
+      const marks = annotationMarks
+        ? { offset: annotationMarks.offset ?? 0, current: annotationMarks.current ?? null, count: 0 }
+        : null
       const cellStyle = { padding: '5px 8px', fontSize: type2.sm, lineHeight: 1.55, minWidth: 0 }
       const flushTable = () => {
         if (!table) return
@@ -1809,7 +2115,9 @@
                     fontWeight: index === 0 ? 600 : 400,
                   },
                 },
-                cells.map((cell, cellIndex) => h('span', { key: cellIndex, style: cellStyle }, inline(cell, onJump))),
+                cells.map((cell, cellIndex) =>
+                  h('span', { key: cellIndex, style: cellStyle }, inline(cell, onJump, marks)),
+                ),
               )
             }),
           ),
@@ -1838,15 +2146,27 @@
         }
         if (line.startsWith('# '))
           out.push(
-            h('h2', { key: key++, style: heading(type2.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
+            h(
+              'h2',
+              { key: key++, style: heading(type2.xl, 700, '4px 0 10px', 1.3) },
+              inline(line.slice(2), onJump, marks),
+            ),
           )
         else if (line.startsWith('## '))
           out.push(
-            h('h3', { key: key++, style: heading(type2.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
+            h(
+              'h3',
+              { key: key++, style: heading(type2.lg, 600, '20px 0 8px', 1.35) },
+              inline(line.slice(3), onJump, marks),
+            ),
           )
         else if (line.startsWith('### '))
           out.push(
-            h('h4', { key: key++, style: heading(type2.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
+            h(
+              'h4',
+              { key: key++, style: heading(type2.md, 600, '14px 0 4px', 1.4) },
+              inline(line.slice(4), onJump, marks),
+            ),
           )
         else if (line.startsWith('> '))
           out.push(
@@ -1863,7 +2183,7 @@
                   borderLeft: `2px solid ${theme.border2}`,
                 },
               },
-              inline(line.slice(2), onJump),
+              inline(line.slice(2), onJump, marks),
             ),
           )
         else if (line.startsWith('- '))
@@ -1872,12 +2192,13 @@
               'div',
               { key: key++, style: { display: 'flex', gap: 8, margin: '3px 0', lineHeight: 1.7 } },
               h('span', { style: { opacity: 0.5 } }, '•'),
-              h('span', { style: { minWidth: 0 } }, inline(line.slice(2), onJump)),
+              h('span', { style: { minWidth: 0 } }, inline(line.slice(2), onJump, marks)),
             ),
           )
         else if (line.startsWith('---'))
           out.push(h('div', { key: key++, style: { borderTop: `1px solid ${theme.border1}`, margin: '16px 0' } }))
-        else out.push(h('div', { key: key++, style: { margin: '4px 0', lineHeight: 1.7 } }, inline(line, onJump)))
+        else
+          out.push(h('div', { key: key++, style: { margin: '4px 0', lineHeight: 1.7 } }, inline(line, onJump, marks)))
       }
       flushTable()
       return out
@@ -1996,6 +2317,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       trackQuery: sources.length > 0 ? `?tracks=${sources.join(',')}` : '',
     }
   }
+  function captureBlocker({ micEnabled, remoteMeeting, remoteStatus, remoteReady }) {
+    if (micEnabled !== false) return null
+    if (remoteMeeting !== true) return 'no-source'
+    if (remoteReady === true || remoteStatus === 'ready') return null
+    if (remoteStatus === 'starting') return 'system-starting'
+    if (remoteStatus === 'failed') return 'system-failed'
+    if (remoteStatus === 'unavailable') return 'system-unavailable'
+    return 'system-not-ready'
+  }
 
   // src/client/paragraphs.js
   var SENTENCE_END = '。！？!?；;…\n'
@@ -2083,14 +2413,28 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   // src/client/notes-images.js
   var IMAGE_REFERENCE = /!\[[^\]]*\]\((notes-assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif))\)/g
   var PASTE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-  function noteImages(text) {
+  var imageMarkdown = name => `![图片](${name})`
+  var noteTimeLabel = seconds => fmtElapsed(Math.max(0, Number(seconds) || 0))
+  var timestampedNote = (text, seconds) => {
+    const body = String(text ?? '')
+      .trim()
+      .replace(/\s+/g, ' ')
+    return body ? `- [${noteTimeLabel(seconds)}] ${body}` : ''
+  }
+  var timestampedImageMarkdown = (name, seconds) => `- [${noteTimeLabel(seconds)}] ${imageMarkdown(name)}`
+  function noteImageEntries(text) {
     const out = []
-    for (const match of String(text ?? '').matchAll(IMAGE_REFERENCE)) {
-      if (!out.includes(match[1])) out.push(match[1])
+    const seen = /* @__PURE__ */ new Set()
+    for (const line of String(text ?? '').split('\n')) {
+      const stamp = /^\s*(?:[-*]\s+)?\[((?:\d+:)?\d{2}:\d{2})\]\s*/.exec(line)
+      for (const match of line.matchAll(IMAGE_REFERENCE)) {
+        if (seen.has(match[1])) continue
+        seen.add(match[1])
+        out.push({ name: match[1], time: stamp ? stamp[1] : null })
+      }
     }
     return out
   }
-  var imageMarkdown = name => `![图片](${name})`
   function insertAtSelection(text, snippet, start, end) {
     const source = String(text ?? '')
     const clamp = value => Math.max(0, Math.min(Number.isFinite(value) ? value : source.length, source.length))
@@ -2218,7 +2562,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
 
   // src/client/caption-cache.js
   var fullCaptionsStale = (previous, next) =>
-    ['diarizationRev', 'refineRev', 'speakerNamesRev'].some(key => (previous?.[key] ?? 0) !== (next?.[key] ?? 0))
+    ['diarizationRev', 'refineRev', 'speakerNamesRev'].some(key => (previous?.[key] ?? 0) !== (next?.[key] ?? 0)) ||
+    Boolean(previous?.dir && previous.dir === next?.dir && Number(next?.count ?? 0) < Number(previous?.count ?? 0))
 
   // src/client/speakers.js
   var sourceOfCaption = caption =>
@@ -2238,16 +2583,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       speaker: Number(text.slice(at + 1)),
     }
   }
-  var autoSpeakerLabel = (t, source, n) =>
-    source === 'mic' ? t('micSpeaker', { n }) : source === 'remote' ? t('remoteSpeaker', { n }) : t('speaker', { n })
-  var captionSpeakerLabel = (t, caption) =>
+  var autoSpeakerLabel = (t, _source, n, ordinal = n) =>
+    ordinal == null ? t('speakerLabel') : t('speakerNumbered', { n: ordinal })
+  var captionSpeakerLabel = (t, caption, ordinals = null) =>
     caption.speakerName ||
     (caption.speaker == null ? caption.voiceMatch?.name : null) ||
-    autoSpeakerLabel(t, sourceOfCaption(caption), caption.speaker)
-  var speakerRefLabel = (t, key, name) => {
+    autoSpeakerLabel(t, sourceOfCaption(caption), caption.speaker, speakerNumber(caption, ordinals))
+  var speakerRefLabel = (t, key, name, ordinals = null) => {
     if (name) return name
     const parsed = parseSpeakerRef(key)
-    return autoSpeakerLabel(t, parsed.source, parsed.speaker)
+    return autoSpeakerLabel(t, parsed.source, parsed.speaker, speakerNumber(parsed, ordinals))
   }
   var hasVoiceprintFor = (profiles, name, source) => {
     const target = String(name ?? '')
@@ -2263,6 +2608,921 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     if (!profile) return false
     const track = source === 'mic' || source === 'remote' ? source : 'legacy'
     return (profile.templates ?? []).some(template => template?.source === track)
+  }
+
+  // src/client/playback.js
+  var PLAYBACK_RATES = Object.freeze([1, 1.25, 1.5, 1.75, 2])
+  function captionAtTime(captions, at) {
+    let best = null
+    let distance = Infinity
+    let started = -Infinity
+    for (const caption of captions || []) {
+      if (caption?.id == null) continue
+      const start = Number(caption.t0) || 0
+      const end = Math.max(start, Number(caption.t1) || start)
+      const gap = at < start ? start - at : at > end ? at - end : 0
+      if (gap < distance || (gap === distance && (gap === 0 ? start >= started : gap > 0))) {
+        best = caption.id
+        distance = gap
+        started = start
+      }
+    }
+    return best
+  }
+  function createBufferedPlayback(request, notify, failed, makeContext, getCaptions = null) {
+    let session = null
+    let rate = 1
+    let cursor = 0
+    let currentCaptionId = null
+    const position = () => {
+      if (!session?.node) return session?.offset ?? cursor
+      return Math.min(session.end, session.offset + (session.context.currentTime - session.started) * rate)
+    }
+    const captionsFor = s => (getCaptions && getCaptions()) || s.captions || []
+    const captionAt = (s, at) => (s.follow || s.captionId == null ? captionAtTime(captionsFor(s), at) : s.captionId)
+    const update = () => {
+      const at = position()
+      currentCaptionId = session ? captionAt(session, at) : currentCaptionId
+      notify({ active: Boolean(session), playingId: currentCaptionId, rate, position: at })
+    }
+    function stop(reset = true, silent = false) {
+      const old = session
+      const at = position()
+      if (reset) {
+        cursor = 0
+        currentCaptionId = null
+      } else if (old) {
+        cursor = at
+        currentCaptionId = old.captionId == null ? captionAtTime(captionsFor(old), cursor) : old.captionId
+      }
+      session = null
+      if (old) {
+        if (old.timer) clearInterval(old.timer)
+        old.abort.abort()
+        if (old.node) {
+          old.node.onended = null
+          old.node.stop()
+        }
+        if (old.context) void old.context.close().catch(() => {})
+      }
+      if (!silent) update()
+    }
+    async function load(s, from) {
+      const end = Math.min(from + 30, s.until)
+      const path = `/meetings/${encodeURIComponent(s.id)}/clip?t0=${from}&t1=${end}&exact=1`
+      const init = { signal: s.abort.signal, cache: 'no-store' }
+      let response = await request(path + (s.source ? `&source=${s.source}` : ''), init)
+      if (response.status === 404 && s.source) response = await request(path, init)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.arrayBuffer()
+      if (data.byteLength <= 44) {
+        if (from > s.start) return null
+        throw new Error('empty')
+      }
+      const buffer = await s.context.decodeAudioData(data)
+      return { buffer, from, end: Math.min(end, from + buffer.duration) }
+    }
+    function fail(s, error) {
+      if (session !== s) return
+      stop()
+      failed(error.message || error.name)
+    }
+    function playPart(s, part) {
+      if (session !== s) return
+      if (!part) return stop()
+      const node = s.context.createBufferSource()
+      node.buffer = part.buffer
+      node.playbackRate.value = rate
+      node.connect(s.context.destination)
+      s.node = node
+      s.offset = part.from
+      s.end = part.end
+      s.started = s.context.currentTime
+      const next =
+        part.end < s.until && part.end - part.from >= 29.9 ? load(s, part.end).catch(error => ({ error })) : null
+      node.onended = async () => {
+        if (session !== s) return
+        try {
+          const ready = await next
+          if (ready?.error) throw ready.error
+          playPart(s, ready)
+        } catch (error) {
+          fail(s, error)
+        }
+      }
+      node.start()
+      s.shownId = captionAt(s, position())
+      update()
+    }
+    async function begin(id, caption, captions, startAt, continuing = false) {
+      if (!id) return failed('missing')
+      stop(true, true)
+      const s = {
+        id,
+        captionId: caption?.id ?? null,
+        follow: continuing,
+        captions,
+        start: startAt,
+        offset: startAt,
+        source: caption && sourceOfCaption(caption),
+        until: caption && !continuing ? caption.t1 + 0.5 : Infinity,
+        abort: new AbortController(),
+      }
+      try {
+        session = s
+        s.context = makeContext()
+        update()
+        s.shownId = captionAt(s, startAt)
+        s.timer = setInterval(() => {
+          if (session !== s) return
+          const current = captionAt(s, position())
+          if (current !== s.shownId) {
+            s.shownId = current
+            update()
+          }
+        }, 250)
+        const [, part] = await Promise.all([s.context.resume(), load(s, startAt)])
+        playPart(s, part)
+      } catch (error) {
+        fail(s, error)
+      }
+    }
+    async function start(id, caption, captions = [], options = {}) {
+      if (session && (!caption || session.captionId === caption.id) && !options.restart) return stop(Boolean(caption))
+      return begin(id, caption, captions, caption ? Math.max(0, caption.t0 - 0.5) : cursor, options.continuing === true)
+    }
+    async function seek(id, seconds, captions = []) {
+      const value = Number(seconds)
+      const target = Number.isFinite(value) ? Math.max(0, value) : 0
+      if (session) return begin(id, null, captions, target)
+      cursor = target
+      currentCaptionId = captionAtTime(captions.length ? captions : (getCaptions && getCaptions()) || [], target)
+      update()
+    }
+    function setRate(next) {
+      if (!PLAYBACK_RATES.includes(next) || next === rate) return
+      if (session?.node) {
+        session.offset = position()
+        session.started = session.context.currentTime
+        session.node.playbackRate.value = next
+      }
+      rate = next
+      update()
+    }
+    function cycleRate() {
+      setRate(PLAYBACK_RATES[(PLAYBACK_RATES.indexOf(rate) + 1) % PLAYBACK_RATES.length])
+    }
+    return { start, stop, seek, setRate, cycleRate, position }
+  }
+  function createMediaPlayback(request, notify, failed, makeMedia, getCaptions = null) {
+    let session = null
+    let rate = 1
+    let cursor = 0
+    let currentCaptionId = null
+    const captionsFor = s => (getCaptions && getCaptions()) || s.captions || []
+    const captionAt = (s, at) => (s.follow || s.captionId == null ? captionAtTime(captionsFor(s), at) : s.captionId)
+    const position = () => {
+      if (!session) return cursor
+      if (!session.playing || !session.audio) return session.offset ?? cursor
+      const local = Number(session.audio.currentTime) || 0
+      return Math.min(session.end, session.from + local)
+    }
+    const update = () => {
+      const at = position()
+      currentCaptionId = session ? captionAt(session, at) : currentCaptionId
+      notify({ active: Boolean(session), playingId: currentCaptionId, rate, position: at })
+    }
+    const applyRate = (audio, next) => {
+      if (!audio) return
+      audio.preservesPitch = true
+      audio.webkitPreservesPitch = true
+      audio.mozPreservesPitch = true
+      audio.playbackRate = next
+    }
+    const revoke = url => {
+      if (!url) return
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+      } catch {}
+    }
+    const cleanupPart = part => {
+      if (!part) return
+      const audio = part.audio
+      if (audio) {
+        audio.onended = null
+        try {
+          audio.pause()
+        } catch {}
+        try {
+          audio.removeAttribute('src')
+          if (typeof audio.load === 'function') audio.load()
+        } catch {}
+      }
+      revoke(part.url)
+    }
+    function stop(reset = true, silent = false) {
+      const old = session
+      const at = position()
+      if (reset) {
+        cursor = 0
+        currentCaptionId = null
+      } else if (old) {
+        cursor = at
+        currentCaptionId = old.captionId == null ? captionAtTime(captionsFor(old), cursor) : old.captionId
+      }
+      session = null
+      if (old) {
+        old.aborted = true
+        clearInterval(old.timer)
+        old.abort.abort()
+        cleanupPart(old.part)
+        if (old.next) void old.next.then(part => cleanupPart(part))
+      }
+      if (!silent) update()
+    }
+    function fail(s, error) {
+      if (session !== s) return
+      stop()
+      failed(error.message || error.name)
+    }
+    async function loadMedia(s, from) {
+      const end = Math.min(from + 30, s.until)
+      const path = `/meetings/${encodeURIComponent(s.id)}/clip?t0=${from}&t1=${end}&exact=1`
+      const init = { signal: s.abort.signal, cache: 'no-store' }
+      let response = await request(path + (s.source ? `&source=${s.source}` : ''), init)
+      if (response.status === 404 && s.source) response = await request(path, init)
+      if (session !== s) return null
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const blob =
+        typeof response.blob === 'function' ? await response.blob() : new Blob([await response.arrayBuffer()])
+      if (session !== s) return null
+      if (!blob || blob.size <= 44) {
+        if (from > s.start) return null
+        throw new Error('empty')
+      }
+      const url = URL.createObjectURL(blob)
+      const audio = makeMedia()
+      audio.preload = 'auto'
+      applyRate(audio, rate)
+      await new Promise((resolve, reject) => {
+        let settled = false
+        const finish = error => {
+          if (settled) return
+          settled = true
+          audio.onloadedmetadata = null
+          audio.onerror = null
+          if (error) reject(error)
+          else resolve()
+        }
+        audio.onloadedmetadata = () => finish()
+        audio.onerror = () => finish(new Error('audio error'))
+        audio.src = url
+        try {
+          if (typeof audio.load === 'function') audio.load()
+        } catch {}
+        if (Number(audio.readyState) >= 1) finish()
+      })
+      if (session !== s) {
+        cleanupPart({ audio, url })
+        return null
+      }
+      const duration = Number(audio.duration)
+      const actualEnd = Number.isFinite(duration) && duration > 0 ? Math.min(end, from + duration) : end
+      return { audio, url, from, end: actualEnd }
+    }
+    async function playMediaPart(s, part) {
+      if (session !== s) return
+      if (!part) return stop()
+      s.part = part
+      s.audio = part.audio
+      s.from = part.from
+      s.end = part.end
+      s.offset = part.from
+      s.playing = true
+      applyRate(part.audio, rate)
+      const next =
+        part.end < s.until && part.end - part.from >= 29.9 ? loadMedia(s, part.end).catch(error => ({ error })) : null
+      s.next = next
+      part.audio.onended = async () => {
+        if (session !== s) return
+        cleanupPart(part)
+        s.audio = null
+        s.playing = false
+        s.offset = part.end
+        try {
+          const ready = await next
+          if (ready?.error) throw ready.error
+          if (session !== s) {
+            cleanupPart(ready)
+            return
+          }
+          await playMediaPart(s, ready)
+        } catch (error) {
+          fail(s, error)
+        }
+      }
+      try {
+        await part.audio.play()
+      } catch (error) {
+        if (session === s) fail(s, error)
+        return
+      }
+      if (session !== s) return
+      s.shownId = captionAt(s, position())
+      update()
+    }
+    async function begin(id, caption, captions, startAt, continuing = false) {
+      if (!id) return failed('missing')
+      stop(true, true)
+      const s = {
+        id,
+        captionId: caption?.id ?? null,
+        follow: continuing,
+        captions,
+        start: startAt,
+        offset: startAt,
+        from: startAt,
+        end: startAt,
+        source: caption && sourceOfCaption(caption),
+        until: caption && !continuing ? caption.t1 + 0.5 : Infinity,
+        abort: new AbortController(),
+        playing: false,
+      }
+      session = s
+      update()
+      s.shownId = captionAt(s, startAt)
+      s.timer = setInterval(() => {
+        if (session !== s) return
+        const current = captionAt(s, position())
+        if (current !== s.shownId) {
+          s.shownId = current
+          update()
+        }
+      }, 250)
+      try {
+        const part = await loadMedia(s, startAt)
+        if (session !== s) {
+          cleanupPart(part)
+          return
+        }
+        await playMediaPart(s, part)
+      } catch (error) {
+        fail(s, error)
+      }
+    }
+    async function start(id, caption, captions = [], options = {}) {
+      if (session && (!caption || session.captionId === caption.id) && !options.restart) return stop(Boolean(caption))
+      return begin(id, caption, captions, caption ? Math.max(0, caption.t0 - 0.5) : cursor, options.continuing === true)
+    }
+    async function seek(id, seconds, captions = []) {
+      const value = Number(seconds)
+      const target = Number.isFinite(value) ? Math.max(0, value) : 0
+      if (session) return begin(id, null, captions, target)
+      cursor = target
+      currentCaptionId = captionAtTime(captions.length ? captions : (getCaptions && getCaptions()) || [], target)
+      update()
+    }
+    function setRate(next) {
+      if (!PLAYBACK_RATES.includes(next) || next === rate) return
+      rate = next
+      applyRate(session?.audio, rate)
+      update()
+    }
+    function cycleRate() {
+      setRate(PLAYBACK_RATES[(PLAYBACK_RATES.indexOf(rate) + 1) % PLAYBACK_RATES.length])
+    }
+    return { start, stop, seek, setRate, cycleRate, position }
+  }
+  function createPlayback(
+    request,
+    notify,
+    failed,
+    makeContext = () => new AudioContext(),
+    getCaptions = null,
+    makeMedia = null,
+  ) {
+    const browserMedia =
+      typeof Audio === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? () => new Audio()
+        : null
+    const media = makeMedia || browserMedia
+    return media
+      ? createMediaPlayback(request, notify, failed, media, getCaptions)
+      : createBufferedPlayback(request, notify, failed, makeContext, getCaptions)
+  }
+
+  // src/client/translation-toggle.js
+  var SUPPORTED = /* @__PURE__ */ new Set(['zh', 'en', 'ja'])
+  function translationTargets(settings) {
+    const raw = settings?.translateTo
+    const list = Array.isArray(raw) ? raw : raw && raw !== 'off' ? [raw] : []
+    return [...new Set(list.filter(item => SUPPORTED.has(item)))]
+  }
+  function defaultTranslationTarget(settings, state) {
+    const captions = Array.isArray(state?.captions) ? state.captions : []
+    const spoken = captions.length > 0 ? captions[captions.length - 1]?.lang : settings?.meetingLanguage
+    return spoken === 'zh' ? 'en' : 'zh'
+  }
+  function nextTranslationTargets(settings, state) {
+    if (translationTargets(settings).length > 0) return []
+    return [defaultTranslationTarget(settings, state)]
+  }
+
+  // src/client/quick-controls.js
+  var isHttpAddress = value => /^https?:\/\//i.test(String(value ?? '').trim())
+  function createQuickControls({ React, h, design, modelSelect }) {
+    const {
+      T: T2,
+      COLORS: COLORS2,
+      type: type2,
+      space: space2,
+      radius: radius2,
+      optionStyle: optionStyle2,
+      field: field2,
+      chip: chip2,
+      label2: label22,
+      textButton: textButton2,
+      disabledStyle: disabledStyle2,
+    } = design
+    let inputDevices = []
+    let devicesPending = null
+    const fillDeviceOptions = (node, t, savedId) => {
+      if (!node || typeof node.replaceChildren !== 'function') return
+      const doc = node.ownerDocument
+      if (!doc || typeof doc.createElement !== 'function') return
+      const selected = node.value || savedId || ''
+      const seen = /* @__PURE__ */ new Set([''])
+      const options = []
+      const add = (value, label) => {
+        const option = doc.createElement('option')
+        option.value = value
+        option.textContent = label
+        if (option.style) Object.assign(option.style, optionStyle2)
+        options.push(option)
+        seen.add(value)
+      }
+      add('', t('micDeviceDefault'))
+      inputDevices.forEach((item, index) => {
+        const id = String(item.deviceId ?? '')
+        if (!id || seen.has(id)) return
+        add(id, item.label || t('micDeviceFallback', { n: index + 1 }))
+      })
+      if (selected && !seen.has(selected)) add(selected, t('quickMicSaved'))
+      node.replaceChildren(...options)
+      node.value = selected
+    }
+    const refreshDevices = (node, t, savedId) => {
+      const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : null
+      if (!media || typeof media.enumerateDevices !== 'function') return
+      if (!devicesPending) {
+        const pending = Promise.resolve()
+          .then(() => media.enumerateDevices())
+          .then(list => {
+            inputDevices = (Array.isArray(list) ? list : []).filter(item => item && item.kind === 'audioinput')
+          })
+          .catch(() => {
+            inputDevices = []
+          })
+          .finally(() => {
+            if (devicesPending === pending) devicesPending = null
+          })
+        devicesPending = pending
+      }
+      void devicesPending
+        .then(() => {
+          const select =
+            node && typeof node.querySelector === 'function'
+              ? node.querySelector('[data-dshm-quick-mic-device="true"]')
+              : null
+          if (select) fillDeviceOptions(select, t, savedId)
+        })
+        .catch(() => {})
+    }
+    function QuickControls({ t, settings, state, routes, onPatch, onOpenSettings, recording, recognitionModels = [] }) {
+      const locked = recording === true || state?.status === 'recording'
+      const patch = value => {
+        if (typeof onPatch === 'function') void onPatch(value)
+      }
+      const micOn = typeof settings?.micEnabled === 'boolean' ? settings.micEnabled : state?.micEnabled !== false
+      const remoteOn =
+        typeof settings?.remoteMeeting === 'boolean' ? settings.remoteMeeting : state?.remoteMeeting === true
+      const overlayOn = settings?.overlayEnabled !== false
+      const engine = settings?.asrEngine === 'openai-http' ? 'openai-http' : 'sensevoice'
+      const externalReady = isHttpAddress(settings?.asrBaseUrl)
+      const modelRoutes = Array.isArray(routes) ? routes : Array.isArray(state?.llmRoutes) ? state.llmRoutes : []
+      const micDeviceId = String(settings?.micDeviceId ?? '')
+      const asrModel = String(settings?.asrModel ?? '')
+      const sourceOptions = [
+        {
+          key: 'mic',
+          label: t('quickSourceMic'),
+          active: micOn && !remoteOn,
+          next: { micEnabled: true, remoteMeeting: false },
+        },
+        {
+          key: 'system',
+          label: t('quickSourceSystem'),
+          active: !micOn && remoteOn,
+          next: { micEnabled: false, remoteMeeting: true },
+        },
+        {
+          key: 'both',
+          label: t('quickSourceBoth'),
+          active: micOn && remoteOn,
+          next: { micEnabled: true, remoteMeeting: true },
+        },
+      ]
+      const sourceButton = option =>
+        h(
+          'button',
+          {
+            key: 'quick-source-' + option.key,
+            type: 'button',
+            className: 'dshm-btn',
+            'aria-pressed': option.active ? 'true' : 'false',
+            disabled: locked,
+            title: locked ? t('quickRecordingLocked') : void 0,
+            onClick: () => {
+              if (locked || option.active) return
+              patch(option.next)
+            },
+            style: {
+              ...chip2(option.active ? 'accent' : 'idle'),
+              cursor: locked ? 'not-allowed' : 'pointer',
+              font: 'inherit',
+              fontSize: type2.xs,
+              height: 26,
+              padding: '0 10px',
+              flexShrink: 0,
+              ...(locked ? disabledStyle2 : {}),
+            },
+          },
+          option.label,
+        )
+      const discovered = []
+      const seenModels = /* @__PURE__ */ new Set()
+      for (const item of Array.isArray(recognitionModels) ? recognitionModels : []) {
+        const id = String(item?.id ?? item?.model ?? '').trim()
+        if (!id || seenModels.has(id)) continue
+        seenModels.add(id)
+        const kind = String(item?.model_type ?? '').toLowerCase()
+        const speech = kind === 'audio_stt' || /asr|whisper|stt|speech/i.test(id)
+        discovered.push({ id, kind, speech })
+      }
+      discovered.sort((left, right) => Number(right.speech) - Number(left.speech))
+      const localValue = 'local:sensevoice'
+      const modelValue = id => 'remote:' + id
+      const selectedModel = engine === 'openai-http' ? modelValue(asrModel) : localValue
+      if (externalReady && !seenModels.has('')) {
+        discovered.unshift({ id: '', kind: 'auto', speech: true })
+        seenModels.add('')
+      }
+      if (engine === 'openai-http' && externalReady && !seenModels.has(asrModel)) {
+        discovered.unshift({ id: asrModel, kind: asrModel ? 'configured' : 'auto', speech: true })
+        seenModels.add(asrModel)
+      }
+      const externalOptions = externalReady
+        ? discovered
+        : engine === 'openai-http'
+          ? [{ id: asrModel, kind: asrModel ? 'configured' : 'auto', speech: true }]
+          : []
+      const modelOptions = [
+        h('option', { key: localValue, value: localValue, style: optionStyle2 }, t('engineLocal')),
+        ...externalOptions.map(model =>
+          h(
+            'option',
+            {
+              key: modelValue(model.id),
+              value: modelValue(model.id),
+              disabled: !externalReady,
+              style: optionStyle2,
+            },
+            model.id
+              ? model.kind === 'configured' || model.kind === 'auto'
+                ? model.id
+                : model.speech
+                  ? model.id
+                  : `${model.id} · ${model.kind || 'model'}`
+              : t('engineModelAuto'),
+          ),
+        ),
+        h(
+          'option',
+          { key: 'configure-remote', value: 'configure-remote', style: optionStyle2 },
+          t('quickConfigureRemote'),
+        ),
+      ]
+      const recognitionSelect = h(
+        'select',
+        {
+          value: selectedModel,
+          'aria-label': t('quickModelLabel'),
+          title: locked ? t('quickRecordingLocked') : t('quickModelHint'),
+          disabled: locked,
+          onChange: event => {
+            const next = event.target.value
+            if (locked || next === selectedModel) return
+            if (next === 'configure-remote') {
+              if (typeof onOpenSettings === 'function') onOpenSettings()
+              return
+            }
+            if (next === localValue) {
+              patch({ asrEngine: 'sensevoice' })
+              return
+            }
+            if (next.startsWith('remote:') && externalReady) {
+              patch({ asrEngine: 'openai-http', asrModel: next.slice('remote:'.length) })
+            }
+          },
+          style: {
+            ...field2(),
+            height: 26,
+            fontSize: type2.xs,
+            padding: '0 6px',
+            flex: '0 1 auto',
+            minWidth: 0,
+            maxWidth: 240,
+            ...(locked ? disabledStyle2 : {}),
+          },
+        },
+        ...modelOptions,
+      )
+      const translateTargets = translationTargets(settings)
+      const translateOn = translateTargets.length > 0
+      const translationToggle = h(
+        'label',
+        {
+          title: t('translateToggleHint'),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            flexShrink: 0,
+            fontSize: type2.xs,
+            color: translateOn ? T2.label : T2.label2,
+            lineHeight: 1.5,
+            whiteSpace: 'nowrap',
+            cursor: 'pointer',
+          },
+        },
+        h('input', {
+          type: 'checkbox',
+          'aria-label': t('translateEnabled'),
+          checked: translateOn,
+          onChange: () => patch({ translateTo: nextTranslationTargets(settings, state) }),
+          style: { margin: 0, accentColor: T2.brand },
+        }),
+        t('translateToggle'),
+      )
+      const liveTranslate =
+        modelRoutes.length > 0
+          ? h(
+              'label',
+              {
+                title: t('liveTranslateHint'),
+                style: {
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  flex: '0 1 auto',
+                  minWidth: 0,
+                  maxWidth: '100%',
+                  fontSize: type2.xs,
+                  color: T2.label2,
+                  whiteSpace: 'nowrap',
+                },
+              },
+              t('liveTranslateModel'),
+              modelSelect({
+                t,
+                value: settings?.translateModel || 'auto',
+                settingKey: 'translateModel',
+                routes: modelRoutes,
+                onPatch: patch,
+                compact: true,
+                label: t('liveTranslateModel'),
+                hint: t('liveTranslateHint'),
+              }),
+            )
+          : null
+      const overlayToggle = h(
+        'label',
+        {
+          title: t('overlayEnabledHint'),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            flexShrink: 0,
+            fontSize: type2.xs,
+            color: T2.label2,
+            lineHeight: 1.5,
+            whiteSpace: 'nowrap',
+            cursor: 'pointer',
+          },
+        },
+        h('input', {
+          type: 'checkbox',
+          'aria-label': t('quickOverlay'),
+          checked: overlayOn,
+          onChange: event => patch({ overlayEnabled: event.target.checked }),
+          style: { margin: 0, accentColor: T2.brand },
+        }),
+        t('quickOverlay'),
+      )
+      const micDeviceSelect = h('select', {
+        'data-dshm-quick-mic-device': 'true',
+        value: micDeviceId,
+        'aria-label': t('micDeviceLabel'),
+        title: locked ? t('quickRecordingLocked') : t('micDeviceHint'),
+        disabled: locked,
+        onChange: event => {
+          if (locked) return
+          patch({ micDeviceId: event.target.value })
+        },
+        ref: node => {
+          if (node) fillDeviceOptions(node, t, micDeviceId)
+        },
+        style: {
+          ...field2(),
+          width: '100%',
+          maxWidth: 260,
+          ...(locked ? disabledStyle2 : {}),
+        },
+      })
+      const fieldBox = (key, label, control, hint2) =>
+        h(
+          'label',
+          {
+            key,
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+              flex: '1 1 170px',
+              minWidth: 0,
+              fontSize: type2.xs,
+              color: T2.label2,
+            },
+          },
+          h('span', { style: { lineHeight: 1.5 } }, label),
+          control,
+          hint2 ? h('span', { style: { ...label22(), overflowWrap: 'anywhere' } }, hint2) : null,
+        )
+      const modelField = (key, label) =>
+        fieldBox(
+          'quick-field-' + key,
+          label,
+          modelSelect({
+            t,
+            value: settings?.[key] || 'auto',
+            settingKey: key,
+            routes: modelRoutes,
+            onPatch: patch,
+          }),
+        )
+      const morePanel = h(
+        'div',
+        {
+          key: 'quick-more-panel',
+          style: {
+            position: 'absolute',
+            top: '100%',
+            left: space2.lg,
+            right: space2.lg,
+            marginTop: space2.xs,
+            zIndex: 6,
+          },
+        },
+        h(
+          'div',
+          {
+            role: 'group',
+            'aria-label': t('quickMore'),
+            style: {
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'flex-start',
+              gap: space2.sm,
+              padding: space2.md,
+              borderRadius: radius2.md,
+              border: '1px solid ' + T2.border2,
+              background: T2.bgOverlay,
+              color: T2.label,
+              boxShadow: '0 12px 32px ' + COLORS2.overlayShadow,
+              minWidth: 0,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+            },
+          },
+          fieldBox('quick-field-mic', t('micDeviceLabel'), micDeviceSelect),
+          modelRoutes.length > 0
+            ? modelField('minutesModel', t('minutesModel'))
+            : h('div', { key: 'quick-models-empty', style: { ...label22(), flex: '1 1 100%' } }, t('quickModelsEmpty')),
+          h(
+            'div',
+            { key: 'quick-settings-row', style: { display: 'flex', justifyContent: 'flex-end', flex: '1 1 100%' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                onClick: () => {
+                  if (typeof onOpenSettings === 'function') onOpenSettings()
+                },
+                style: { ...textButton2(), cursor: 'pointer' },
+              },
+              t('openSettings'),
+            ),
+          ),
+        ),
+      )
+      return h(
+        'div',
+        {
+          style: {
+            position: 'relative',
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: space2.sm,
+            minWidth: 0,
+            padding: space2.sm + 'px ' + space2.lg + 'px',
+            borderBottom: '1px solid ' + T2.border1,
+            background: T2.bgBase,
+          },
+        },
+        h(
+          'div',
+          {
+            role: 'group',
+            'aria-label': t('sourceGroup'),
+            title: locked ? t('quickRecordingLocked') : void 0,
+            style: { display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', minWidth: 0 },
+          },
+          h('span', { style: { ...label22(), whiteSpace: 'nowrap' } }, t('sourceGroup')),
+          ...sourceOptions.map(sourceButton),
+        ),
+        h(
+          'label',
+          {
+            title: locked ? t('quickRecordingLocked') : void 0,
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              flex: '0 1 auto',
+              minWidth: 0,
+              maxWidth: '100%',
+              fontSize: type2.xs,
+              color: T2.label2,
+              whiteSpace: 'nowrap',
+            },
+          },
+          t('quickModelLabel'),
+          recognitionSelect,
+        ),
+        translationToggle,
+        liveTranslate,
+        overlayToggle,
+        h(
+          'details',
+          {
+            key: 'quick-more-details',
+            onToggle: event => {
+              const node = event.currentTarget
+              if (!node || node.open !== true) return
+              refreshDevices(node, t, micDeviceId)
+            },
+            style: { position: 'static', marginLeft: 'auto', flexShrink: 0, minWidth: 0 },
+          },
+          h(
+            'summary',
+            {
+              style: {
+                ...textButton2(),
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 26,
+                padding: '0 6px',
+                cursor: 'pointer',
+                font: 'inherit',
+                fontSize: type2.xs,
+                listStyle: 'none',
+                color: T2.label2,
+                whiteSpace: 'nowrap',
+                userSelect: 'none',
+              },
+            },
+            t('quickMore'),
+            h('span', { 'aria-hidden': true, style: { fontSize: 10, lineHeight: 1 } }, '▾'),
+          ),
+          morePanel,
+        ),
+      )
+    }
+    return QuickControls
   }
 
   // src/client/design.js
@@ -2349,7 +3609,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   })
   var SERIF =
     "'Iowan Old Style', 'Palatino Linotype', Palatino, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif"
-  var type = Object.freeze({ xs: 12, sm: 12.5, md: 14, lg: 17, xl: 22 })
+  var type = Object.freeze({ xs: 12, sm: 13, md: 15, lg: 19, xl: 24 })
   var mono = Object.freeze({ fontVariantNumeric: 'tabular-nums' })
   var space = Object.freeze({ xs: 4, sm: 8, md: 12, lg: 16, xl: 24 })
   var radius = Object.freeze({ sm: 6, md: 10, lg: 12 })
@@ -2377,6 +3637,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   outline: 2px solid ${T.brand};
   outline-offset: 2px;
 }
+.${PAGE_CLASS} .dshm-resize {
+  display: grid; place-items: center; cursor: col-resize; touch-action: none; user-select: none;
+  background: linear-gradient(${T.border1}, ${T.border1}) center / 1px 100% no-repeat;
+}
+.${PAGE_CLASS} .dshm-resize::before {
+  content: ''; width: 4px; height: 34px; border-radius: 2px; background: ${T.border2};
+}
+.${PAGE_CLASS} .dshm-resize:is(:hover, :active, :focus-visible)::before { background: ${T.brand}; }
 .${PAGE_CLASS} .dshm-hover:hover {
   background: ${T.bgLayer1};
 }
@@ -2392,6 +3660,37 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
 .${PAGE_CLASS} .dshm-btn:active {
   filter: brightness(0.92);
 }
+.${PAGE_CLASS} .dshm-scrub {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1 1 60px;
+  min-width: 40px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.${PAGE_CLASS} .dshm-scrub::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(to right, ${ACCENT} var(--dshm-progress, 0%), ${T.bgLayer2} var(--dshm-progress, 0%));
+}
+.${PAGE_CLASS} .dshm-scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: ${T.brand};
+  border: 2px solid ${T.bgBase};
+  box-sizing: border-box;
+}
+.${PAGE_CLASS} .dshm-scrub:hover::-webkit-slider-thumb { transform: scale(1.15); }
+.${PAGE_CLASS} .dshm-scrub::-moz-range-track { height: 4px; border-radius: 4px; background: ${T.bgLayer2}; }
+.${PAGE_CLASS} .dshm-scrub::-moz-range-progress { height: 4px; border-radius: 4px; background: ${ACCENT}; }
+.${PAGE_CLASS} .dshm-scrub::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; border: 2px solid ${T.bgBase}; background: ${T.brand}; }
+.${PAGE_CLASS} .dshm-scrub:disabled { opacity: 0.45; cursor: not-allowed; }
 `.trim()
   var controlBase = {
     fontFamily: 'inherit',
@@ -2405,7 +3704,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    height: 28,
+    height: 30,
     padding: '0 12px',
     borderRadius: radius.sm,
     fontSize: type.sm,
@@ -2417,7 +3716,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   }
   var field = () => ({
     ...controlBase,
-    height: 28,
+    height: 30,
     padding: '0 8px',
     borderRadius: radius.sm,
     fontSize: type.sm,
@@ -2440,8 +3739,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
     whiteSpace: 'nowrap',
     verticalAlign: 'bottom',
     fontSize: type.xs,
-    lineHeight: 1.6,
-    padding: '1px 8px',
+    lineHeight: 1.55,
+    padding: '2px 9px',
     borderRadius: 999,
     border: `1px solid ${T.border1}`,
     color: T.label2,
@@ -2462,7 +3761,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
   var chipName = () => ({ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 })
   var btnPrimary = () => ({
     ...buttonBase,
-    height: 30,
+    height: 32,
     padding: '0 14px',
     fontWeight: 600,
     color: COLORS.accentText,
@@ -2530,7 +3829,6 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         optionStyle: optionStyle2,
         disabledStyle: disabledStyle2,
       } = design_exports
-      const ACCENT2 = ACCENT
       const { skippedReason, translationLines, highlightMatches, renderCaptionText, renderMarkdown } = createTextView({
         h,
         LANGS,
@@ -2618,6 +3916,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         started: false,
         closed: false,
         inFlight: false,
+        pendingRefresh: false,
         timer: null,
         refreshTimer: null,
         reconnectTimer: null,
@@ -2627,10 +3926,19 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         fullDir: null,
         fullCaptions: [],
       }
+      const engineSnapshot = () => {
+        if (!engineStore.captureError && !engineStore.remoteSilent) return engineStore.state
+        return {
+          ...engineStore.state,
+          ...(engineStore.captureError ? { captureError: engineStore.captureError } : {}),
+          ...(engineStore.remoteSilent ? { remoteSilent: true } : {}),
+        }
+      }
       const engineNotify = () => {
+        const value = engineSnapshot()
         for (const listener of engineStore.listeners) {
           try {
-            listener(engineStore.state)
+            listener(value)
           } catch {}
         }
       }
@@ -2665,23 +3973,28 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             engineStore.fullCaptions = []
           }
           const recorded = value.countTotal ?? value.count ?? 0
-          const missing = value.dir && recorded > (value.captions || []).length
-          if (missing && value.dir !== engineStore.fullDir) {
-            const id = String(value.dir).split(/[\\/]/).pop()
-            try {
-              const detail = await (
-                await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
-                  cache: 'no-store',
-                })
-              ).json()
-              if (Array.isArray(detail.captions)) {
-                engineStore.fullDir = value.dir
-                engineStore.fullCaptions = detail.captions
-              }
-            } catch {}
-          }
-          if (engineStore.fullDir === value.dir && engineStore.fullCaptions.length > 0) {
-            value.captions = mergeCaptions(value.captions, engineStore.fullCaptions)
+          const missing = Boolean(value.dir && recorded > (value.captions || []).length)
+          if (missing) {
+            const cached = engineStore.fullDir === value.dir && engineStore.fullCaptions.length > 0
+            if (!cached) {
+              const id = String(value.dir).split(/[\\/]/).pop()
+              try {
+                const detail = await (
+                  await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
+                    cache: 'no-store',
+                  })
+                ).json()
+                if (Array.isArray(detail.captions)) {
+                  engineStore.fullDir = value.dir
+                  engineStore.fullCaptions = detail.captions
+                }
+              } catch {}
+            }
+            if (engineStore.fullDir === value.dir && engineStore.fullCaptions.length > 0) {
+              value.captions = mergeCaptions(value.captions, engineStore.fullCaptions)
+              engineStore.fullCaptions = value.captions
+              if (Array.isArray(value.turns)) value.turns = buildTurns(value.captions)
+            }
           }
           const snapshot = JSON.stringify(value)
           if (snapshot === engineStore.snapshot) return
@@ -2694,6 +4007,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           }
         } finally {
           engineStore.inFlight = false
+          if (engineStore.pendingRefresh && !engineStore.closed) {
+            engineStore.pendingRefresh = false
+            queueMicrotask(() => void engineFetch())
+          }
         }
         engineNotify()
       }
@@ -2701,7 +4018,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         if (engineStore.refreshTimer) return
         engineStore.refreshTimer = setTimeout(() => {
           engineStore.refreshTimer = null
-          void engineFetch()
+          if (engineStore.inFlight) engineStore.pendingRefresh = true
+          else void engineFetch()
         }, 250)
       }
       const engineConnect = () => {
@@ -2723,6 +4041,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             socket.addEventListener('message', event => {
               try {
                 const message = JSON.parse(String(event.data))
+                if (message && (message.type === 'translations' || message.type === 'ai')) {
+                  engineStore.fullDir = null
+                  engineStore.fullCaptions = []
+                }
                 if (
                   message &&
                   (message.type === 'caption' ||
@@ -2776,6 +4098,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         engineStore.timer = null
         if (engineStore.refreshTimer) clearTimeout(engineStore.refreshTimer)
         engineStore.refreshTimer = null
+        engineStore.pendingRefresh = false
         if (engineStore.reconnectTimer) clearTimeout(engineStore.reconnectTimer)
         engineStore.reconnectTimer = null
         try {
@@ -2786,7 +4109,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       const engineSubscribe = listener => {
         engineStore.listeners.add(listener)
         engineStart()
-        listener(engineStore.state)
+        listener(engineSnapshot())
         return () => {
           engineStore.listeners.delete(listener)
           if (engineStore.listeners.size === 0) engineStop()
@@ -2825,7 +4148,19 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       function useMicrophone(recording) {
         React.useEffect(() => {
-          if (!recording) return void 0
+          if (!recording) {
+            if (engineStore.captureError || engineStore.remoteSilent) {
+              engineStore.captureError = null
+              engineStore.remoteSilent = false
+              engineNotify()
+            }
+            return void 0
+          }
+          if (engineStore.captureError || engineStore.remoteSilent) {
+            engineStore.captureError = null
+            engineStore.remoteSilent = false
+            engineNotify()
+          }
           let stream = null
           let audio = null
           let node = null
@@ -2849,6 +4184,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           let peak = 0
           let remotePeak = 0
           let remoteDropped = 0
+          let silentReports = 0
           let lastDropStatsAt = 0
           let detachAudio = null
           const remoteAudioState = engineStore.state.remoteAudio
@@ -2899,6 +4235,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               peak,
               remotePeak,
               remoteDropped,
+            }
+            if (remotePort) {
+              silentReports = remotePeak < 5e-4 ? silentReports + 1 : 0
+              const silent = silentReports >= 3
+              if (Boolean(engineStore.remoteSilent) !== silent) {
+                engineStore.remoteSilent = silent
+                engineNotify()
+              }
             }
             peak = 0
             remotePeak = 0
@@ -3121,7 +4465,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             }
             await startFallback()
           }
-          start().catch(error => console.error('[dsh-meeting] microphone unavailable:', error))
+          start().catch(error => {
+            engineStore.captureError =
+              error && typeof error.name === 'string' && error.name ? error.name : 'CaptureError'
+            engineNotify()
+            console.error('[dsh-meeting] microphone unavailable:', error)
+          })
           return () => {
             disposed = true
             if (detachAudio) detachAudio()
@@ -3270,7 +4619,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const reason = blocked ? (options.reason ?? options.title ?? null) : null
         const reasonId = reason ? domKey('reason', options.key ?? label) : void 0
         const rest =
-          options.size === 'small' ? { ...btnGhost2(), height: 22, fontSize: type2.xs, padding: '0 6px' } : btnGhost2()
+          options.size === 'small' ? { ...btnGhost2(), height: 24, fontSize: type2.xs, padding: '0 7px' } : btnGhost2()
         return h(
           'button',
           {
@@ -3318,10 +4667,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ? [...event.currentTarget.querySelectorAll('[role="tab"]')]
             : []
         const at = tabs.indexOf(current)
-        if (at < 0) return
+        if (at < 0 || tabs.length === 0) return
         event.preventDefault()
-        const step = event.key === 'ArrowRight' ? 1 : values.length - 1
-        const next = (at + step) % values.length
+        const step = event.key === 'ArrowRight' ? 1 : tabs.length - 1
+        const next = (at + step) % tabs.length
         if (tabs[next] && typeof tabs[next].focus === 'function') tabs[next].focus()
         onSelect(values[next])
       }
@@ -3414,15 +4763,28 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         ['max', 'effortMax'],
       ]
       const CONTEXT_LEVELS = [0, 1, 2, 3, 4, 5]
-      const modelSelect = ({ t, value, settingKey, routes, onPatch }) =>
+      const modelSelect = ({
+        t,
+        value,
+        settingKey,
+        routes,
+        onPatch,
+        compact = false,
+        label = null,
+        hint: hint3 = null,
+      }) =>
         h(
           'select',
           {
             value,
             onChange: event => void onPatch({ [settingKey]: event.target.value }),
-            title: t(settingKey),
-            'aria-label': t(settingKey),
-            style: { ...field(), maxWidth: 220 },
+            title: hint3 || t(settingKey),
+            'aria-label': label || t(settingKey),
+            style: {
+              ...field(),
+              maxWidth: 220,
+              ...(compact ? { height: 26, fontSize: type2.xs, padding: '0 6px' } : {}),
+            },
           },
           h('option', { value: 'auto', style: optionStyle2 }, t('autoModel')),
           (routes || []).map(item =>
@@ -3437,6 +4799,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ),
           ),
         )
+      const QuickControls = createQuickControls({ React, h, design: design_exports, modelSelect })
       const effortSelect = ({ t, value, settingKey, onPatch }) =>
         h(
           'select',
@@ -3521,10 +4884,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         currentMatchId,
         playingId,
         speakerIds,
+        speakerNumbers,
         isRenaming,
         renameValue,
         refinedOpen,
         onPlay,
+        onPlayText,
         onRenameInput,
         onRenameCommit,
         onRenameCancel,
@@ -3532,6 +4897,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onToggleRefined,
       }) {
         const liveMatchName = caption.speaker == null ? (caption.voiceMatch?.name ?? null) : null
+        const playText = onPlayText ?? onPlay
         const hasSpeakerControl =
           caption.speaker != null || caption.speakerConfidence === 0 || speakerIds.length > 0 || liveMatchName
         return h(
@@ -3549,11 +4915,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               padding: `${space2.xs}px ${space2.sm}px`,
               borderRadius: radius2.sm,
               background:
-                highlight === caption.id
-                  ? COLORS2.highlight
-                  : currentMatchId === caption.id
-                    ? COLORS2.searchMatch
-                    : 'transparent',
+                playingId === caption.id
+                  ? COLORS2.accentTint
+                  : highlight === caption.id
+                    ? COLORS2.highlight
+                    : currentMatchId === caption.id
+                      ? COLORS2.searchMatch
+                      : 'transparent',
+              boxShadow: playingId === caption.id ? `inset 2px 0 0 ${ACCENT}` : void 0,
+              'data-playing': playingId === caption.id ? 'true' : void 0,
             },
           },
           h(
@@ -3630,12 +5000,27 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         opacity: caption.speaker == null ? 0.7 : 1,
                       },
                     },
-                    caption.speaker == null ? t('speakerUnknown') : captionSpeakerLabel(t, caption),
+                    caption.speaker == null ? t('speakerUnknown') : captionSpeakerLabel(t, caption, speakerNumbers),
                   ),
           h(
             'div',
-            { style: { minWidth: 0, fontSize: type2.md, lineHeight: 1.6, color: T2.label } },
-            h('div', null, renderCaptionText(caption, query)),
+            {
+              onClick: transcriptClick(() => playText(caption)),
+              style: { minWidth: 0, fontSize: type2.md, lineHeight: 1.6, color: T2.label, cursor: 'pointer' },
+            },
+            h(
+              'span',
+              {
+                role: 'button',
+                tabIndex: 0,
+                'data-transcript-play': caption.id,
+                title: `${playingId === caption.id ? t('stopClip') : t('playClip')} · ${fmtTime(caption.t0)}`,
+                onKeyDown: transcriptKeys(() => playText(caption)),
+                className: 'dshm-hover-soft',
+                style: { borderRadius: radius2.sm, outlineOffset: 2 },
+              },
+              renderCaptionText(caption, query),
+            ),
             ...translationLines(caption),
             caption.refined
               ? h(
@@ -3680,7 +5065,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                             color: T2.label,
                             opacity: 0.85,
                             paddingLeft: space2.sm,
-                            borderLeft: `2px solid ${ACCENT2}`,
+                            borderLeft: `2px solid ${ACCENT}`,
                           },
                         },
                         caption.refined,
@@ -3692,28 +5077,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
       }
       const MemoCaptionRow = memo(CaptionRow)
-      function numberedSources(turns) {
-        const seen = /* @__PURE__ */ new Map()
-        for (const turn of turns) {
-          if (turn.speaker === null || turn.speaker === void 0) continue
-          const key = turn.source ?? ''
-          if (!seen.has(key)) seen.set(key, /* @__PURE__ */ new Set())
-          seen.get(key).add(String(turn.speaker))
-        }
-        return new Set([...seen].filter(([, speakers]) => speakers.size > 1).map(([key]) => key))
-      }
-      function speakerLabelOf(t, turn, numbered = /* @__PURE__ */ new Set()) {
+      function speakerLabelOf(t, turn, speakerNumbers) {
         if (turn && turn.name) return String(turn.name)
-        const source = turn ? (turn.source ?? '') : ''
-        if (turn && turn.speaker !== null && turn.speaker !== void 0 && numbered.has(source)) {
-          return source === 'remote'
-            ? t('speakerRemoteNumbered', { n: turn.speaker })
-            : t('speakerNumbered', { n: turn.speaker })
-        }
-        if (source === 'mic') return t('speakerMe')
-        if (source === 'remote') return t('speakerRemote')
-        if (turn && turn.speaker !== null && turn.speaker !== void 0) return t('speakerNumbered', { n: turn.speaker })
-        return t('speakerLabel')
+        const n = speakerNumber(turn, speakerNumbers)
+        return n == null ? t('speakerLabel') : t('speakerNumbered', { n })
       }
       function markText(text, query) {
         const source = String(text ?? '')
@@ -3739,10 +5106,51 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         if (at < source.length) out.push(source.slice(at))
         return out
       }
-      function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered, captionsById }) {
+      const hasSelectedTranscript = () => {
+        if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false
+        const selection = window.getSelection()
+        return Boolean(selection && String(selection).trim())
+      }
+      const transcriptClick = play => event => {
+        if (!play) return
+        if (event) {
+          if (
+            event.defaultPrevented ||
+            event.button === 1 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey ||
+            event.shiftKey
+          )
+            return
+          const target = event.target
+          if (target && typeof target.closest === 'function' && target.closest('button, a, input, textarea, select'))
+            return
+        }
+        if (hasSelectedTranscript()) return
+        play()
+      }
+      const transcriptKeys = play => event => {
+        if (!event || (event.key !== 'Enter' && event.key !== ' ')) return
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        play()
+      }
+      function DialogueTurn({
+        t,
+        turn,
+        playingId,
+        highlight,
+        query,
+        onPlay,
+        onPlayText,
+        speakerNumbers,
+        captionsById,
+      }) {
         const paragraphs = turnParagraphs(turn, captionsById)
+        const playText = onPlayText ?? onPlay
         const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
         const playing = playingId === first.id
+        const inTurn = Boolean(playingId) && turn.captionIds.includes(playingId)
         const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
         const translations = Object.entries(turn.translations ?? {}).filter(
           ([, line]) => typeof line === 'string' && line.trim(),
@@ -3752,10 +5160,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           {
             id: domKey('mtg', first.id),
             style: {
-              padding: `${space2.sm}px ${space2.md}px ${space2.sm}px ${space2.md}px`,
+              padding: `${space2.sm + 2}px ${space2.md}px`,
               marginLeft: space2.xs,
-              borderLeft: `2px solid ${marked ? COLORS2.accent : T2.border1}`,
-              marginBottom: space2.xs,
+              borderLeft: `2px solid ${marked || inTurn ? COLORS2.accent : T2.border1}`,
+              marginBottom: space2.sm,
               ...(marked ? { background: COLORS2.highlight } : {}),
             },
           },
@@ -3773,7 +5181,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             h(
               'span',
               { style: { fontWeight: 600, fontSize: type2.sm, color: T2.label } },
-              speakerLabelOf(t, turn, numbered),
+              speakerLabelOf(t, turn, speakerNumbers),
             ),
             h(
               'button',
@@ -3796,11 +5204,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               {
                 key: `${para.captionId ?? 'p'}${index}`,
                 id: index > 0 && para.first && para.captionId ? domKey('mtg', para.captionId) : void 0,
+                'data-playing': para.captionId === playingId ? 'true' : void 0,
                 style: {
                   margin: index === 0 ? 0 : `${space2.xs}px 0 0`,
                   fontSize: type2.md,
                   lineHeight: 1.65,
                   color: T2.label,
+                  background: para.captionId === playingId ? COLORS2.accentTint : void 0,
+                  boxShadow: para.captionId === playingId ? `inset 2px 0 0 ${ACCENT}` : void 0,
+                  borderRadius: radius2.sm,
+                  scrollMarginBlock: 48,
                 },
               },
               index > 0 && para.first && para.captionId && para.t0 != null
@@ -3814,7 +5227,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       style: {
                         ...textButton2(),
                         ...mono2,
-                        color: playingId === para.captionId ? ACCENT2 : T2.label2,
+                        color: playingId === para.captionId ? ACCENT : T2.label2,
                         padding: 0,
                         marginRight: space2.xs,
                         fontSize: type2.xs,
@@ -3823,13 +5236,55 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     fmtTime(para.t0),
                   )
                 : null,
-              markText(para.text, query),
+              h(
+                'span',
+                {
+                  role: 'button',
+                  tabIndex: 0,
+                  'data-transcript-play': para.captionId ?? first.id,
+                  title: `${playingId === para.captionId ? t('stopClip') : t('playClip')} · ${fmtTime(para.t0 ?? first.t0)}`,
+                  onClick: transcriptClick(() =>
+                    playText({
+                      id: para.captionId ?? first.id,
+                      t0: para.t0 ?? first.t0,
+                      t1: para.t1 ?? first.t1,
+                      source: para.source ?? first.source,
+                    }),
+                  ),
+                  onKeyDown: transcriptKeys(() =>
+                    playText({
+                      id: para.captionId ?? first.id,
+                      t0: para.t0 ?? first.t0,
+                      t1: para.t1 ?? first.t1,
+                      source: para.source ?? first.source,
+                    }),
+                  ),
+                  className: 'dshm-hover-soft',
+                  style: { cursor: 'pointer', borderRadius: radius2.sm, outlineOffset: 2 },
+                },
+                markText(para.text, query),
+              ),
             ),
           ),
           translations.length > 0
             ? h(
                 'div',
-                { style: { marginTop: space2.xs, fontSize: type2.sm, lineHeight: 1.6, color: T2.label2 } },
+                {
+                  role: 'button',
+                  tabIndex: 0,
+                  title: `${playing ? t('stopClip') : t('playClip')} · ${fmtTime(turn.t0)}`,
+                  onClick: transcriptClick(() => playText(first)),
+                  onKeyDown: transcriptKeys(() => playText(first)),
+                  className: 'dshm-hover-soft',
+                  style: {
+                    marginTop: space2.xs,
+                    fontSize: type2.sm,
+                    lineHeight: 1.6,
+                    color: T2.label2,
+                    cursor: 'pointer',
+                    borderRadius: radius2.sm,
+                  },
+                },
                 translations.map(([lang, line]) =>
                   h(
                     'div',
@@ -3843,7 +5298,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             : null,
         )
       }
-      function DialogueView({ t, turns, status, query, highlight, playingId, onPlay, captions }) {
+      function DialogueView({ t, turns, status, query, highlight, playingId, onPlay, onPlayText, captions }) {
         const captionsById = React.useMemo(
           () => new Map((Array.isArray(captions) ? captions : []).map(caption => [String(caption.id), caption])),
           [captions],
@@ -3860,12 +5315,24 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ),
           )
         }
-        const numbered = numberedSources(turns)
+        const speakerNumbers = React.useMemo(() => speakerOrdinals(captions), [captions])
         return turns.map(turn =>
-          h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered, captionsById }),
+          h(DialogueTurn, {
+            key: turn.id,
+            t,
+            turn,
+            playingId,
+            highlight,
+            query,
+            onPlay,
+            onPlayText,
+            speakerNumbers,
+            captionsById,
+          }),
         )
       }
       function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {
+        const speakerNumbers = React.useMemo(() => speakerOrdinals(captions), [captions])
         if (captions.length === 0) {
           return h(
             'div',
@@ -3891,6 +5358,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             t,
             caption,
             ...row,
+            speakerNumbers,
             isRenaming,
             renameValue: isRenaming ? renaming.value : '',
             refinedOpen: Boolean(showRefined || openRefined[caption.id]),
@@ -3955,6 +5423,83 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }
         return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
       }
+      function nextPendingAnnotation(current, total, delta) {
+        if (total <= 0) return null
+        if (current === null || current < 0 || current >= total) return delta < 0 ? total - 1 : 0
+        return (current + delta + total) % total
+      }
+      function usePendingAnnotations(source, meetingKey, viewKey = 'all') {
+        const annotations = React.useMemo(() => pendingAnnotations(source), [source])
+        const scope = meetingKey ?? ''
+        const [picked, setPicked] = React.useState(null)
+        const total = annotations.length
+        const current =
+          picked && picked.scope === scope && picked.source === source && picked.index >= 0 && picked.index < total
+            ? picked.index
+            : null
+        const step = delta => {
+          const next = nextPendingAnnotation(current, total, delta)
+          if (next === null) return null
+          setPicked({ scope, source, index: next })
+          return next
+        }
+        React.useEffect(() => {
+          if (current === null) return
+          const node = document.getElementById(domKey('mtn', current))
+          if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView(scrollOptions('center'))
+        }, [picked, current, viewKey])
+        return { annotations, total, current, step, reset: () => setPicked(null) }
+      }
+      function MinutesPendingNav({ t, total, current, onStep, sticky = false }) {
+        if (total <= 0) return null
+        const navButton = (key, label, delta, text) =>
+          h(
+            'button',
+            {
+              key,
+              type: 'button',
+              className: 'dshm-btn',
+              'aria-label': label,
+              'aria-describedby': current === null ? void 0 : domKey('mtn', current),
+              title: label,
+              onClick: () => onStep(delta),
+              style: { ...btnSecondary2(), height: 26, padding: '0 8px', gap: 4, fontSize: type2.xs },
+            },
+            text,
+          )
+        return h(
+          'div',
+          {
+            role: 'group',
+            'aria-label': t('minutesPendingNav'),
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: space2.xs,
+              margin: `0 0 ${space2.sm}px`,
+              padding: `${space2.xs}px ${space2.sm}px`,
+              borderRadius: radius2.sm,
+              borderBottom: `1px solid ${T2.border1}`,
+              background: sticky ? T2.bgBase : 'transparent',
+              fontSize: type2.xs,
+              lineHeight: 1.6,
+              ...(sticky ? { position: 'sticky', top: 0, zIndex: 2 } : {}),
+            },
+          },
+          h('span', { style: { fontWeight: 600, color: T2.warn } }, t('minutesPendingLabel')),
+          h(
+            'span',
+            { role: 'status', 'aria-live': 'polite', style: { ...mono2, color: T2.label2 } },
+            current === null
+              ? t('minutesPendingTotal', { n: total })
+              : t('minutesPendingPosition', { current: current + 1, total }),
+          ),
+          h('span', { style: { flex: 1 } }),
+          navButton('prev', t('minutesPendingPrev'), -1, `‹ ${t('minutesPendingPrevShort')}`),
+          navButton('next', t('minutesPendingNext'), 1, `${t('minutesPendingNextShort')} ›`),
+        )
+      }
       const readImageFile = file =>
         new Promise((resolve, reject) => {
           const reader = new FileReader()
@@ -3962,7 +5507,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           reader.onerror = () => reject(reader.error ?? new Error('cannot read image'))
           reader.readAsDataURL(file)
         })
-      function NotesQaPane({ t, notes, qa, meetingId = null, onSaveNotes, onAsk }) {
+      function NotesQaPane({ t, notes, qa, meetingId = null, onSaveNotes, onAsk, getTime = () => 0 }) {
         const [saveState, setSaveState] = React.useState('')
         const [draft, setDraft] = React.useState(null)
         const value = typeof draft === 'string' ? draft : (notes ?? '')
@@ -4027,7 +5572,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           if (timer.current) clearTimeout(timer.current)
           timer.current = setTimeout(() => commit(latest.current), 900)
         }
-        const pasteImages = async files => {
+        const addNote = () => {
+          const pending = String(areaRef.noteDraft ?? '').trim()
+          const entry = timestampedNote(pending, getTime())
+          if (!entry) return
+          insertText(entry)
+          areaRef.noteDraft = ''
+          const composer = typeof document !== 'undefined' ? document.getElementById('dshm-note-composer') : null
+          if (composer) composer.value = ''
+        }
+        const pasteImages = async (files, seconds = getTime()) => {
           for (const file of files) {
             try {
               const data = await readImageFile(file)
@@ -4041,7 +5595,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 setSaveState('failed')
                 continue
               }
-              insertText(imageMarkdown(name))
+              insertText(timestampedImageMarkdown(name, seconds))
             } catch {
               setSaveState('failed')
             }
@@ -4064,9 +5618,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           }
           if (files.length === 0) return
           if (typeof event.preventDefault === 'function') event.preventDefault()
-          void pasteImages(files)
+          if (event.currentTarget?.id === 'dshm-note-composer' && areaRef.current) {
+            const end = String(latest.current ?? '').length
+            areaRef.current.selectionStart = end
+            areaRef.current.selectionEnd = end
+          }
+          void pasteImages(files, getTime())
         }
-        const imageNames = noteImages(value)
+        const imageEntries = noteImageEntries(value)
         const imageUrl = name =>
           `${HTTP_ORIGIN}/notes/image?name=${encodeURIComponent(name)}` +
           (meetingId ? `&meeting=${encodeURIComponent(meetingId)}` : '') +
@@ -4087,6 +5646,47 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               style: { padding: `${space2.sm}px ${space2.lg}px`, fontSize: type2.sm, fontWeight: 600, color: T2.label },
             },
             t('myNotes'),
+          ),
+          h(
+            'div',
+            {
+              role: 'group',
+              'aria-label': t('noteComposerLabel'),
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: space2.xs,
+                margin: `0 ${space2.lg}px ${space2.sm}px`,
+                minWidth: 0,
+              },
+            },
+            h('input', {
+              id: 'dshm-note-composer',
+              type: 'text',
+              placeholder: t('noteComposerPlaceholder'),
+              'aria-label': t('noteComposerLabel'),
+              onChange: event => {
+                areaRef.noteDraft = event.target.value
+              },
+              onPaste: paste,
+              onKeyDown: event => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  addNote()
+                }
+              },
+              style: { ...field(), flex: 1, minWidth: 0 },
+            }),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                onClick: addNote,
+                style: { ...btnSecondary2(), flexShrink: 0 },
+              },
+              t('noteAdd'),
+            ),
           ),
           h('textarea', {
             value,
@@ -4117,39 +5717,53 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   ? t('notesSaveFailed')
                   : t('notesHint'),
           ),
-          imageNames.length > 0
+          imageEntries.length > 0
             ? h(
                 'div',
                 {
                   style: {
                     display: 'flex',
                     flexWrap: 'wrap',
-                    gap: space2.xs,
+                    alignItems: 'flex-start',
+                    gap: space2.sm,
                     padding: `0 ${space2.lg}px ${space2.sm}px`,
                   },
                 },
-                ...imageNames.map(name =>
+                ...imageEntries.map(entry =>
                   token
                     ? h(
-                        'a',
+                        'figure',
                         {
-                          key: name,
-                          href: imageUrl(name),
-                          target: '_blank',
-                          rel: 'noopener noreferrer',
-                          style: { display: 'block', maxWidth: '100%' },
+                          key: entry.name,
+                          style: { margin: 0, maxWidth: '100%', display: 'flex', flexDirection: 'column', gap: 3 },
                         },
-                        h('img', {
-                          src: imageUrl(name),
-                          alt: t('noteImage'),
-                          style: {
-                            maxWidth: '100%',
-                            maxHeight: 180,
-                            borderRadius: radius2.sm,
-                            border: `1px solid ${T2.border1}`,
-                            display: 'block',
+                        h(
+                          'a',
+                          {
+                            href: imageUrl(entry.name),
+                            target: '_blank',
+                            rel: 'noopener noreferrer',
+                            style: { display: 'block', maxWidth: '100%' },
                           },
-                        }),
+                          h('img', {
+                            src: imageUrl(entry.name),
+                            alt: t('noteImage'),
+                            style: {
+                              maxWidth: '100%',
+                              maxHeight: 180,
+                              borderRadius: radius2.sm,
+                              border: `1px solid ${T2.border1}`,
+                              display: 'block',
+                            },
+                          }),
+                        ),
+                        entry.time
+                          ? h(
+                              'figcaption',
+                              { style: { ...label22(), ...mono2, color: T2.label2 } },
+                              t('noteImageAt', { time: entry.time }),
+                            )
+                          : null,
                       )
                     : null,
                 ),
@@ -4225,9 +5839,71 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ),
         )
       }
-      function MeetingRightPane({ t, minutesProps, notesProps }) {
-        const [picked, setPicked] = React.useState(null)
-        const tab = picked === 'notes' ? 'notes' : 'minutes'
+      function ReadingColumns({ t, width, preference, children }) {
+        const [ratio, setRatio] = React.useState(() => preference.current)
+        const available = width - 12
+        const min = Math.max(30, Math.ceil((370 / available) * 100))
+        const max = 100 - min
+        const clamp = value => Math.min(max, Math.max(min, Math.round(value)))
+        const left = clamp(Number.isFinite(ratio) ? ratio : 50)
+        const resize = value => {
+          preference.current = clamp(value)
+          setRatio(preference.current)
+        }
+        const onKeyDown = event => {
+          const targets = { ArrowLeft: left - 2, ArrowRight: left + 2, Home: min, End: max, Enter: 50 }
+          if (!Object.hasOwn(targets, event.key)) return
+          event.preventDefault()
+          event.stopPropagation()
+          resize(targets[event.key])
+        }
+        return h(
+          'div',
+          {
+            style: {
+              display: 'grid',
+              flex: 1,
+              minHeight: 0,
+              minWidth: 0,
+              gridTemplateRows: 'minmax(0, 1fr)',
+              gridTemplateColumns: `minmax(0, ${left}fr) 12px minmax(0, ${100 - left}fr)`,
+            },
+          },
+          children[0],
+          h(
+            'div',
+            {
+              role: 'separator',
+              tabIndex: 0,
+              className: 'dshm-resize',
+              'aria-label': t('columnResize'),
+              'aria-describedby': 'dshm-resize-help',
+              'aria-orientation': 'vertical',
+              'aria-valuemin': min,
+              'aria-valuemax': max,
+              'aria-valuenow': left,
+              'aria-valuetext': `${left}%`,
+              title: t('columnResizeHint'),
+              onKeyDown,
+              onDoubleClick: () => resize(50),
+              onPointerDown: event => {
+                if (event.button !== 0 || !event.isPrimary) return
+                event.currentTarget.focus({ preventScroll: true })
+                event.currentTarget.setPointerCapture(event.pointerId)
+              },
+              onPointerMove: event => {
+                const handle = event.currentTarget
+                if (!handle.hasPointerCapture(event.pointerId)) return
+                const rect = handle.parentElement.getBoundingClientRect()
+                if (rect.width > 12) resize(((event.clientX - rect.left - 6) / (rect.width - 12)) * 100)
+              },
+            },
+            h('span', { id: 'dshm-resize-help', style: visuallyHidden }, t('columnResizeHint')),
+          ),
+          children[1],
+        )
+      }
+      function MeetingRightPane({ t, minutesProps, notesProps, tab, onSelect }) {
         const tabs = [
           ['minutes', t('minutes')],
           ['notes', t('notes')],
@@ -4239,13 +5915,20 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             'div',
             {
               role: 'tablist',
-              'aria-label': t('minutes'),
+              'aria-label': tabs.map(([, label]) => label).join(' / '),
+              onKeyDown: tablistKeys(
+                tabs.map(([key]) => key),
+                onSelect,
+              ),
               style: {
                 display: 'flex',
                 alignItems: 'center',
                 gap: space2.xs,
-                padding: `0 ${space2.md}px`,
+                padding: `${space2.xs}px ${space2.md}px`,
                 borderBottom: `1px solid ${T2.border1}`,
+                flexShrink: 0,
+                flexWrap: 'wrap',
+                minWidth: 0,
               },
             },
             ...tabs.map(([key, label]) =>
@@ -4255,21 +5938,49 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   key,
                   type: 'button',
                   role: 'tab',
+                  id: `dshm-right-${key}`,
+                  'aria-controls': 'dshm-right-content',
                   'aria-selected': tab === key ? 'true' : 'false',
-                  onClick: () => setPicked(key === 'notes' ? 'notes' : null),
+                  onClick: () => onSelect(key),
                   className: 'dshm-btn',
-                  style: tab === key ? tabActive2() : tabIdle2(),
+                  style: {
+                    ...chip2(tab === key ? 'solid' : 'idle'),
+                    cursor: 'pointer',
+                    font: 'inherit',
+                    padding: '2px 10px',
+                    fontWeight: 600,
+                    flexShrink: 0,
+                  },
                 },
                 label,
               ),
             ),
           ),
-          tab === 'minutes'
-            ? h(MinutesSplitPane, minutesProps)
-            : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
+          h(
+            'div',
+            {
+              role: 'tabpanel',
+              id: 'dshm-right-content',
+              'aria-labelledby': `dshm-right-${tab}`,
+              style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 },
+            },
+            tab === 'minutes'
+              ? h(MinutesSplitPane, minutesProps)
+              : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
+          ),
         )
       }
-      function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy, busy = false, onGenerate }) {
+      function MinutesSplitPane({
+        t,
+        minutes,
+        audit,
+        viewing,
+        onJump,
+        onCopy,
+        busy = false,
+        onGenerate,
+        meetingKey = null,
+      }) {
         const source = viewing ? viewing.minutes : minutes
         const loaded = source !== null
         const hasMinutes = loaded && source.trim().length > 0
@@ -4286,77 +5997,142 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           : []
         const active = tabs.some(([key]) => key === section2) ? section2 : tabs[0]?.[0]
         const shown = hasMinutes ? (active === 'all' ? source : parts[active]) : ''
+        const pending = usePendingAnnotations(hasMinutes ? source : '', meetingKey, active)
+        const shownStart = hasMinutes ? (active === 'all' ? 0 : source.indexOf(shown)) : -1
+        const annotationOffset = pending.annotations.filter(at => at < shownStart).length
+        const annotationMarks = pending.total > 0 ? { offset: annotationOffset, current: pending.current } : null
+        const stepAnnotation = delta => {
+          const next = pending.step(delta)
+          if (next === null || !hasMinutes || active === 'all') return
+          const at = pending.annotations[next]
+          const start = source.indexOf(shown)
+          if (start < 0 || at < start || at >= start + shown.length) setSection('all')
+        }
+        const selectSection = key => {
+          if (active !== key) pending.reset()
+          setSection(key)
+        }
         const generateLabel = busy ? t('minutesGenerating') : hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
+        const actionButtonStyle = {
+          ...btnSecondary2(),
+          height: 28,
+          padding: '0 10px',
+          fontSize: type2.sm,
+          flexShrink: 0,
+        }
         return h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } },
           h(
             'div',
             {
-              role: 'tablist',
-              'aria-label': t('minutes'),
               style: {
                 display: 'flex',
                 alignItems: 'center',
-                gap: space2.xs,
-                padding: `${space2.xs}px ${space2.md}px`,
+                gap: `${space2.xs}px ${space2.sm}px`,
+                padding: `${space2.sm}px ${space2.md}px ${space2.xs}px`,
                 borderBottom: `1px solid ${T2.border1}`,
                 flexWrap: 'wrap',
+                flexShrink: 0,
+                minWidth: 0,
               },
             },
-            ...tabs.map(([key, label]) =>
+            h(
+              'div',
+              {
+                role: 'tablist',
+                'aria-label': t('minutes'),
+                onKeyDown: tablistKeys(
+                  tabs.map(([key]) => key),
+                  selectSection,
+                ),
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  flexWrap: 'wrap',
+                  flex: '1 1 auto',
+                  minWidth: 0,
+                },
+              },
+              ...tabs.map(([key, label]) =>
+                h(
+                  'button',
+                  {
+                    key,
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': active === key ? 'true' : 'false',
+                    'aria-current': active === key ? 'page' : void 0,
+                    onClick: () => selectSection(key),
+                    className: 'dshm-btn',
+                    style: {
+                      ...(active === key ? tabActive2() : tabIdle2()),
+                      marginRight: 0,
+                      padding: '4px 2px',
+                      fontSize: type2.sm,
+                      flexShrink: 0,
+                      whiteSpace: 'nowrap',
+                    },
+                  },
+                  label,
+                ),
+              ),
+            ),
+            // The minutes actions live on the pane itself and stay together as
+            // one right-aligned group, dropping to their own line when narrow.
+            h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: space2.xs,
+                  flexShrink: 0,
+                  marginLeft: 'auto',
+                  flexWrap: 'wrap',
+                  minWidth: 0,
+                },
+              },
               h(
                 'button',
                 {
-                  key,
                   type: 'button',
-                  role: 'tab',
-                  'aria-selected': active === key ? 'true' : 'false',
-                  'aria-current': active === key ? 'page' : void 0,
-                  onClick: () => setSection(key),
                   className: 'dshm-btn',
-                  style: active === key ? tabActive2() : tabIdle2(),
+                  onClick: () => {
+                    if (onGenerate) onGenerate()
+                  },
+                  disabled: busy,
+                  'aria-label': generateLabel,
+                  style: { ...actionButtonStyle, ...(busy ? disabledStyle2 : {}) },
                 },
-                label,
+                generateLabel,
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  style: { ...actionButtonStyle, ...(hasMinutes ? {} : disabledStyle2) },
+                  onClick: () => void onCopy(source),
+                  disabled: !hasMinutes,
+                },
+                t('copyMinutes'),
               ),
             ),
-            h('span', { style: { flex: 1 } }),
-            // The generate/regenerate control lives on the minutes pane itself: in
-            // the two-column layout the page tab is the dialogue, so the tab bar's
-            // minutes actions are not on screen. A failed or empty run stays
-            // clickable the moment it is no longer generating.
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                onClick: () => {
-                  if (onGenerate) onGenerate()
-                },
-                disabled: busy,
-                'aria-label': generateLabel,
-                style: {
-                  ...btnSecondary2(),
-                  height: 26,
-                  padding: '0 10px',
-                  fontSize: type2.sm,
-                  ...(busy ? disabledStyle2 : {}),
-                },
-              },
-              generateLabel,
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                style: { ...textButton2(), color: T2.label2, ...(hasMinutes ? {} : disabledStyle2) },
-                onClick: () => void onCopy(source),
-                disabled: !hasMinutes,
-              },
-              t('copyMinutes'),
-            ),
           ),
+          pending.total > 0
+            ? h(
+                'div',
+                { style: { padding: `${space2.xs}px ${space2.md}px 0` } },
+                h(MinutesPendingNav, {
+                  t,
+                  total: pending.total,
+                  current: pending.current,
+                  onStep: stepAnnotation,
+                }),
+              )
+            : null,
           h(
             'div',
             {
@@ -4364,79 +6140,185 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 flex: 1,
                 minHeight: 0,
                 overflowY: 'auto',
-                padding: `${space2.sm}px ${space2.lg}px ${space2.xl}px`,
+                padding: `${space2.sm}px ${space2.md}px ${space2.lg}px`,
                 fontSize: type2.md,
-                lineHeight: 1.7,
+                lineHeight: 1.75,
               },
             },
             !loaded
               ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
               : !hasMinutes
-                ? h(MinutesPane, { t, minutes, audit, viewing, onJump })
+                ? h(MinutesPane, { t, minutes, audit, viewing, onJump, meetingKey })
                 : h(
                     React.Fragment,
                     null,
                     active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
-                    renderMarkdown(shown, onJump),
+                    renderMarkdown(shown, onJump, annotationMarks),
                   ),
           ),
         )
       }
-      function usePlayer(items, playingId, play, stop) {
-        const [active, setActive] = React.useState(false)
-        const [index, setIndex] = React.useState(0)
-        const [rate, setRate] = React.useState(1)
-        const rateRef = React.useRef(1)
-        rateRef.current = rate
-        const requested = React.useRef(null)
-        const started = React.useRef(false)
-        React.useEffect(() => {
-          if (!active) return void 0
-          if (playingId !== null) {
-            if (playingId === requested.current) started.current = true
-            return void 0
-          }
-          if (requested.current !== null) {
-            if (!started.current) return void 0
-            requested.current = null
-            started.current = false
-            setIndex(current2 => current2 + 1)
-            return void 0
-          }
-          if (index >= items.length) {
-            setActive(false)
-            return void 0
-          }
-          const item = items[index]
-          if (!item) {
-            setIndex(current2 => current2 + 1)
-            return void 0
-          }
-          requested.current = item.id
-          void play(item)
-          return void 0
-        }, [active, playingId, index, items, play])
-        React.useEffect(
-          () => () => {
-            if (active) stop()
-          },
-          [active, stop],
-        )
-        const toggle = () => {
-          if (active) {
-            setActive(false)
-            stop()
-          } else {
-            setActive(true)
-          }
+      function PlayerBar({ t, player, total }) {
+        useClock(player.active)
+        const [scrub, setScrub] = React.useState(null)
+        const scrubRef = React.useRef(null)
+        const maxTime = total > 0 ? total : Math.max(player.position(), 1)
+        const elapsed = Math.min(maxTime, Math.max(0, scrub == null ? player.position() : scrub))
+        const preview = next => {
+          const value = Math.min(maxTime, Math.max(0, next))
+          scrubRef.current = value
+          setScrub(value)
+          if (player.preview) player.preview(value)
         }
-        const cycleRate = () => setRate(current2 => (current2 === 1 ? 1.5 : current2 === 1.5 ? 2 : 1))
-        const current = items[Math.min(index, Math.max(0, items.length - 1))]
-        return { active, rate, rateRef, toggle, cycleRate, current }
+        const cancelPreview = () => {
+          scrubRef.current = null
+          setScrub(null)
+          if (player.preview) player.preview(null)
+        }
+        const commit = () => {
+          const at = scrubRef.current
+          if (at == null) return
+          scrubRef.current = null
+          setScrub(null)
+          player.seek(at)
+        }
+        const percent = total > 0 ? Math.min(100, (elapsed / total) * 100) : 0
+        return h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: `${space2.xs + 2}px ${space2.md}px`,
+              borderTop: `1px solid ${T2.border1}`,
+              background: T2.bgBase,
+              flexShrink: 0,
+              minWidth: 0,
+            },
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              'aria-label': player.active ? t('pause') : t('play'),
+              onClick: player.toggle,
+              disabled: !player.available,
+              style: {
+                ...btnPrimary2(),
+                width: 30,
+                height: 30,
+                padding: 0,
+                borderRadius: 15,
+                fontSize: type2.xs,
+                flexShrink: 0,
+                ...(!player.available ? disabledStyle2 : {}),
+              },
+            },
+            player.active ? '❚❚' : '▶',
+          ),
+          h(
+            'span',
+            {
+              style: {
+                ...mono2,
+                fontSize: type2.xs,
+                color: T2.label2,
+                whiteSpace: 'nowrap',
+                minWidth: 34,
+                textAlign: 'right',
+              },
+            },
+            fmtTime(elapsed),
+          ),
+          h('input', {
+            type: 'range',
+            className: 'dshm-scrub',
+            min: 0,
+            max: maxTime,
+            step: 0.1,
+            value: elapsed,
+            disabled: !player.available || total <= 0,
+            'aria-label': t('playbackPosition'),
+            'aria-valuetext': `${fmtTime(elapsed)} / ${fmtTime(total)}`,
+            title: t('playbackSeekHint'),
+            onChange: event => preview(Number(event.target.value)),
+            onPointerUp: commit,
+            onPointerCancel: cancelPreview,
+            onKeyUp: commit,
+            onBlur: commit,
+            style: { '--dshm-progress': `${percent}%` },
+          }),
+          h(
+            'span',
+            { style: { ...mono2, fontSize: type2.xs, color: T2.label2, whiteSpace: 'nowrap', minWidth: 34 } },
+            fmtTime(total),
+          ),
+          h(
+            'select',
+            {
+              className: 'dshm-btn',
+              'aria-label': t('playSpeed'),
+              title: t('playSpeed'),
+              value: player.rate,
+              onChange: event => player.setRate(Number(event.target.value)),
+              style: {
+                ...field(),
+                width: 'auto',
+                height: 24,
+                padding: '0 4px',
+                fontSize: type2.xs,
+                ...mono2,
+                color: T2.label2,
+                cursor: 'pointer',
+                flexShrink: 0,
+              },
+            },
+            ...PLAYBACK_RATES.map(rate => h('option', { key: rate, value: rate, style: optionStyle2 }, `${rate}×`)),
+          ),
+        )
       }
       function dateLabelText(when) {
         if (!when || typeof when === 'string') return String(when ?? '')
         return when.fallback ? String(when.date ?? '') : [when.date, when.time].filter(Boolean).join(' ')
+      }
+      function BackToPlayback({ t, view }) {
+        if (!view.playbackAway || !view.playingId) return null
+        return h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              justifyContent: 'center',
+              padding: `${space2.xs}px ${space2.md}px`,
+              borderTop: `1px solid ${T2.border1}`,
+              background: T2.bgBase,
+              flexShrink: 0,
+            },
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              'data-back-to-playback': 'true',
+              title: t('backToPlaybackHint'),
+              onClick: view.returnToPlayback,
+              style: {
+                ...btnSecondary2(),
+                height: 26,
+                padding: '0 12px',
+                fontSize: type2.xs,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                whiteSpace: 'nowrap',
+              },
+            },
+            `↓ ${t('backToPlayback')}`,
+          ),
+        )
       }
       function TranscriptSplitPane({
         t,
@@ -4456,71 +6338,127 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         listRef,
         onListScroll,
       }) {
-        const body =
-          turns.length > 0
-            ? turns.map(turn => ({ id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }))
-            : captions
-        const elapsed = player.active && player.current ? player.current.t0 : 0
         const total = durationSeconds ?? (captions.length > 0 ? captions[captions.length - 1].t1 : 0)
+        const transcriptTags = Array.isArray(tags)
+          ? tags.filter(tag => tag !== null && tag !== void 0 && tag !== '')
+          : []
+        const shownTags = transcriptTags.slice(0, 3)
+        const hiddenTags = transcriptTags.slice(shownTags.length)
         return h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
-          h(
-            'div',
-            {
-              style: {
-                padding: `${space2.md}px ${space2.lg}px ${space2.xs}px`,
-                borderBottom: `1px solid ${T2.border1}`,
-              },
-            },
-            h('div', { style: serifTitle(type2.lg, { lineHeight: 1.3 }) }, title),
-            h(
-              'div',
-              {
-                style: {
-                  ...label22(),
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: `${space2.xs}px ${space2.md}px`,
-                  marginTop: space2.xs,
-                  alignItems: 'center',
-                },
-              },
-              h('span', null, dateLabel),
-              h('span', null, t('wordCount', { n: wordCount, m: Math.max(1, Math.round(wordCount / 500)) })),
-              ...(tags || []).map(tag => h('span', { key: tag, style: chip2() }, tag)),
-            ),
-          ),
+          // The masthead already announces the meeting; the record column only
+          // needs a quiet header: which pane, how much text, when, and copy.
           h(
             'div',
             {
               style: {
                 display: 'flex',
-                alignItems: 'center',
+                alignItems: 'flex-start',
                 gap: space2.sm,
-                padding: `${space2.xs}px ${space2.md}px ${space2.xs}px ${space2.lg}px`,
+                padding: `${space2.xs}px ${space2.md}px`,
                 borderBottom: `1px solid ${T2.border1}`,
+                flexShrink: 0,
+                minWidth: 0,
               },
             },
-            view.search
-              ? h(MeetingSearchBox, {
-                  t,
-                  search: view.search,
-                  query: view.query,
-                  occurrences: view.occurrences,
-                  safeMatchIndex: view.safeMatchIndex,
-                  onSearch: view.updateSearch,
-                  onStep: view.stepMatch,
-                })
-              : null,
-            h('span', { style: { flex: 1 } }),
+            h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 } },
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    columnGap: space2.sm,
+                    rowGap: 2,
+                    minWidth: 0,
+                    fontSize: type2.xs,
+                    lineHeight: 1.6,
+                    color: T2.label2,
+                  },
+                },
+                h(
+                  'span',
+                  {
+                    title: title || void 0,
+                    style: {
+                      fontFamily: SERIF2,
+                      fontSize: type2.md,
+                      fontWeight: 600,
+                      color: T2.label,
+                      whiteSpace: 'nowrap',
+                    },
+                  },
+                  t('transcript'),
+                ),
+                h(
+                  'span',
+                  { style: { ...mono2, whiteSpace: 'nowrap' } },
+                  t('wordCount', { n: wordCount, m: Math.max(1, Math.round(wordCount / 500)) }),
+                ),
+                dateLabel
+                  ? h(
+                      'span',
+                      {
+                        style: {
+                          ...mono2,
+                          whiteSpace: 'nowrap',
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        },
+                      },
+                      dateLabel,
+                    )
+                  : null,
+              ),
+              shownTags.length > 0
+                ? h(
+                    'div',
+                    {
+                      title: transcriptTags.join(' · '),
+                      style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 },
+                    },
+                    ...shownTags.map(tag =>
+                      h(
+                        'span',
+                        {
+                          key: tag,
+                          style: { ...chip2(), padding: '0 6px', fontSize: type2.xs, lineHeight: 1.7, flexShrink: 0 },
+                        },
+                        tag,
+                      ),
+                    ),
+                    hiddenTags.length > 0
+                      ? h(
+                          'span',
+                          {
+                            style: { ...label22(), ...mono2, whiteSpace: 'nowrap', flexShrink: 0 },
+                            title: hiddenTags.join(' · '),
+                          },
+                          `+${hiddenTags.length}`,
+                        )
+                      : null,
+                  )
+                : null,
+            ),
             h(
               'button',
               {
                 type: 'button',
                 className: 'dshm-btn',
-                style: { ...textButton2(), color: T2.label2 },
                 onClick: () => void onCopyTranscript(),
+                style: {
+                  ...btnSecondary2(),
+                  height: 28,
+                  padding: '0 10px',
+                  fontSize: type2.sm,
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
+                },
               },
               t('copyTranscript'),
             ),
@@ -4532,7 +6470,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 flex: 1,
                 minHeight: 0,
                 overflowY: 'auto',
-                padding: `${space2.sm}px ${space2.lg}px`,
+                padding: `${space2.sm}px ${space2.md}px ${space2.lg}px`,
                 fontSize: type2.md,
                 lineHeight: 1.6,
               },
@@ -4549,6 +6487,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   highlight: view.highlight,
                   playingId: view.playingId,
                   onPlay: view.playCaption,
+                  onPlayText: view.playCaptionText,
                 })
               : h(TranscriptView, {
                   t,
@@ -4563,6 +6502,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   showRefined: view.showRefined,
                   openRefined: view.openRefined,
                   onPlay: view.playCaption,
+                  onPlayText: view.playCaptionText,
                   onRenameInput: speakers.renameInput,
                   onRenameCommit: speakers.commitRename,
                   onRenameCancel: speakers.cancelRename,
@@ -4570,67 +6510,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   onToggleRefined: view.toggleRefined,
                 }),
           ),
-          // The player bar: play or pause, the time inside the record, a progress
-          // line, and the speed.
-          h(
-            'div',
-            {
-              style: {
-                display: 'flex',
-                alignItems: 'center',
-                gap: space2.sm,
-                padding: `${space2.xs}px ${space2.lg}px`,
-                borderTop: `1px solid ${T2.border1}`,
-              },
-            },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                'aria-label': player.active ? t('pause') : t('play'),
-                onClick: player.toggle,
-                disabled: body.length === 0,
-                style: {
-                  ...btnPrimary2(),
-                  width: 32,
-                  height: 32,
-                  padding: 0,
-                  borderRadius: 16,
-                  ...(body.length === 0 ? disabledStyle2 : {}),
-                },
-              },
-              player.active ? '❚❚' : '▶',
-            ),
-            h('span', { style: { ...mono2, fontSize: type2.sm, color: T2.label2 } }, fmtTime(elapsed)),
-            h(
-              'div',
-              { style: { flex: 1, height: 3, borderRadius: 2, background: T2.bgLayer2, overflow: 'hidden' } },
-              h('div', {
-                style: {
-                  width: `${total > 0 ? Math.min(100, (elapsed / total) * 100) : 0}%`,
-                  height: '100%',
-                  background: ACCENT2,
-                },
-              }),
-            ),
-            h('span', { style: { ...mono2, fontSize: type2.sm, color: T2.label2 } }, fmtTime(total)),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                style: { ...textButton2(), ...mono2, color: T2.label2 },
-                onClick: player.cycleRate,
-                'aria-label': t('playSpeed'),
-              },
-              `${player.rate}x`,
-            ),
-          ),
+          h(BackToPlayback, { t, view }),
+          h(PlayerBar, { t, player, total }),
         )
       }
-      function MinutesPane({ t, minutes, audit, viewing, onJump }) {
+      function MinutesPane({ t, minutes, audit, viewing, onJump, meetingKey = null }) {
         const source = viewing ? viewing.minutes : minutes
+        const pending = usePendingAnnotations(typeof source === 'string' ? source : '', meetingKey)
         if (source === null)
           return h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
         if (!source.trim()) {
@@ -4649,8 +6535,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         return h(
           'div',
           { style: { padding: `${space2.xs}px ${space2.xs}px ${space2.xl}px`, fontSize: type2.md, lineHeight: 1.7 } },
+          h(MinutesPendingNav, {
+            t,
+            total: pending.total,
+            current: pending.current,
+            onStep: pending.step,
+            sticky: true,
+          }),
           h(MinutesAuditNotice, { t, audit }),
-          renderMarkdown(source, onJump),
+          renderMarkdown(source, onJump, pending.total > 0 ? { offset: 0, current: pending.current } : null),
         )
       }
       const EXPORT_FORMATS = [
@@ -4661,32 +6554,139 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       ]
       function LibraryFilters({ t, filter, onFilter, facets, searching, count }) {
         const tags = facets?.tags ?? []
+        const selectedTag = String(filter.tag ?? '')
+        const allTags = selectedTag && !tags.includes(selectedTag) ? [selectedTag, ...tags] : tags
+        const dayKey = date =>
+          String(date.getFullYear()) +
+          '-' +
+          String(date.getMonth() + 1).padStart(2, '0') +
+          '-' +
+          String(date.getDate()).padStart(2, '0')
+        const today = /* @__PURE__ */ new Date()
+        const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6)
+        const todayKey = dayKey(today)
+        const quickRanges = [
+          { key: 'today', label: t('libraryToday'), from: todayKey, to: todayKey },
+          {
+            key: 'last7',
+            label: t('libraryLast7'),
+            from: dayKey(weekStart),
+            to: todayKey,
+            title: t('libraryLast7Hint'),
+          },
+        ]
+        const from = String(filter.from ?? '').trim()
+        const to = String(filter.to ?? '').trim()
+        const setDates = (nextFrom, nextTo) => onFilter({ ...filter, from: nextFrom, to: nextTo })
+        const quickDate = range => {
+          const active = from === range.from && to === range.to
+          return h(
+            'button',
+            {
+              key: 'library-date-' + range.key,
+              type: 'button',
+              className: 'dshm-btn',
+              'aria-pressed': active ? 'true' : 'false',
+              title: range.title,
+              onClick: () => setDates(active ? '' : range.from, active ? '' : range.to),
+              style: {
+                ...chip2(active ? 'accent' : 'idle'),
+                cursor: 'pointer',
+                font: 'inherit',
+                fontWeight: active ? 600 : 400,
+              },
+            },
+            range.label,
+          )
+        }
         const dateField = (key, label) =>
           h(
             'label',
-            { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: type2.xs, color: T2.label2 } },
+            {
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                minWidth: 0,
+                maxWidth: '100%',
+                fontSize: type2.xs,
+                color: T2.label2,
+              },
+            },
             label,
             h('input', {
               type: 'date',
+              min: key === 'to' && from ? from : void 0,
+              max: key === 'from' && to ? to : void 0,
+              'aria-invalid': Boolean(from && to && from > to),
               value: filter[key] ?? '',
               'aria-label': label,
               onChange: event => onFilter({ ...filter, [key]: event.target.value }),
-              style: { ...field(), height: 26, fontSize: type2.xs, padding: '0 6px' },
+              style: {
+                ...field(),
+                height: 26,
+                fontSize: type2.xs,
+                padding: '0 6px',
+                flex: '1 1 100px',
+                minWidth: 0,
+                maxWidth: '100%',
+              },
             }),
           )
+        const TAG_FOLD_LIMIT = 8
+        const tagsExpanded = filter.tagsExpanded === true
+        const folded = allTags.length > TAG_FOLD_LIMIT
+        const firstTags = allTags.slice(
+          0,
+          selectedTag && !allTags.slice(0, TAG_FOLD_LIMIT).includes(selectedTag) ? TAG_FOLD_LIMIT - 1 : TAG_FOLD_LIMIT,
+        )
+        const collapsedTags = selectedTag && !firstTags.includes(selectedTag) ? [...firstTags, selectedTag] : firstTags
+        const shownTags = tagsExpanded ? allTags : collapsedTags
+        const hiddenTagCount = allTags.length - collapsedTags.length
+        const tagsId = 'dshm-library-tags'
+        const tagChip = tag => {
+          const active = filter.tag === tag
+          return h(
+            'button',
+            {
+              key: tag,
+              type: 'button',
+              'aria-pressed': active ? 'true' : 'false',
+              title: '#' + tag,
+              onClick: () => onFilter(toggleTag(filter, tag)),
+              className: 'dshm-btn',
+              style: {
+                ...chip2(active ? 'accent' : 'idle'),
+                cursor: 'pointer',
+                font: 'inherit',
+                fontWeight: active ? 600 : 400,
+                minWidth: 0,
+              },
+            },
+            '#' + tag,
+          )
+        }
         return h(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: space2.sm, marginBottom: space2.md } },
+          {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              gap: space2.sm,
+              marginBottom: space2.md,
+              minWidth: 0,
+            },
+          },
           h(
             'div',
-            { style: { display: 'flex', gap: space2.sm, alignItems: 'center', flexWrap: 'wrap' } },
+            { style: { display: 'flex', gap: space2.sm, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 } },
             h('input', {
               type: 'search',
               value: filter.q ?? '',
               placeholder: t('librarySearchPlaceholder'),
               'aria-label': t('librarySearchPlaceholder'),
               onChange: event => onFilter({ ...filter, q: event.target.value }),
-              style: { ...field(), flex: '1 1 180px', height: 30 },
+              style: { ...field(), flex: '1 1 160px', minWidth: 0, height: 30 },
             }),
             h(
               'span',
@@ -4696,7 +6696,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ),
           h(
             'div',
-            { style: { display: 'flex', gap: space2.sm, alignItems: 'center', flexWrap: 'wrap' } },
+            { style: { display: 'flex', gap: space2.sm, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 } },
             h(
               'select',
               {
@@ -4704,40 +6704,90 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 'aria-label': t('libraryProject'),
                 title: t('libraryProject'),
                 onChange: event => onFilter({ ...filter, project: event.target.value }),
-                style: { ...field(), maxWidth: 160 },
+                style: { ...field(), flex: '1 1 140px', minWidth: 0, maxWidth: 180 },
               },
               h('option', { value: '', style: optionStyle2 }, t('libraryProjectAll')),
               (facets?.projects ?? []).map(project =>
                 h('option', { key: project, value: project, style: optionStyle2 }, project),
               ),
             ),
-            dateField('from', t('libraryFrom')),
-            dateField('to', t('libraryTo')),
+            h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  gap: space2.sm,
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  flex: '1 1 280px',
+                  minWidth: 0,
+                },
+              },
+              h(
+                'div',
+                {
+                  role: 'group',
+                  'aria-label': t('libraryQuickDates'),
+                  style: { display: 'flex', gap: space2.sm, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 },
+                },
+                ...quickRanges.map(quickDate),
+              ),
+              dateField('from', t('libraryFrom')),
+              dateField('to', t('libraryTo')),
+              from || to
+                ? actionButton(t('libraryClearDates'), () => setDates('', ''), { key: 'libraryClearDates' })
+                : null,
+            ),
             hasLibraryFilter(filter)
               ? actionButton(t('libraryReset'), () => onFilter({ q: '', project: '', tag: '', from: '', to: '' }), {
                   key: 'libraryReset',
                 })
               : null,
           ),
-          tags.length > 0
+          allTags.length > 0
             ? h(
                 'div',
-                { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
-                h('span', { style: label22() }, t('libraryTags')),
-                ...tags.map(tag =>
-                  h(
-                    'button',
-                    {
-                      key: tag,
-                      type: 'button',
-                      'aria-pressed': filter.tag === tag ? 'true' : 'false',
-                      onClick: () => onFilter(toggleTag(filter, tag)),
-                      className: 'dshm-btn',
-                      style: { ...chip2(filter.tag === tag ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit' },
+                {
+                  style: {
+                    display: 'flex',
+                    gap: 6,
+                    flexWrap: 'wrap',
+                    alignItems: 'flex-start',
+                    minWidth: 0,
+                    maxWidth: '100%',
+                  },
+                },
+                h('span', { style: { ...label22(), paddingTop: 2 } }, t('libraryTags')),
+                h(
+                  'div',
+                  {
+                    id: tagsId,
+                    style: {
+                      display: 'flex',
+                      gap: 6,
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      flex: '1 1 160px',
+                      minWidth: 0,
+                      maxWidth: '100%',
                     },
-                    `#${tag}`,
-                  ),
+                  },
+                  ...shownTags.map(tagChip),
                 ),
+                folded
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dshm-btn',
+                        'aria-expanded': tagsExpanded ? 'true' : 'false',
+                        'aria-controls': tagsId,
+                        onClick: () => onFilter({ ...filter, tagsExpanded: !tagsExpanded }),
+                        style: { ...chip2('idle'), cursor: 'pointer', font: 'inherit' },
+                      },
+                      tagsExpanded ? t('libraryTagsLess') : t('libraryTagsMore', { n: hiddenTagCount }),
+                    )
+                  : null,
               )
             : null,
         )
@@ -4962,22 +7012,28 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             searching,
             count: rows?.length ?? 0,
           }),
-          searchFailed
+          filter.from && filter.to && filter.from > filter.to
             ? h(
                 'div',
-                { role: 'alert', style: { ...label22(), color: T2.error, padding: space2.md, textAlign: 'center' } },
-                t('librarySearchFailed'),
+                { role: 'alert', style: { ...label22(), color: T2.error, padding: space2.md } },
+                t('libraryDateOrder'),
               )
-            : // A search in flight with nothing to show yet is still loading, not "no match".
-              !loaded || (searching && rows.length === 0)
-              ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
-              : rows.length === 0
-                ? h(
-                    'div',
-                    { style: { ...label22(), padding: space2.xl, textAlign: 'center', lineHeight: 1.7 } },
-                    hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
-                  )
-                : rows.map(rowWithEditor),
+            : searchFailed
+              ? h(
+                  'div',
+                  { role: 'alert', style: { ...label22(), color: T2.error, padding: space2.md, textAlign: 'center' } },
+                  t('librarySearchFailed'),
+                )
+              : // A search in flight with nothing to show yet is still loading, not "no match".
+                !loaded || (searching && rows.length === 0)
+                ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center' } }, t('loading'))
+                : rows.length === 0
+                  ? h(
+                      'div',
+                      { style: { ...label22(), padding: space2.xl, textAlign: 'center', lineHeight: 1.7 } },
+                      hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
+                    )
+                  : rows.map(rowWithEditor),
         )
       }
       function MeetingInfoEditor({ t, item, draft, saving, onDraft, onAddTag, onRemoveTag, onSave, onClose }) {
@@ -5134,11 +7190,21 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       const EDITOR_ID = 'dshm-info-editor'
       const tagsPlaceholder = (t, count) => (count === 0 ? t('infoTagsHint') : t('infoTagsAdd'))
-      function SpeakerMenu({ t, menu, speakerIds, lookupSpeakerName, onClose, onAssign, onMerge, onRename }) {
+      function SpeakerMenu({
+        t,
+        menu,
+        speakerIds,
+        speakerNumbers,
+        lookupSpeakerName,
+        onClose,
+        onAssign,
+        onMerge,
+        onRename,
+      }) {
         if (!menu) return null
         const current = menu.key
         const menuSpeakerIds = speakerIds.filter(id => parseSpeakerRef(id).source === menu.source)
-        const labelFor = id => speakerRefLabel(t, id, lookupSpeakerName(id))
+        const labelFor = id => speakerRefLabel(t, id, lookupSpeakerName(id), speakerNumbers)
         const close = onClose
         const menuRow = (label, children) =>
           h(
@@ -5343,13 +7409,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               },
             ),
           )
-          buttons.push(
-            btn(t('copyTranscript'), onCopyTranscript, {
-              key: 'copyTranscript',
-              disabled: captions.length === 0,
-              reason: captions.length === 0 ? t('reasonNoCaptions') : void 0,
-            }),
-          )
+          if (onCopyTranscript)
+            buttons.push(
+              btn(t('copyTranscript'), onCopyTranscript, {
+                key: 'copyTranscript',
+                disabled: captions.length === 0,
+                reason: captions.length === 0 ? t('reasonNoCaptions') : void 0,
+              }),
+            )
         } else if (tab === 'minutes') {
           const generatingMinutes = minutesBusy === true || state.minutesGenerating === true
           buttons.push(
@@ -5460,6 +7527,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               flexWrap: 'wrap',
               padding: `${space2.xs + 2}px ${space2.lg}px`,
               borderBottom: `1px solid ${T2.border1}`,
+              minWidth: 0,
             },
           },
           ...context,
@@ -5467,14 +7535,41 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           // library batch), so it is rendered as a child rather than spread.
           context.length > 0 && actions ? divider() : null,
           actions,
-          h('span', { style: { flex: 1 } }),
-          search,
+          // Search takes the width left over and wraps to its own line rather than
+          // squeezing the actions; the cap keeps a wide pane from stretching it.
+          search
+            ? h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'flex-end',
+                    flex: '1 1 220px',
+                    minWidth: 0,
+                    maxWidth: 420,
+                    marginLeft: 'auto',
+                  },
+                },
+                search,
+              )
+            : null,
         )
       }
       function MeetingSearchBox({ t, search, query, occurrences, safeMatchIndex, onSearch, onStep }) {
         return h(
-          React.Fragment,
-          null,
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space2.xs + 2,
+              flexWrap: 'wrap',
+              flex: '1 1 180px',
+              minWidth: 0,
+              maxWidth: 420,
+            },
+          },
           h('input', {
             type: 'search',
             value: search,
@@ -5489,13 +7584,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               }
               if (event.key === 'Escape') onSearch('')
             },
-            style: { ...field(), width: 200, height: 26 },
+            style: { ...field(), flex: '1 1 120px', width: 'auto', minWidth: 0, height: 26 },
           }),
           query
             ? h(
                 'span',
-                { style: { ...label22(), ...mono2 } },
-                occurrences.length > 0 ? `${safeMatchIndex + 1}/${occurrences.length}` : t('searchNoMatch'),
+                { style: { ...label22(), ...mono2, whiteSpace: 'nowrap', flexShrink: 0 } },
+                occurrences.length > 0 ? safeMatchIndex + 1 + '/' + occurrences.length : t('searchNoMatch'),
               )
             : null,
           query
@@ -5564,6 +7659,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             style: {
               padding: `${space2.md}px ${space2.lg}px 0`,
               borderBottom: `1px solid ${T2.border1}`,
+              minWidth: 0,
             },
           },
           h(
@@ -5572,52 +7668,30 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               style: {
                 display: 'flex',
                 alignItems: 'center',
-                gap: space2.sm,
-                fontSize: type2.xs,
-                color: T2.label2,
-                lineHeight: 1.6,
+                flexWrap: 'wrap',
+                columnGap: space2.sm,
+                rowGap: space2.xs,
+                minWidth: 0,
               },
             },
-            statusDot(recording ? ACCENT2 : statusTone === 'error' ? T2.error : T2.idle, recording),
-            h('span', { style: { color: recording ? COLORS2.accentText : T2.label2 } }, statusText),
-            recording && elapsed != null ? h('span', { style: { ...mono2, color: T2.label } }, elapsed) : null,
-            h('span', { style: { flex: 1 } }),
-            // The refined-text switch exists only once there is refined text to show.
-            hasRefined
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    'aria-pressed': showRefined ? 'true' : 'false',
-                    title: t('showRefined'),
-                    onClick: () => onSetShowRefined(!showRefined),
-                    className: 'dshm-btn',
-                    style: {
-                      ...chip2(showRefined ? 'accent' : 'idle'),
-                      cursor: 'pointer',
-                      font: 'inherit',
-                      height: 22,
-                    },
-                  },
-                  t('showRefined'),
-                )
-              : null,
             h(
-              'button',
+              'div',
               {
-                type: 'button',
-                ref: settingsButtonRef,
-                className: 'dshm-btn',
-                title: t('settings'),
-                onClick: onOpenSettings,
-                style: textButton2(),
+                style: {
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: space2.sm,
+                  flex: '0 1 auto',
+                  minWidth: 0,
+                  fontSize: type2.xs,
+                  color: T2.label2,
+                  lineHeight: 1.6,
+                },
               },
-              t('settings'),
+              statusDot(recording ? ACCENT : statusTone === 'error' ? T2.error : T2.idle, recording),
+              h('span', { style: { color: recording ? COLORS2.accentText : T2.label2 } }, statusText),
+              recording && elapsed != null ? h('span', { style: { ...mono2, color: T2.label } }, elapsed) : null,
             ),
-          ),
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'flex-start', gap: space2.md, marginTop: space2.xs } },
             h(
               'h2',
               {
@@ -5625,7 +7699,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 style: {
                   display: 'block',
                   margin: 0,
-                  flex: 1,
+                  flex: '1 1 140px',
                   minWidth: 0,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -5635,116 +7709,208 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               },
               title,
             ),
-            // An imported recording goes through the same pipeline as the microphone;
-            // while one streams in, the masthead says so instead of offering Start.
-            importProgress
-              ? h(
-                  'span',
-                  { style: { ...label22(), marginRight: space2.sm } },
-                  t('importing', {
-                    index: importProgress.index ?? 1,
-                    count: importProgress.count ?? 1,
-                    name: importProgress.name,
-                    pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
-                  }),
-                )
-              : recording
-                ? null
-                : h(
-                    'label',
+            h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-end',
+                  gap: space2.xs,
+                  flexWrap: 'wrap',
+                  flex: '0 1 auto',
+                  minWidth: 0,
+                  maxWidth: '100%',
+                  marginLeft: 'auto',
+                },
+              },
+              // The refined-text switch exists only once there is refined text to show.
+              hasRefined
+                ? h(
+                    'button',
                     {
+                      type: 'button',
+                      'aria-pressed': showRefined ? 'true' : 'false',
+                      title: t('showRefined'),
+                      onClick: () => onSetShowRefined(!showRefined),
                       className: 'dshm-btn',
-                      title: t('importHint'),
                       style: {
-                        ...btnSecondary2(),
-                        height: 32,
-                        display: 'inline-flex',
-                        alignItems: 'center',
+                        ...chip2(showRefined ? 'accent' : 'idle'),
                         cursor: 'pointer',
-                        marginRight: space2.sm,
+                        font: 'inherit',
+                        height: 22,
+                        flexShrink: 0,
                       },
                     },
-                    t('importAudio'),
-                    h('input', {
-                      type: 'file',
-                      multiple: true,
-                      accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
-                      style: { display: 'none' },
-                      'aria-label': t('importAudio'),
-                      onChange: event => {
-                        const files = event.target.files ? Array.from(event.target.files) : []
-                        event.target.value = ''
-                        if (files.length > 0 && onImport) void onImport(files)
-                      },
+                    t('showRefined'),
+                  )
+                : null,
+              // An imported recording goes through the same pipeline as the microphone;
+              // while one streams in, the masthead says so instead of offering Start.
+              importProgress
+                ? h(
+                    'span',
+                    { style: { ...label22(), minWidth: 0, overflowWrap: 'anywhere' } },
+                    t('importing', {
+                      index: importProgress.index ?? 1,
+                      count: importProgress.count ?? 1,
+                      name: importProgress.name,
+                      pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
                     }),
-                  ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                title: reason ?? void 0,
-                'aria-disabled': blocked ? 'true' : void 0,
-                'aria-describedby': reasonId,
-                onClick: blocked
-                  ? reason && onBlocked
-                    ? () => onBlocked(reason)
-                    : void 0
-                  : recording
-                    ? onStop
-                    : onStart,
-                style: recording
-                  ? { ...btnSecondary2(), height: 32, borderColor: COLORS2.accentLine, color: COLORS2.accentText }
-                  : { ...btnPrimary2(), height: 32 },
-              },
-              // Start carries a filled dot; Stop an outlined one with the accent dot inside.
-              h('span', {
-                'aria-hidden': true,
-                style: {
-                  width: 8,
-                  height: 8,
-                  borderRadius: 4,
-                  boxSizing: 'border-box',
-                  background: recording ? ACCENT2 : 'currentColor',
+                  )
+                : recording
+                  ? null
+                  : h(
+                      'label',
+                      {
+                        className: 'dshm-btn',
+                        title: t('importHint'),
+                        style: {
+                          ...btnSecondary2(),
+                          height: 32,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                        },
+                      },
+                      t('importAudio'),
+                      h('input', {
+                        type: 'file',
+                        multiple: true,
+                        accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
+                        style: { display: 'none' },
+                        'aria-label': t('importAudio'),
+                        onChange: event => {
+                          const files = event.target.files ? Array.from(event.target.files) : []
+                          event.target.value = ''
+                          if (files.length > 0 && onImport) void onImport(files)
+                        },
+                      }),
+                    ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  title: reason ?? void 0,
+                  'aria-disabled': blocked ? 'true' : void 0,
+                  'aria-describedby': reasonId,
+                  onClick: blocked
+                    ? reason && onBlocked
+                      ? () => onBlocked(reason)
+                      : void 0
+                    : recording
+                      ? onStop
+                      : onStart,
+                  style: {
+                    ...(recording
+                      ? { ...btnSecondary2(), height: 32, borderColor: COLORS2.accentLine, color: COLORS2.accentText }
+                      : { ...btnPrimary2(), height: 32 }),
+                    flexShrink: 0,
+                  },
                 },
-              }),
-              t(recording ? 'stop' : 'start'),
-              reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
-            ),
-          ),
-          h(
-            'div',
-            { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: space2.xs } },
-            titleNote ? mastheadChip(titleNote) : null,
-            ...(tracks || []).map(track =>
-              mastheadChip(
-                t(track === 'mic' ? 'sourceMic' : 'audioSystem'),
-                t(track === 'mic' ? 'trackMicTitle' : 'trackSystemTitle'),
+                // Start carries a filled dot; Stop an outlined one with the accent dot inside.
+                h('span', {
+                  'aria-hidden': true,
+                  style: {
+                    width: 8,
+                    height: 8,
+                    borderRadius: 4,
+                    boxSizing: 'border-box',
+                    background: recording ? ACCENT : 'currentColor',
+                  },
+                }),
+                t(recording ? 'stop' : 'start'),
+                reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  ref: settingsButtonRef,
+                  className: 'dshm-btn',
+                  title: t('settings'),
+                  onClick: onOpenSettings,
+                  style: { ...textButton2(), flexShrink: 0 },
+                },
+                t('settings'),
               ),
             ),
-            mastheadChip(t('segments', { n: captionCount })),
-            engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
           ),
           h(
             'div',
             {
-              role: 'tablist',
-              'aria-label': t('meetingTitle'),
-              onKeyDown: tablistKeys(PAGE_TABS, onSelectTab),
-              style: { display: 'flex', marginTop: space2.sm },
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                columnGap: space2.sm,
+                rowGap: space2.xs,
+                marginTop: space2.xs,
+                minWidth: 0,
+              },
             },
-            ...tabs.map(value =>
-              pageTabButton({
-                label: t(split && value === 'transcript' ? 'tabMeeting' : value),
-                value,
-                active: tab === value,
-                onSelect: onSelectTab,
-              }),
+            h(
+              'div',
+              {
+                role: 'tablist',
+                'aria-label': t('meetingTitle'),
+                onKeyDown: tablistKeys(tabs, onSelectTab),
+                style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', minWidth: 0 },
+              },
+              ...tabs.map(value =>
+                pageTabButton({
+                  label: t(split && value === 'transcript' ? 'tabMeeting' : value),
+                  value,
+                  active: tab === value,
+                  onSelect: onSelectTab,
+                }),
+              ),
+            ),
+            h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'flex-end',
+                  minWidth: 0,
+                  marginLeft: 'auto',
+                },
+              },
+              titleNote ? mastheadChip(titleNote) : null,
+              ...(tracks || []).map(track =>
+                mastheadChip(
+                  t(track === 'mic' ? 'sourceMic' : 'audioSystem'),
+                  t(track === 'mic' ? 'trackMicTitle' : 'trackSystemTitle'),
+                ),
+              ),
+              mastheadChip(t('segments', { n: captionCount })),
+              engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
             ),
           ),
         )
       }
       function PageFooter({ t, state, settings }) {
+        const status = state.overlay?.status
+        const enabled = settings?.overlayEnabled !== false
+        const problem = status === 'failed' || status === 'unavailable'
+        const overlayKey = !enabled
+          ? 'overlayOff'
+          : status === 'unavailable'
+            ? 'overlayUnavailable'
+            : status === 'failed'
+              ? 'overlayFailed'
+              : status === 'starting'
+                ? 'overlayStarting'
+                : status === 'running'
+                  ? 'overlayRunning'
+                  : state.status === 'recording'
+                    ? 'overlayStarting'
+                    : 'overlayStandby'
         return h(
           'div',
           {
@@ -5769,8 +7935,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             : null,
           h(
             'span',
-            { style: { marginLeft: 'auto' } },
-            t(settings?.overlayEnabled === false ? 'overlayOff' : 'overlayOn'),
+            {
+              role: 'status',
+              title: state.overlay?.reason,
+              style: { marginLeft: 'auto', color: problem && settings?.overlayEnabled !== false ? T2.error : void 0 },
+            },
+            t(overlayKey),
           ),
         )
       }
@@ -5789,6 +7959,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         nameBook,
         onRemoveName,
         speakerIds,
+        speakerNumbers,
         lookupSpeakerName,
         speakerCountText,
         onMergeSpeaker,
@@ -5796,6 +7967,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         voiceprintProfiles,
         modelInstalled,
         recognitionTest,
+        recognitionCatalog,
         onTestRecognition,
       }) {
         const tabs = SETTINGS_TABS.map(id => [id, t(`tab${id[0].toUpperCase()}${id.slice(1)}`)])
@@ -5902,6 +8074,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     state,
                     onPatch,
                     recognitionTest,
+                    recognitionCatalog,
                     onTestRecognition,
                     targets,
                     onToggleTarget,
@@ -5911,7 +8084,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 ? h(
                     React.Fragment,
                     null,
-                    h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+                    h(SettingsRecognition, {
+                      t,
+                      settings,
+                      state,
+                      onPatch,
+                      recognitionTest,
+                      recognitionCatalog,
+                      onTestRecognition,
+                    }),
                     // The second half of the engine page lives only here.
                     h(SettingsRecognitionMore, { t, settings, onPatch }),
                   )
@@ -5934,6 +8115,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                     nameBook,
                     onRemoveName,
                     speakerIds,
+                    speakerNumbers,
                     lookupSpeakerName,
                     speakerCountText,
                     onMergeSpeaker,
@@ -5945,40 +8127,41 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ),
         )
       }
-      const radioRow = (name, value, checked, label, note, onPick) =>
-        h(
-          'label',
-          {
-            key: value,
-            style: {
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: space2.sm,
-              marginBottom: space2.sm,
-              padding: `${space2.sm}px ${space2.md}px`,
-              cursor: 'pointer',
-              borderRadius: radius2.sm,
-              border: `1px solid ${checked ? COLORS2.accentLine : T2.border1}`,
-              background: checked ? COLORS2.accentTint : 'transparent',
-            },
-          },
-          h('input', {
-            type: 'radio',
-            name,
-            value,
-            checked,
-            onChange: () => onPick(value),
-            style: { marginTop: 3, accentColor: T2.brand },
-          }),
-          h(
-            'span',
-            { style: { minWidth: 0 } },
-            h('span', { style: { display: 'block', color: T2.label } }, label),
-            note ? h('span', { style: { display: 'block', ...label22() } }, note) : null,
-          ),
-        )
-      function SettingsRecognition({ t, settings, state, onPatch, recognitionTest, onTestRecognition }) {
+      function SettingsRecognition({
+        t,
+        settings,
+        state,
+        onPatch,
+        recognitionTest,
+        recognitionCatalog,
+        onTestRecognition,
+      }) {
         const engine = settings.asrEngine === 'openai-http' ? 'openai-http' : 'sensevoice'
+        const remoteReady = /^https?:\/\//i.test(String(settings.asrBaseUrl ?? '').trim())
+        const discovered = []
+        const seenModels = /* @__PURE__ */ new Set()
+        for (const model of Array.isArray(recognitionCatalog?.models) ? recognitionCatalog.models : []) {
+          const id = String(model?.id ?? model?.model ?? '').trim()
+          if (!id || seenModels.has(id)) continue
+          seenModels.add(id)
+          discovered.push({ id, kind: String(model?.model_type ?? '').toLowerCase() })
+        }
+        discovered.sort(
+          (a, b) =>
+            Number(/asr|whisper|stt|speech/i.test(b.id) || b.kind === 'audio_stt') -
+            Number(/asr|whisper|stt|speech/i.test(a.id) || a.kind === 'audio_stt'),
+        )
+        if (remoteReady && !seenModels.has('')) {
+          discovered.unshift({ id: '', kind: 'auto' })
+          seenModels.add('')
+        }
+        if (settings.asrModel && !seenModels.has(settings.asrModel)) {
+          discovered.unshift({ id: settings.asrModel, kind: 'configured' })
+          seenModels.add(settings.asrModel)
+        }
+        const localOption = 'local:sensevoice'
+        const remoteValue = id => 'remote:' + id
+        const selectedRecognition = engine === 'openai-http' ? remoteValue(settings.asrModel ?? '') : localOption
         const status = state.recognition
         const statusText = status
           ? status.ready
@@ -5990,6 +8173,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 : t('reasonNoCoreModel')
           : null
         const test = recognitionTest?.result ?? null
+        for (const model of test?.ok && Array.isArray(test.models) ? test.models : []) {
+          const id = String(model?.id ?? '').trim()
+          if (!id || seenModels.has(id)) continue
+          discovered.push({ id, kind: String(model?.model_type ?? '').toLowerCase() })
+          seenModels.add(id)
+        }
         const testing = recognitionTest?.testing === true
         const fieldValue = (id, fallback2) => {
           const node = typeof document !== 'undefined' ? document.getElementById(id) : null
@@ -6000,21 +8189,43 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           React.Fragment,
           null,
           section(t('engineSection')),
-          radioRow(
-            'asrEngine',
-            'sensevoice',
-            engine === 'sensevoice',
-            t('engineLocal'),
-            t('engineLocalHint'),
-            value => void onPatch({ asrEngine: value }),
-          ),
-          radioRow(
-            'asrEngine',
-            'openai-http',
-            engine === 'openai-http',
-            t('engineHttp'),
-            t('engineHttpHint'),
-            value => void onPatch({ asrEngine: value }),
+          settingRow(
+            t('quickModelLabel'),
+            h(
+              'select',
+              {
+                id: 'dshm-asr-model-picker',
+                value: selectedRecognition,
+                'aria-label': t('quickModelLabel'),
+                title: t('quickModelHint'),
+                onChange: event => {
+                  const next = event.target.value
+                  if (next === localOption) void onPatch({ asrEngine: 'sensevoice' })
+                  else if (next.startsWith('remote:') && remoteReady)
+                    void onPatch({ asrEngine: 'openai-http', asrModel: next.slice('remote:'.length) })
+                },
+                style: { ...field(), width: '100%', maxWidth: 440 },
+              },
+              h('option', { value: localOption, style: optionStyle2 }, t('engineLocal')),
+              ...(remoteReady || engine === 'openai-http'
+                ? (remoteReady ? discovered : [{ id: settings.asrModel ?? '', kind: 'configured' }]).map(model =>
+                    h(
+                      'option',
+                      { key: remoteValue(model.id), value: remoteValue(model.id), style: optionStyle2 },
+                      model.id
+                        ? model.id +
+                            (model.kind &&
+                            model.kind !== 'configured' &&
+                            model.kind !== 'audio_stt' &&
+                            !/asr|whisper|stt|speech/i.test(model.id)
+                              ? ` · ${model.kind}`
+                              : '')
+                        : t('engineModelAuto'),
+                    ),
+                  )
+                : []),
+            ),
+            { hint: t('quickModelHint') },
           ),
           statusText
             ? h(
@@ -6030,135 +8241,154 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 t('recognitionStatus', { status: statusText }),
               )
             : null,
-          engine === 'openai-http'
-            ? h(
-                React.Fragment,
-                null,
-                settingRow(
-                  t('engineBaseUrl'),
-                  h('input', {
-                    id: 'dshm-asr-base-url',
-                    type: 'url',
-                    defaultValue: settings.asrBaseUrl ?? '',
-                    placeholder: 'http://127.0.0.1:8000',
-                    'aria-label': t('engineBaseUrl'),
-                    spellCheck: false,
-                    onBlur: event => void onPatch({ asrBaseUrl: event.target.value.trim() }),
-                    style: { ...field(), width: '100%', color: T2.label },
-                  }),
-                  { hint: t('engineBaseUrlHint') },
-                ),
-                settingRow(
-                  t('engineModel'),
-                  h('input', {
-                    id: 'dshm-asr-model',
-                    type: 'text',
-                    defaultValue: settings.asrModel ?? '',
-                    placeholder: t('engineModelPlaceholder'),
-                    'aria-label': t('engineModel'),
-                    spellCheck: false,
-                    onBlur: event => void onPatch({ asrModel: event.target.value.trim() }),
-                    style: { ...field(), width: '100%', color: T2.label },
-                  }),
-                ),
-                settingRow(
-                  t('engineTimeout'),
-                  numberInput(
-                    settings.asrTimeoutSeconds ?? 60,
-                    5,
-                    5,
-                    600,
-                    value => void onPatch({ asrTimeoutSeconds: value }),
-                  ),
-                  { hint: t('engineTimeoutHint') },
-                ),
-                h(
+          h(
+            React.Fragment,
+            null,
+            h(
+              'div',
+              { style: { margin: `${space2.md}px 0 ${space2.xs}px`, fontWeight: 600, color: T2.label } },
+              t('engineHttp'),
+            ),
+            h('div', { style: { ...label22(), marginBottom: space2.sm } }, t('engineHttpHint')),
+            settingRow(
+              t('engineBaseUrl'),
+              h('input', {
+                id: 'dshm-asr-base-url',
+                type: 'url',
+                defaultValue: settings.asrBaseUrl ?? '',
+                placeholder: 'http://127.0.0.1:8000',
+                'aria-label': t('engineBaseUrl'),
+                spellCheck: false,
+                onBlur: event => void onPatch({ asrBaseUrl: event.target.value.trim() }),
+                style: { ...field(), width: '100%', color: T2.label },
+              }),
+              { hint: t('engineBaseUrlHint') },
+            ),
+            settingRow(
+              t('engineModel'),
+              h('input', {
+                key: 'dshm-asr-model-' + (settings.asrModel ?? ''),
+                id: 'dshm-asr-model',
+                list: 'dshm-asr-model-options',
+                type: 'text',
+                defaultValue: settings.asrModel ?? '',
+                placeholder: t('engineModelPlaceholder'),
+                'aria-label': t('engineModel'),
+                spellCheck: false,
+                onBlur: event => {
+                  const asrModel = event.target.value.trim()
+                  void onPatch({ asrModel, ...(asrModel ? { asrEngine: 'openai-http' } : {}) })
+                },
+                onKeyDown: event => {
+                  if (event.key !== 'Enter') return
+                  const node = event.currentTarget
+                  if (node && typeof node.blur === 'function') node.blur()
+                },
+                style: { ...field(), width: '100%', color: T2.label },
+              }),
+            ),
+            h(
+              'datalist',
+              { id: 'dshm-asr-model-options' },
+              ...discovered.map(model => h('option', { key: model.id, value: model.id })),
+            ),
+            settingRow(
+              t('engineTimeout'),
+              numberInput(
+                settings.asrTimeoutSeconds ?? 60,
+                5,
+                5,
+                600,
+                value => void onPatch({ asrTimeoutSeconds: value }),
+              ),
+              { hint: t('engineTimeoutHint') },
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: space2.sm, marginBottom: space2.xs } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  'aria-disabled': testing ? 'true' : void 0,
+                  onClick: testing
+                    ? void 0
+                    : () =>
+                        onTestRecognition(
+                          fieldValue('dshm-asr-base-url', settings.asrBaseUrl),
+                          fieldValue('dshm-asr-model', settings.asrModel),
+                        ),
+                  style: { ...btnSecondary2(), ...(testing ? disabledStyle2 : {}) },
+                },
+                testing ? t('testing') : t('testConnection'),
+              ),
+            ),
+            test
+              ? h(
                   'div',
-                  { style: { display: 'flex', alignItems: 'center', gap: space2.sm, marginBottom: space2.xs } },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dshm-btn',
-                      'aria-disabled': testing ? 'true' : void 0,
-                      onClick: testing
-                        ? void 0
-                        : () =>
-                            onTestRecognition(
-                              fieldValue('dshm-asr-base-url', settings.asrBaseUrl),
-                              fieldValue('dshm-asr-model', settings.asrModel),
-                            ),
-                      style: { ...btnSecondary2(), ...(testing ? disabledStyle2 : {}) },
+                  {
+                    role: 'status',
+                    'aria-live': 'polite',
+                    style: {
+                      ...card2(),
+                      marginTop: space2.xs,
+                      marginBottom: space2.md,
+                      fontSize: type2.xs,
+                      lineHeight: 1.6,
+                      borderColor: test.ok ? COLORS2.verifiedBorder : COLORS2.annotationBorder,
                     },
-                    testing ? t('testing') : t('testConnection'),
-                  ),
-                ),
-                test
-                  ? h(
-                      'div',
-                      {
-                        role: 'status',
-                        'aria-live': 'polite',
-                        style: {
-                          ...card2(),
-                          marginTop: space2.xs,
-                          marginBottom: space2.md,
-                          fontSize: type2.xs,
-                          lineHeight: 1.6,
-                          borderColor: test.ok ? COLORS2.verifiedBorder : COLORS2.annotationBorder,
-                        },
-                      },
-                      test.ok
-                        ? h(
-                            React.Fragment,
-                            null,
-                            h(
+                  },
+                  test.ok
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h(
+                          'div',
+                          { style: { color: T2.success, fontWeight: 600 } },
+                          test.picked
+                            ? t('testOk', { ms: test.ms, model: test.picked })
+                            : t('testOkNoPick', { ms: test.ms }),
+                        ),
+                        // The server's catalogue as chips; the one that would be picked is accented.
+                        (test.models ?? []).length > 0
+                          ? h(
                               'div',
-                              { style: { color: T2.success, fontWeight: 600 } },
-                              test.picked
-                                ? t('testOk', { ms: test.ms, model: test.picked })
-                                : t('testOkNoPick', { ms: test.ms }),
-                            ),
-                            // The server's catalogue as chips; the one that would be picked is accented.
-                            (test.models ?? []).length > 0
-                              ? h(
-                                  'div',
-                                  { style: { marginTop: space2.xs } },
-                                  h('div', { style: label22() }, t('testModels')),
+                              { style: { marginTop: space2.xs } },
+                              h('div', { style: label22() }, t('testModels')),
+                              h(
+                                'div',
+                                { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
+                                ...test.models.map(model =>
                                   h(
-                                    'div',
-                                    { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
-                                    ...test.models.map(model =>
-                                      h(
-                                        'span',
-                                        {
-                                          key: model.id,
-                                          title: model.model_type || void 0,
-                                          'data-picked': model.id === test.picked ? 'true' : void 0,
-                                          style: chip2(model.id === test.picked ? 'accent' : 'idle'),
-                                        },
-                                        model.id,
-                                      ),
-                                    ),
+                                    'span',
+                                    {
+                                      key: model.id,
+                                      title: model.model_type || void 0,
+                                      'data-picked': model.id === test.picked ? 'true' : void 0,
+                                      style: chip2(model.id === test.picked ? 'accent' : 'idle'),
+                                    },
+                                    model.id,
                                   ),
-                                )
-                              : null,
-                          )
-                        : h(
-                            React.Fragment,
-                            null,
-                            h('div', { style: { color: T2.error, fontWeight: 600 } }, t('testFailed')),
-                            // The raw error stays visible: it is what the server actually said.
-                            h(
-                              'div',
-                              { style: { ...label22(), ...mono2, marginTop: 2, wordBreak: 'break-word' } },
-                              test.error,
-                            ),
-                          ),
-                    )
-                  : null,
-              )
-            : null,
+                                ),
+                              ),
+                            )
+                          : null,
+                      )
+                    : h(
+                        React.Fragment,
+                        null,
+                        h('div', { style: { color: T2.error, fontWeight: 600 } }, t('testFailed')),
+                        // The raw error stays visible: it is what the server actually said.
+                        h(
+                          'div',
+                          { style: { ...label22(), ...mono2, marginTop: 2, wordBreak: 'break-word' } },
+                          test.error,
+                        ),
+                      ),
+                )
+              : null,
+          ),
         )
       }
       function SettingsRecognitionMore({ t, settings, onPatch }) {
@@ -6350,6 +8580,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         state,
         onPatch,
         recognitionTest,
+        recognitionCatalog,
         onTestRecognition,
         targets,
         onToggleTarget,
@@ -6364,7 +8595,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           React.Fragment,
           null,
           h(SettingsSources, { t, settings, state, onPatch }),
-          h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+          h(SettingsRecognition, {
+            t,
+            settings,
+            state,
+            onPatch,
+            recognitionTest,
+            recognitionCatalog,
+            onTestRecognition,
+          }),
           settingRow(
             t('meetingLanguage'),
             h(
@@ -6396,6 +8635,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               )
             : null,
           section(t('translateSection')),
+          toggleRow(
+            t('translateEnabled'),
+            targets.length > 0,
+            value => {
+              void onPatch({ translateTo: value ? nextTranslationTargets(settings, state) : [] })
+            },
+            { margin: `${space2.sm}px 0` },
+          ),
+          h('div', { style: { ...label22(), marginBottom: space2.sm } }, t('translateToggleHint')),
           h(
             'div',
             { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: `${space2.sm}px 0` } },
@@ -6562,6 +8810,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           React.Fragment,
           null,
           section(t('translateTargets')),
+          toggleRow(
+            t('translateEnabled'),
+            targets.length > 0,
+            value => {
+              void onPatch({ translateTo: value ? nextTranslationTargets(settings, state) : [] })
+            },
+            { margin: `${space2.sm}px 0` },
+          ),
+          h('div', { style: { ...label22(), marginBottom: space2.sm } }, t('translateToggleHint')),
           h(
             'div',
             { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: space2.sm } },
@@ -6831,6 +9088,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         nameBook,
         onRemoveName,
         speakerIds,
+        speakerNumbers,
         lookupSpeakerName,
         speakerCountText,
         onMergeSpeaker,
@@ -6922,7 +9180,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   h(
                     'span',
                     { style: { minWidth: 120, color: T2.label } },
-                    speakerRefLabel(t, speaker, lookupSpeakerName(speaker)),
+                    speakerRefLabel(t, speaker, lookupSpeakerName(speaker), speakerNumbers),
                   ),
                   h('span', { style: { ...label22(), ...mono2 } }, speakerCountText(speaker)),
                   h('span', { style: { flex: 1 } }),
@@ -6948,7 +9206,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         {
                           value: '',
                           'aria-label': t('speakerMerge', {
-                            name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker)),
+                            name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker), speakerNumbers),
                           }),
                           onChange: event => {
                             if (event.target.value) void onMergeSpeaker(speaker, event.target.value)
@@ -6958,7 +9216,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         h(
                           'option',
                           { value: '', style: optionStyle2 },
-                          t('speakerMerge', { name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker)) }),
+                          t('speakerMerge', {
+                            name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker), speakerNumbers),
+                          }),
                         ),
                         speakerIds
                           .filter(
@@ -6969,7 +9229,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                             h(
                               'option',
                               { key: other, value: other, style: optionStyle2 },
-                              speakerRefLabel(t, other, lookupSpeakerName(other)),
+                              speakerRefLabel(t, other, lookupSpeakerName(other), speakerNumbers),
                             ),
                           ),
                       )
@@ -7064,6 +9324,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               throw Object.assign(new Error(reasonText(t, detail)), { detail })
             }
             setSettings(await response.json())
+            engineRefreshSoon()
             return true
           } catch (error) {
             const rollback = {}
@@ -7118,6 +9379,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 info: summary.info ?? {},
                 title: summary.title ?? null,
                 startedAt: summary.startedAt ?? null,
+                durationSeconds: summary.durationSeconds ?? null,
                 tracks: Array.isArray(summary.tracks) ? summary.tracks : [],
                 // A re-cut knows the original it came from; an original knows the
                 // re-cut inside its directory, if one exists.
@@ -7375,6 +9637,37 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           })
         }
         return { ...state, run }
+      }
+      function useRecognitionCatalog(baseUrl) {
+        const url = typeof baseUrl === 'string' ? baseUrl.trim() : ''
+        const [catalog, setCatalog] = React.useState({ url: '', loading: false, models: [], error: null })
+        React.useEffect(() => {
+          if (!/^https?:\/\//i.test(url)) {
+            setCatalog({ url, loading: false, models: [], error: null })
+            return void 0
+          }
+          let live = true
+          setCatalog({ url, loading: true, models: [], error: null })
+          void testRecognition({ baseUrl: url, model: '' })
+            .then(response => {
+              if (!live) return
+              const data = response.ok && response.data && typeof response.data === 'object' ? response.data : {}
+              const ok = response.ok && data.ok !== false
+              setCatalog({
+                url,
+                loading: false,
+                models: ok && Array.isArray(data.models) ? data.models : [],
+                error: ok ? null : data.error || `HTTP ${response.status}`,
+              })
+            })
+            .catch(error => {
+              if (live) setCatalog({ url, loading: false, models: [], error: String(error?.message || error) })
+            })
+          return () => {
+            live = false
+          }
+        }, [url])
+        return catalog
       }
       function useClock(active) {
         const [now, setNow] = React.useState(() => Date.now())
@@ -7847,15 +10140,71 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }
         return { retryTranslations, refineNow, startRetranslate, cancelRetranslate, recutNow, recutting }
       }
-      function useTranscriptView(t, tab, state, viewing, captions, setTab, rateRef) {
+      function useTranscriptView(t, tab, state, viewing, captions, setTab, notices) {
         const [search, setSearch] = React.useState('')
         const [matchIndex, setMatchIndex] = React.useState(0)
         const [highlight, setHighlight] = React.useState(null)
         const [showRefined, setShowRefined] = React.useState(false)
         const [openRefined, setOpenRefined] = React.useState({})
-        const [playingId, setPlayingId] = React.useState(null)
-        const audioRef = React.useRef(null)
+        const id = viewing ? viewing.id : meetingKeyOf(state.dir)
+        const [playback, setPlayback] = React.useState({ active: false, playingId: null, rate: 1 })
+        const [previewTime, setPreviewTime] = React.useState(null)
+        const [playbackAway, setPlaybackAway] = React.useState(false)
+        const [seekTick, setSeekTick] = React.useState(0)
+        const transport = React.useRef(null)
+        const captionsRef = React.useRef(captions)
+        captionsRef.current = captions
+        if (!transport.current) {
+          transport.current = createPlayback(
+            engineRequest,
+            setPlayback,
+            detail => {
+              notices.push(eventNotice('playbackError', t('playbackFailed', { reason: detail }), 'error'))
+            },
+            void 0,
+            () => captionsRef.current,
+          )
+        }
+        const audio = transport.current
+        const activeId = previewTime == null ? (playback.playingId ?? null) : captionAtTime(captions, previewTime)
+        const start = (caption, options = {}) => {
+          notices.clear('playbackError')
+          setPreviewTime(null)
+          setPlaybackAway(false)
+          if (caption && playback.active && activeId === caption.id) {
+            audio.stop(true)
+            return
+          }
+          void audio.start(id, caption, captions, { ...options, restart: Boolean(caption) })
+        }
+        const playCaptionText = caption => start(caption, { continuing: true })
+        const seekTo = seconds => {
+          notices.clear('playbackError')
+          setPreviewTime(null)
+          setPlaybackAway(false)
+          setSeekTick(tick => tick + 1)
+          void audio.seek(id, seconds, captions)
+        }
+        const player = {
+          ...playback,
+          available: Boolean(id),
+          toggle: () => start(null),
+          seek: seekTo,
+          preview: seconds => {
+            setPreviewTime(seconds == null ? null : Math.max(0, seconds))
+            if (seconds != null) setPlaybackAway(false)
+          },
+          setRate: audio.setRate,
+          cycleRate: audio.cycleRate,
+          position: audio.position,
+        }
         const jumpTimers = React.useRef([])
+        const autoScrollUntil = React.useRef(0)
+        const scrollTranscriptTo = node => {
+          if (!node || typeof node.scrollIntoView !== 'function') return
+          autoScrollUntil.current = Date.now() + 900
+          node.scrollIntoView(scrollOptions('center'))
+        }
         const query = search.trim().toLowerCase()
         const occurrences = []
         if (query) {
@@ -7871,77 +10220,22 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const safeMatchIndex = occurrences.length > 0 ? Math.min(matchIndex, occurrences.length - 1) : 0
         const currentMatchId = occurrences.length > 0 ? occurrences[safeMatchIndex].id : null
         const showSearch = tab === 'transcript' && captions.length > 0
-        const clipMeetingId = () => {
-          if (viewing) return viewing.id
-          if (!state.dir) return null
-          return String(state.dir).split(/[\\/]/).pop() || null
-        }
-        const stopPlayback = () => {
-          const audio = audioRef.current
-          if (audio) {
-            audio.onended = null
-            audio.onerror = null
-            try {
-              audio.pause()
-            } catch {}
-            audio.removeAttribute?.('src')
-            try {
-              audio.load()
-            } catch {}
-          }
-          audioRef.current = null
-          setPlayingId(null)
-        }
-        const playCaption = React.useCallback(
-          async caption => {
-            if (playingId === caption.id) {
-              stopPlayback()
-              return
-            }
-            const id = clipMeetingId()
-            if (!id) return
-            stopPlayback()
-            const token = await getEngineToken()
-            const url =
-              `${HTTP_ORIGIN}/meetings/${encodeURIComponent(id)}/clip?t0=${encodeURIComponent(caption.t0)}&t1=${encodeURIComponent(caption.t1)}` +
-              (sourceOfCaption(caption) ? `&source=${encodeURIComponent(sourceOfCaption(caption))}` : '') +
-              `&token=${encodeURIComponent(token)}`
-            const audio = new Audio(url)
-            audioRef.current = audio
-            const rate = Number(rateRef && rateRef.current)
-            if (rate > 0) audio.playbackRate = rate
-            audio.onended = () => {
-              if (audioRef.current === audio) {
-                audioRef.current = null
-                setPlayingId(null)
-              }
-            }
-            audio.onerror = () => {
-              if (audioRef.current === audio) {
-                audioRef.current = null
-                setPlayingId(null)
-              }
-            }
-            setPlayingId(caption.id)
-            const started = audio.play()
-            if (started && typeof started.catch === 'function') {
-              started.catch(() => {
-                if (audioRef.current === audio) {
-                  audioRef.current = null
-                  setPlayingId(null)
-                }
-              })
-            }
-          },
-          [playingId, viewing, state.dir, rateRef],
-        )
         const jump = segmentId => {
+          const caption = captions.find(item => String(item.id) === String(segmentId))
           setTab('transcript')
           setHighlight(segmentId)
+          if (caption) {
+            if (playback.active && activeId === caption.id) {
+              setPlaybackAway(false)
+              scrollTranscriptTo(document.getElementById(domKey('mtg', caption.id)))
+            } else {
+              playCaptionText(caption)
+            }
+          }
           jumpTimers.current.push(
             setTimeout(() => {
               const node = document.getElementById(domKey('mtg', segmentId))
-              if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
+              scrollTranscriptTo(node)
             }, 60),
             setTimeout(() => setHighlight(null), 2200),
           )
@@ -7955,24 +10249,19 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           setMatchIndex(0)
         }
         const toggleRefined = React.useCallback(
-          id => setOpenRefined(previous => ({ ...previous, [id]: !previous[id] })),
+          id2 => setOpenRefined(previous => ({ ...previous, [id2]: !previous[id2] })),
           [],
         )
         const copyTranscript = () =>
           void writeClipboard(captions.map(c => `[${fmtTime(c.t0)}] ${displayText(c)}`).join('\n'))
         React.useEffect(() => {
           setOpenRefined({})
-          stopPlayback()
-          return () => {
-            const audio = audioRef.current
-            if (audio) {
-              try {
-                audio.pause()
-              } catch {}
-            }
-            audioRef.current = null
-          }
-        }, [viewing && viewing.id, state.dir])
+          audio.stop()
+          return () => audio.stop(true, true)
+        }, [audio, id])
+        React.useEffect(() => {
+          if (tab !== 'transcript') audio.stop()
+        }, [audio, tab])
         React.useEffect(() => {
           const timers = jumpTimers.current
           return () => {
@@ -7982,8 +10271,37 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         React.useEffect(() => {
           if (!query || occurrences.length === 0) return
           const node = document.getElementById(domKey('mtg', occurrences[safeMatchIndex].id))
-          if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
+          scrollTranscriptTo(node)
         }, [matchIndex, query])
+        React.useEffect(() => {
+          if (!activeId || tab !== 'transcript' || playbackAway) return
+          const node = document.getElementById(domKey('mtg', activeId))
+          scrollTranscriptTo(node)
+        }, [activeId, tab, seekTick, playbackAway])
+        const onTranscriptScroll = element => {
+          if (Date.now() < autoScrollUntil.current) return
+          if (!activeId || tab !== 'transcript' || !element) {
+            if (playbackAway) setPlaybackAway(false)
+            return
+          }
+          const node = document.getElementById(domKey('mtg', activeId))
+          let visible = true
+          if (
+            node &&
+            typeof node.getBoundingClientRect === 'function' &&
+            typeof element.getBoundingClientRect === 'function'
+          ) {
+            const rect = node.getBoundingClientRect()
+            const box = element.getBoundingClientRect()
+            if (box.height > 0) visible = rect.bottom > box.top + 8 && rect.top < box.bottom - 8
+          }
+          if (!visible !== playbackAway) setPlaybackAway(!visible)
+        }
+        const returnToPlayback = () => {
+          if (!activeId) return
+          setPlaybackAway(false)
+          scrollTranscriptTo(document.getElementById(domKey('mtg', activeId)))
+        }
         return {
           query,
           occurrences,
@@ -7995,9 +10313,13 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           stepMatch,
           highlight,
           jump,
-          playingId,
-          playCaption,
-          stop: stopPlayback,
+          playingId: activeId,
+          playbackAway,
+          returnToPlayback,
+          onTranscriptScroll,
+          playCaption: start,
+          playCaptionText,
+          player,
           showRefined,
           setShowRefined,
           openRefined,
@@ -8028,7 +10350,17 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         return { showSettings, setShowSettings, settingsTab, setSettingsTab, downloadNote, downloadPart }
       }
       function useMeetingSession(t, state) {
-        const [tab, setTab] = React.useState('transcript')
+        const [tab, selectTab] = React.useState('transcript')
+        const [panelWidth, setPanelWidth] = React.useState(0)
+        const split = panelWidth >= 760
+        const rightTab = React.useRef('minutes')
+        const setTab = React.useCallback(
+          next => {
+            if (next === 'notes' || next === 'minutes') rightTab.current = next
+            selectTab(split && next === 'transcript' && rightTab.current === 'notes' ? 'notes' : next)
+          },
+          [split],
+        )
         const noticeBoard = useNoticeBoard()
         const book = useMeetingBook(t, tab, setTab, noticeBoard)
         const config = useSettings(t, noticeBoard)
@@ -8040,9 +10372,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           : Array.isArray(state.turns)
             ? state.turns
             : []
+        const speakerNumbers = React.useMemo(() => speakerOrdinals(captions), [captions])
         const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
         const pageRef = React.useRef(null)
-        const [panelWidth, setPanelWidth] = React.useState(0)
         React.useEffect(() => {
           const node = pageRef.current
           if (!node || typeof ResizeObserver === 'undefined') return void 0
@@ -8052,20 +10384,16 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           observer.observe(node)
           return () => observer.disconnect()
         }, [])
-        const split = panelWidth >= 760
         const minutes = useMinutes(t, split ? 'minutes' : tab, state, book.viewing, book.loadMeeting, noticeBoard)
         const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
-        const rateRef = React.useRef(1)
-        const view = useTranscriptView(t, tab, state, book.viewing, captions, setTab, rateRef)
-        const playerItems =
-          turns.length > 0
-            ? turns.map(turn => ({ id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }))
-            : captions
-        const player = usePlayer(playerItems, view.playingId, view.playCaption, view.stop)
+        const displayTab = split && tab !== 'library' ? 'transcript' : tab
+        const view = useTranscriptView(t, displayTab, state, book.viewing, captions, setTab, noticeBoard)
+        const player = view.player
         const panel = usePanel(t, state)
         const library = useLibrary(book.history)
         const editor = useInfoEditor(book, noticeBoard)
         const recognitionTest = useRecognitionTest()
+        const recognitionCatalog = useRecognitionCatalog(config.settings.asrBaseUrl)
         const recording = state.status === 'recording'
         const now = useClock(recording)
         const elapsed =
@@ -8090,13 +10418,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             const key = speakerKeyOf(caption)
             if (key) ids.add(key)
           }
-          const rank = source => (source === 'mic' ? 0 : source === 'remote' ? 1 : 0)
-          return [...ids].sort((a, b) => {
-            const left = parseSpeakerRef(a)
-            const right = parseSpeakerRef(b)
-            return rank(left.source) - rank(right.source) || left.speaker - right.speaker
-          })
-        }, [captions])
+          return [...ids].sort(
+            (a, b) => (speakerNumbers.get(a) ?? Infinity) - (speakerNumbers.get(b) ?? Infinity) || a.localeCompare(b),
+          )
+        }, [captions, speakerNumbers])
         const speakerIndex = /* @__PURE__ */ new Map()
         for (const caption of captions) {
           if (caption.speaker == null) continue
@@ -8179,13 +10504,37 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             : state.recutting
               ? t('reasonRecutting')
               : null
+        const remoteStatus = state.remoteAudio && state.remoteAudio.status
+        const remoteReady = state.remoteAudio ? remoteStatus === 'ready' : Boolean(state.remoteAudioPort)
+        const sourceBlocker = captureBlocker({
+          micEnabled: config.settings.micEnabled,
+          remoteMeeting: config.settings.remoteMeeting,
+          remoteStatus,
+          remoteReady,
+        })
+        const sourceReason =
+          sourceBlocker === 'no-source'
+            ? t('reasonNoSource')
+            : sourceBlocker === 'system-starting'
+              ? t('remoteAudioStarting')
+              : sourceBlocker === 'system-failed'
+                ? t('remoteAudioFailed', { reason: (state.remoteAudio && state.remoteAudio.reason) || 'unknown' })
+                : sourceBlocker === 'system-unavailable'
+                  ? t(
+                      state.support && state.support.platform === 'darwin' && state.support.systemAudio === false
+                        ? 'remoteAudioUnavailable'
+                        : 'remoteAudioMissing',
+                    )
+                  : sourceBlocker
+                    ? t('reasonSystemNotReady')
+                    : null
         const startReason =
           state.status === 'offline'
             ? t('reasonOffline')
             : runningJob
               ? runningJob
-              : config.settings.micEnabled === false && config.settings.remoteMeeting !== true
-                ? t('reasonNoSource')
+              : sourceReason
+                ? sourceReason
                 : recognitionMissing
                   ? recognitionMissing
                   : null
@@ -8269,6 +10618,29 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           wasGeneratingMinutes.current = generating
         }, [state.minutesGenerating, book.loadHistory])
         const entries = []
+        if (recording && state.captureError) {
+          const captureKey =
+            {
+              NotAllowedError: 'micPermissionDenied',
+              SecurityError: 'micPermissionDenied',
+              NotFoundError: 'micNotFound',
+              NotReadableError: 'micBusy',
+            }[state.captureError] ?? 'micCaptureFailed'
+          entries.push({
+            key: 'captureFailure',
+            tone: 'error',
+            text: t('captureFailed', { reason: t(captureKey) }),
+            signature: `capture:${state.captureError}:${state.dir || ''}`,
+          })
+        }
+        if (recording && state.remoteSilent && state.remoteMeeting === true) {
+          entries.push({
+            key: 'remoteSilent',
+            tone: 'warning',
+            text: t('remoteSilentHint'),
+            signature: `remote-silent:${state.dir || ''}`,
+          })
+        }
         const diarizeId = meetingKeyOf(state.diarizeDir)
         const refineId = meetingKeyOf(state.refineDir)
         const retranslateId = retranslate ? retranslate.meetingId || meetingKeyOf(retranslate.dir) : null
@@ -8397,9 +10769,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             key: 'remoteAudioDown',
             tone: 'warning',
             text:
-              remote.status === 'unavailable'
+              (remote.status === 'unavailable'
                 ? t('remoteAudioMissing')
-                : t('remoteAudioFailed', { reason: remote.reason || 'unknown' }),
+                : t('remoteAudioFailed', { reason: remote.reason || 'unknown' })) +
+              (recording && state.micEnabled === false ? ` · ${t('micNotEnabled')}` : ''),
             signature: `remote-audio:${remote.status}:${remote.reason ?? ''}`,
           })
         }
@@ -8523,6 +10896,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           recutPair,
           hasRecut,
           speakerIds,
+          speakerNumbers,
           lookupSpeakerName,
           speakerCountText,
           supportsDiarize,
@@ -8540,6 +10914,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           player,
           pageRef,
           split,
+          panelWidth,
+          displayTab,
           titleSource,
           currentMeetingId,
           copyTranscript: view.copyTranscript,
@@ -8568,6 +10944,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           library,
           editor,
           recognitionTest,
+          recognitionCatalog,
           reportBlocked,
           pushEvent,
         }
@@ -8585,6 +10962,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           recutPair,
           hasRecut,
           speakerIds,
+          speakerNumbers,
           lookupSpeakerName,
           speakerCountText,
           supportsDiarize,
@@ -8598,6 +10976,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           player,
           pageRef,
           split,
+          panelWidth,
+          displayTab,
           titleSource,
           currentMeetingId,
           copyTranscript,
@@ -8626,6 +11006,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           library,
           editor,
           recognitionTest,
+          recognitionCatalog,
           reportBlocked,
           pushEvent,
         } = session
@@ -8635,6 +11016,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const saveNotes = async text => {
           const result = await postJson('/notes', notesMeetingId ? { id: notesMeetingId, text } : { text })
           return result.ok
+        }
+        const noteTime = () => {
+          const played = player.position()
+          if (player.active || played > 0) return played
+          if (recording && state.startedAt) {
+            const elapsed2 = (Date.now() - new Date(state.startedAt).getTime()) / 1e3
+            return Number.isFinite(elapsed2) ? Math.max(0, elapsed2) : 0
+          }
+          return 0
         }
         const askAi = async question => {
           await postJson('/ask', notesMeetingId ? { id: notesMeetingId, question } : { question })
@@ -8657,19 +11047,21 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const onListScroll = event => {
           const node = event.currentTarget
           pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
+          view.onTranscriptScroll(node)
         }
         const meetingKey = book.viewing ? book.viewing.id : state.dir
-        const lastAnchor = React.useRef({ tab, meetingKey })
+        const columnPreference = React.useRef(50)
+        const lastAnchor = React.useRef({ tab: displayTab, meetingKey })
         React.useEffect(() => {
           const node = listRef.current
-          if (!node || tab !== 'transcript') return
-          if (lastAnchor.current.tab !== tab || lastAnchor.current.meetingKey !== meetingKey) {
-            lastAnchor.current = { tab, meetingKey }
+          if (!node || displayTab !== 'transcript') return
+          if (lastAnchor.current.tab !== displayTab || lastAnchor.current.meetingKey !== meetingKey) {
+            lastAnchor.current = { tab: displayTab, meetingKey }
             pinnedRef.current = true
           }
           if (view.query || !pinnedRef.current) return
           node.scrollTop = node.scrollHeight
-        }, [captions.length, tab, meetingKey])
+        }, [captions.length, displayTab, meetingKey])
         const editingId = editor.item ? editor.item.id : null
         React.useEffect(() => {
           if (!editingId || typeof document === 'undefined') return
@@ -8728,82 +11120,89 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               h(
                 'span',
                 { key: 'remote', style: { ...chip2(), color: T2.warn, borderColor: 'transparent', paddingLeft: 0 } },
-                t('remoteAudioFallback'),
+                t(recording && state.micEnabled === false ? 'remoteAudioNoSource' : 'remoteAudioFallback'),
               ),
             )
           }
         }
         const actions =
-          tab === 'transcript' || tab === 'minutes'
-            ? h(MeetingActions, {
-                t,
-                tab,
-                state,
-                captions,
-                recording,
-                hasRecut,
-                supportsDiarize,
-                speakerIds,
-                voiceprintCount: speakers.voiceprintCount,
-                retranslate,
-                retranslateActive,
-                targets: config.targets,
-                hasMinutes,
-                minutesBusy: minutes.busy,
-                onDiarize: speakers.diarizeNow,
-                onMatchVoiceprints: speakers.matchVoiceprints,
-                onAskDeleteDiarization: () => speakers.setConfirmDiarizeDelete(true),
-                onRefine: jobs.refineNow,
-                onRecut: jobs.recutNow,
-                recutting: jobs.recutting,
-                onStartRetranslate: jobs.startRetranslate,
-                onCopyTranscript: view.copyTranscript,
-                onRequestMinutes: minutes.requestMinutes,
-                onRefreshMinutes: minutes.refreshMinutes,
-                onCopyMinutes: minutes.copyMinutes,
-                onBlocked: reportBlocked,
-              })
-            : [
-                actionButton(
-                  historyCount > 0 && pickedCount === historyCount ? t('selectNone') : t('selectAll'),
-                  book.toggleAll,
-                  {
-                    key: 'selectAll',
-                    disabled: historyCount === 0,
-                    reason: historyCount === 0 ? t('libraryEmpty') : void 0,
-                    onBlocked: reportBlocked,
-                  },
-                ),
-                actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
-                actionButton(
-                  `${t('deleteSelected')}${pickedCount > 0 ? ` (${pickedCount})` : ''}`,
-                  () => book.setConfirming(true),
-                  {
-                    key: 'deleteSelected',
-                    disabled: pickedCount === 0,
-                    reason: pickedCount === 0 ? t('reasonSelectMeetings') : void 0,
-                    onBlocked: reportBlocked,
-                  },
-                ),
-                historyCount > 0
-                  ? actionButton(
-                      t('syncMinutes'),
-                      () =>
-                        void book.syncMinutes().then(result => {
-                          if (!result) return
-                          const text =
-                            result.ok && result.count > 0
-                              ? t('syncMinutesDone', { n: result.count, dir: result.dir })
-                              : t('syncMinutesNone')
-                          pushEvent('syncNotice', text, result.ok ? 'info' : 'error', result.ok ? void 0 : result.error)
-                        }),
-                      {
-                        key: 'syncMinutes',
-                        title: t('syncMinutesHint', { n: pickedCount > 0 ? pickedCount : historyCount }),
-                      },
-                    )
-                  : null,
-              ]
+          displayTab === 'notes'
+            ? null
+            : displayTab !== 'library'
+              ? h(MeetingActions, {
+                  t,
+                  tab: displayTab,
+                  state,
+                  captions,
+                  recording,
+                  hasRecut,
+                  supportsDiarize,
+                  speakerIds,
+                  voiceprintCount: speakers.voiceprintCount,
+                  retranslate,
+                  retranslateActive,
+                  targets: config.targets,
+                  hasMinutes,
+                  minutesBusy: minutes.busy,
+                  onDiarize: speakers.diarizeNow,
+                  onMatchVoiceprints: speakers.matchVoiceprints,
+                  onAskDeleteDiarization: () => speakers.setConfirmDiarizeDelete(true),
+                  onRefine: jobs.refineNow,
+                  onRecut: jobs.recutNow,
+                  recutting: jobs.recutting,
+                  onStartRetranslate: jobs.startRetranslate,
+                  onCopyTranscript: split ? null : view.copyTranscript,
+                  onRequestMinutes: minutes.requestMinutes,
+                  onRefreshMinutes: minutes.refreshMinutes,
+                  onCopyMinutes: minutes.copyMinutes,
+                  onBlocked: reportBlocked,
+                })
+              : [
+                  actionButton(
+                    historyCount > 0 && pickedCount === historyCount ? t('selectNone') : t('selectAll'),
+                    book.toggleAll,
+                    {
+                      key: 'selectAll',
+                      disabled: historyCount === 0,
+                      reason: historyCount === 0 ? t('libraryEmpty') : void 0,
+                      onBlocked: reportBlocked,
+                    },
+                  ),
+                  actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
+                  actionButton(
+                    `${t('deleteSelected')}${pickedCount > 0 ? ` (${pickedCount})` : ''}`,
+                    () => book.setConfirming(true),
+                    {
+                      key: 'deleteSelected',
+                      disabled: pickedCount === 0,
+                      reason: pickedCount === 0 ? t('reasonSelectMeetings') : void 0,
+                      onBlocked: reportBlocked,
+                    },
+                  ),
+                  historyCount > 0
+                    ? actionButton(
+                        t('syncMinutes'),
+                        () =>
+                          void book.syncMinutes().then(result => {
+                            if (!result) return
+                            const text =
+                              result.ok && result.count > 0
+                                ? t('syncMinutesDone', { n: result.count, dir: result.dir })
+                                : t('syncMinutesNone')
+                            pushEvent(
+                              'syncNotice',
+                              text,
+                              result.ok ? 'info' : 'error',
+                              result.ok ? void 0 : result.error,
+                            )
+                          }),
+                        {
+                          key: 'syncMinutes',
+                          title: t('syncMinutesHint', { n: pickedCount > 0 ? pickedCount : historyCount }),
+                        },
+                      )
+                    : null,
+                ]
         const search = view.showSearch
           ? h(MeetingSearchBox, {
               t,
@@ -8825,7 +11224,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const content = [
           h(MeetingMasthead, {
             t,
-            tab: split && tab === 'minutes' ? 'transcript' : tab,
+            tab: displayTab,
             onSelectTab: setTab,
             tabs: split ? ['transcript', 'library'] : PAGE_TABS,
             split,
@@ -8851,8 +11250,22 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             onOpenSettings: () => openSettings(),
             settingsButtonRef,
           }),
-          // Second row: the object this tab works on, its actions, and the search.
-          rowVisible && !viewingLoading ? h(MeetingActionBar, { context, actions, search }) : null,
+          tab !== 'library' && !panel.showSettings
+            ? h(QuickControls, {
+                t,
+                settings: config.settings,
+                state,
+                routes: state.llmRoutes,
+                onPatch: config.patchSettings,
+                onOpenSettings: () => openSettings('recognition'),
+                recording,
+                recognitionModels: recognitionCatalog.models,
+              })
+            : null,
+          // Context actions and transcript search.
+          rowVisible && !viewingLoading && (context.length || actions || search)
+            ? h(MeetingActionBar, { context, actions, search })
+            : null,
           h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
           missingModelBanner
             ? h(
@@ -8917,8 +11330,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               ? viewingLoading
                 ? h('div', { style: { ...label22(), padding: space2.xl, textAlign: 'center', flex: 1 } }, t('loading'))
                 : h(
-                    'div',
-                    { style: { display: 'flex', flex: 1, minHeight: 0, minWidth: 0 } },
+                    ReadingColumns,
+                    { t, width: panelWidth, preference: columnPreference },
                     h(TranscriptSplitPane, {
                       t,
                       title: mastheadTitle,
@@ -8943,9 +11356,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       listRef,
                       onListScroll,
                     }),
-                    h('div', { style: { width: 1, flex: '0 0 1px', background: T2.border1 } }),
                     h(MeetingRightPane, {
                       t,
+                      tab: tab === 'notes' ? 'notes' : 'minutes',
+                      onSelect: setTab,
                       minutesProps: {
                         t,
                         minutes: minutes.minutes,
@@ -8955,6 +11369,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         onCopy: text => void writeClipboard(text),
                         busy: minutes.busy,
                         onGenerate: () => void minutes.requestMinutes(),
+                        meetingKey,
                       },
                       notesProps: {
                         t,
@@ -8964,6 +11379,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         qa: meetingQa,
                         onSaveNotes: saveNotes,
                         onAsk: askAi,
+                        getTime: noteTime,
                       },
                     }),
                   )
@@ -8980,6 +11396,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         highlight: view.highlight,
                         playingId: view.playingId,
                         onPlay: view.playCaption,
+                        onPlayText: view.playCaptionText,
                       })
                     : h(TranscriptView, {
                         t,
@@ -8994,6 +11411,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         showRefined: view.showRefined,
                         openRefined: view.openRefined,
                         onPlay: view.playCaption,
+                        onPlayText: view.playCaptionText,
                         onRenameInput: speakers.renameInput,
                         onRenameCommit: speakers.commitRename,
                         onRenameCancel: speakers.cancelRename,
@@ -9007,6 +11425,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         audit: book.viewing ? book.viewing.audit : minutes.audit,
                         viewing: book.viewing,
                         onJump: view.jump,
+                        meetingKey,
                       })
                     : tab === 'notes'
                       ? h(NotesQaPane, {
@@ -9017,6 +11436,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                           qa: meetingQa,
                           onSaveNotes: saveNotes,
                           onAsk: askAi,
+                          getTime: noteTime,
                         })
                       : h(LibraryPane, {
                           t,
@@ -9051,6 +11471,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                             : null,
                         }),
           ),
+          !split && tab === 'transcript' && view.playbackAway && view.playingId ? h(BackToPlayback, { t, view }) : null,
+          !split && tab === 'transcript' && player.available && !viewingLoading
+            ? h(PlayerBar, { t, player, total: titleSource?.durationSeconds ?? captions.at(-1)?.t1 ?? 0 })
+            : null,
           h(PageFooter, { t, state, settings: config.settings }),
         ]
         return h(
@@ -9086,6 +11510,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 nameBook: speakers.nameBook,
                 onRemoveName: speakers.removeName,
                 speakerIds,
+                speakerNumbers,
                 lookupSpeakerName,
                 speakerCountText,
                 onMergeSpeaker: speakers.mergeSpeaker,
@@ -9093,6 +11518,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 voiceprintProfiles: speakers.voiceprintProfiles,
                 modelInstalled,
                 recognitionTest,
+                recognitionCatalog,
                 onTestRecognition: (baseUrl, model) => void recognitionTest.run(baseUrl, model),
               })
             : null,
@@ -9100,6 +11526,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             t,
             menu: speakers.speakerMenu,
             speakerIds,
+            speakerNumbers,
             lookupSpeakerName,
             onClose: () => speakers.setSpeakerMenu(null),
             onAssign: speakers.assignSpeaker,

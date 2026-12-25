@@ -10,7 +10,14 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createHttpRecognizer, createRecognizerFor, mapLanguageTag } from '../engine/lib/asr.js'
+import {
+  createHttpRecognizer,
+  createRecognizerFor,
+  listTranscriptionModels,
+  mapLanguageTag,
+  recognitionApiBase,
+  recognitionEndpoints,
+} from '../engine/lib/asr.js'
 import { missingRecognitionMessage, recognitionStatus, recognizerConfig } from '../engine/lib/recognition.js'
 import { DEFAULT_SETTINGS, applySettingsPatch, loadSettings, normalizeBaseUrl } from '../engine/settings-store.js'
 import { pcm16Wav, readWav } from '../engine/lib/wav.js'
@@ -117,12 +124,61 @@ try {
   // The factory hands back an HTTP recogniser with the endpoint joined once.
   const recognizer = createRecognizerFor('openai-http', { models, ...recognizerConfig(http) })
   assert.equal(recognizer.endpoint, 'http://127.0.0.1:8000/v1/audio/transcriptions')
+  assert.deepEqual(
+    recognitionEndpoints('https://api.example.com/V1/AUDIO/TRANSCRIPTIONS?api-version=2026-01-01'),
+    {
+      base: 'https://api.example.com/v1',
+      models: 'https://api.example.com/v1/models?api-version=2026-01-01',
+      transcriptions: 'https://api.example.com/v1/audio/transcriptions?api-version=2026-01-01',
+    },
+    'query strings survive and /v1 casing is canonical',
+  )
+  assert.deepEqual(
+    recognitionEndpoints('https://gateway.example/api/audio/transcriptions'),
+    {
+      base: 'https://gateway.example/api',
+      models: 'https://gateway.example/api/models',
+      transcriptions: 'https://gateway.example/api/audio/transcriptions',
+    },
+    'a complete non-v1 transcription endpoint is not given an extra /v1',
+  )
+  assert.equal(
+    createHttpRecognizer({ baseUrl: 'https://api.example.com/v1?api-version=7' }).endpoint,
+    'https://api.example.com/v1/audio/transcriptions?api-version=7',
+  )
   assert.equal(recognizer.model, 'm')
+  for (const entered of [
+    'http://127.0.0.1:8000',
+    'http://127.0.0.1:8000/',
+    'http://127.0.0.1:8000/v1',
+    'http://127.0.0.1:8000/api/v1',
+    'http://127.0.0.1:8000/v1/audio/transcriptions',
+  ]) {
+    const expected = /api\/v1$/.test(entered)
+      ? 'http://127.0.0.1:8000/api/v1/audio/transcriptions'
+      : 'http://127.0.0.1:8000/v1/audio/transcriptions'
+    assert.equal(recognitionApiBase(entered) + '/audio/transcriptions', expected, `remote API form ${entered}`)
+  }
   assert.throws(
     () => createRecognizerFor('openai-http', { models, baseUrl: 'nope' }),
     /invalid transcription server address/,
   )
   assert.throws(() => createHttpRecognizer({ baseUrl: '' }), /invalid transcription server address/)
+  for (const base of [
+    'https://api.example.com',
+    'https://api.example.com/v1',
+    'https://api.example.com/v1/audio/transcriptions',
+  ]) {
+    const requested = []
+    const listed = await listTranscriptionModels(base, {
+      fetchImpl: async url => {
+        requested.push(url)
+        return { ok: true, json: async () => ({ data: [{ id: 'Qwen3-ASR', model_type: 'audio_stt' }] }) }
+      },
+    })
+    assert.deepEqual(requested, ['https://api.example.com/v1/models'])
+    assert.equal(listed.picked, 'Qwen3-ASR')
+  }
 } finally {
   rmSync(models, { recursive: true, force: true })
 }

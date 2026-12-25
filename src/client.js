@@ -18,6 +18,7 @@
 // copy, theme tokens only, and one pulse on the recording dot. Every style
 // value lives in ./client/design.js so the views below share one vocabulary.
 import { DEFAULT_ENGINE_PORT, ENGINE_HOST } from '../lib/contracts.js'
+import { buildTurns } from '../engine/meeting-turns.js'
 import { createEngineApi } from './client/api.js'
 import {
   LANGS,
@@ -34,12 +35,18 @@ import {
 } from './client/format.js'
 import { DICT, tr } from './client/i18n.js'
 import { initialClientSettings } from './client/initial-settings.js'
-import { createTextView } from './client/text-view.js'
+import { createTextView, pendingAnnotations } from './client/text-view.js'
 import { facetsOf, hasLibraryFilter, meetingTitleOf, parseTags, toggleTag } from './client/metadata.js'
 import { CAPTURE_WORKLET_SOURCE } from './client/capture-worklet.js'
-import { captureSources } from './client/sources.js'
+import { captureBlocker, captureSources } from './client/sources.js'
 import { turnParagraphs } from './client/paragraphs.js'
-import { PASTE_IMAGE_TYPES, imageMarkdown, insertAtSelection, noteImages } from './client/notes-images.js'
+import {
+  PASTE_IMAGE_TYPES,
+  insertAtSelection,
+  noteImageEntries,
+  timestampedImageMarkdown,
+  timestampedNote,
+} from './client/notes-images.js'
 import { noticeExpired, noticeSignature, noticeTtl } from './client/notice-policy.js'
 import { statusReason, reasonText } from './client/reasons.js'
 import { createResampler } from './client/resampler.js'
@@ -52,7 +59,12 @@ import {
   speakerKeyOf,
   speakerRefLabel,
 } from './client/speakers.js'
+import { speakerNumber, speakerOrdinals } from '../lib/speaker-labels.js'
+import { captionAtTime, createPlayback, PLAYBACK_RATES } from './client/playback.js'
+import { createQuickControls } from './client/quick-controls.js'
+import { nextTranslationTargets } from './client/translation-toggle.js'
 import * as design from './client/design.js'
+import { ACCENT, PULSE_ID, PAGE_CLASS, CSS, field, textarea, fieldRow } from './client/design.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-meeting-plugin',
@@ -63,12 +75,18 @@ window.__ModuleLoader__.load({
     const HTTP_ORIGIN = `http://${ENGINE_HOST}:${PORT}`
     const WS_ORIGIN = `ws://${ENGINE_HOST}:${PORT}`
     const NS = 'meeting'
-    /** The DSH context, for services the page may call (the directory picker). */
     let hostCtx = null
-
-    // ── styles and shared helpers ──
-    const { T, COLORS, SERIF, type, mono, space, radius, optionStyle, disabledStyle } = design
-    const ACCENT = design.ACCENT
+    const {
+      T: T,
+      COLORS: COLORS,
+      SERIF: SERIF,
+      type: type,
+      mono: mono,
+      space: space,
+      radius: radius,
+      optionStyle: optionStyle,
+      disabledStyle: disabledStyle,
+    } = design
     const { skippedReason, translationLines, highlightMatches, renderCaptionText, renderMarkdown } = createTextView({
       h,
       LANGS,
@@ -76,13 +94,10 @@ window.__ModuleLoader__.load({
       domKey,
       stripAnchors,
       theme: COLORS,
-      type,
+      type: type,
       serif: SERIF,
     })
-
-    /** `React.memo` when the host has it; the test stubs do not. */
     const memo = component => (React.memo ? React.memo(component) : component)
-
     const {
       getJson,
       postAction,
@@ -95,22 +110,11 @@ window.__ModuleLoader__.load({
       testRecognition,
       exportMeeting,
     } = createEngineApi()
-
-    // ── notices ──
-    /**
-     * Track when each notice first appeared, and which ones the user dismissed.
-     *
-     * The page builds the notices; this hook only decides what is visible, so the
-     * strip itself stays a pure view (the offline render test relies on that).
-     * A condition notice that disappears and comes back starts its timer again,
-     * while a dismissed notice stays hidden until its signature changes.
-     */
     function useNoticeLifecycle(entries, onScreenId) {
       const [hidden, setHidden] = React.useState({})
       const [, tick] = React.useState(0)
       const seen = React.useRef(null)
       const present = React.useRef(null)
-      // A host React initialises these; the offline render stub does not.
       if (!seen.current) seen.current = new Map()
       if (!present.current) present.current = new Set()
       const now = Date.now()
@@ -118,8 +122,6 @@ window.__ModuleLoader__.load({
       const current = new Set()
       let expiring = false
       for (const entry of entries) {
-        // Scoped notices only belong to the meeting on screen; job progress is
-        // built without a meeting id so it stays reachable from any tab.
         if (entry.meetingId && entry.meetingId !== onScreenId) continue
         current.add(entry.key)
         const signature = noticeSignature(entry)
@@ -144,17 +146,12 @@ window.__ModuleLoader__.load({
       }, [])
       return { notices: visible, dismiss }
     }
-    // ── /notices ──
-
-    /** The meeting id a directory names: `<id>` or `<id>/recut`. */
     const meetingKeyOf = dir => {
       if (!dir) return null
       const parts = String(dir).split(/[\\/]/).filter(Boolean)
       const last = parts[parts.length - 1]
       return last === 'recut' && parts.length > 1 ? `${parts[parts.length - 2]}/recut` : last
     }
-
-    /** Event notices get a serial, so setting the same text again shows it again. */
     let noticeSerial = 0
     const eventNotice = (key, text, tone, options = {}) => ({
       key,
@@ -166,24 +163,18 @@ window.__ModuleLoader__.load({
       actions: options.actions,
       ttl: options.ttl,
     })
-
-    /** `smooth` unless the reader asked for less motion; every scrollIntoView on the page goes through here. */
     const scrollOptions = block => {
       const media = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null
       const reduce = media && media('(prefers-reduced-motion: reduce)').matches
       return { block, behavior: reduce ? 'auto' : 'smooth' }
     }
-    // ── transport ──
-    // One shared /state store for the whole page: the microphone keeper and the
-    // meeting page subscribe to the same poller, requests never overlap, engine
-    // broadcasts trigger an early refresh, and long meetings read their full
-    // transcript from /meetings/:id instead of the 300-caption /state window.
     const engineStore = {
       state: { status: 'offline', captions: [], count: 0 },
       listeners: new Set(),
       started: false,
       closed: false,
       inFlight: false,
+      pendingRefresh: false,
       timer: null,
       refreshTimer: null,
       reconnectTimer: null,
@@ -193,17 +184,22 @@ window.__ModuleLoader__.load({
       fullDir: null,
       fullCaptions: [],
     }
-
-    /** Hand the current snapshot to every subscriber; one bad listener is isolated. */
+    const engineSnapshot = () => {
+      if (!engineStore.captureError && !engineStore.remoteSilent) return engineStore.state
+      return {
+        ...engineStore.state,
+        ...(engineStore.captureError ? { captureError: engineStore.captureError } : {}),
+        ...(engineStore.remoteSilent ? { remoteSilent: true } : {}),
+      }
+    }
     const engineNotify = () => {
+      const value = engineSnapshot()
       for (const listener of engineStore.listeners) {
         try {
-          listener(engineStore.state)
+          listener(value)
         } catch {}
       }
     }
-
-    /** The full meeting from disk, overlaid with the live `/state` entries. */
     const mergeCaptions = (fresh, full) => {
       if (!Array.isArray(full) || full.length === 0) return fresh
       if (!Array.isArray(fresh) || fresh.length === 0) return full
@@ -211,8 +207,6 @@ window.__ModuleLoader__.load({
       for (const caption of fresh) merged.set(caption.id, caption)
       return [...merged.values()]
     }
-
-    /** Poll `/state` once, merge the full transcript in, and notify subscribers. */
     const engineFetch = async () => {
       if (engineStore.inFlight) return
       engineStore.inFlight = true
@@ -222,12 +216,8 @@ window.__ModuleLoader__.load({
           // A hung request must not latch `inFlight` forever and stop the poll.
           signal: AbortSignal.timeout(4000),
         })
-        // A live engine answering 4xx/5xx is not an unreachable engine, so keep
-        // the last good snapshot instead of blanking the page.
         if (!response.ok) return
         const value = await response.json()
-        // Speaker labels/names and refinement text each rewrite the saved
-        // transcript; any revision change invalidates the cached full copy.
         if (fullCaptionsStale(engineStore.state, value)) {
           engineStore.fullDir = null
           engineStore.fullCaptions = []
@@ -236,33 +226,36 @@ window.__ModuleLoader__.load({
           engineStore.fullDir = null
           engineStore.fullCaptions = []
         }
-        // Re-read the full meeting once the recording stops.
         if (engineStore.state.status === 'recording' && value.status !== 'recording') {
           engineStore.fullDir = null
           engineStore.fullCaptions = []
         }
-        // `/state` carries a capped window, so compare the recorded total: only then
-        // does "fewer captions than the meeting has" mean the full transcript is needed.
         const recorded = value.countTotal ?? value.count ?? 0
-        const missing = value.dir && recorded > (value.captions || []).length
-        if (missing && value.dir !== engineStore.fullDir) {
-          const id = String(value.dir).split(/[\\/]/).pop()
-          try {
-            const detail = await (
-              await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
-                cache: 'no-store',
-              })
-            ).json()
-            if (Array.isArray(detail.captions)) {
-              engineStore.fullDir = value.dir
-              engineStore.fullCaptions = detail.captions
-            }
-          } catch {}
+        const missing = Boolean(value.dir && recorded > (value.captions || []).length)
+        if (missing) {
+          const cached = engineStore.fullDir === value.dir && engineStore.fullCaptions.length > 0
+          if (!cached) {
+            const id = String(value.dir).split(/[\\/]/).pop()
+            try {
+              const detail = await (
+                await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
+                  cache: 'no-store',
+                })
+              ).json()
+              if (Array.isArray(detail.captions)) {
+                engineStore.fullDir = value.dir
+                engineStore.fullCaptions = detail.captions
+              }
+            } catch {}
+          }
+          if (engineStore.fullDir === value.dir && engineStore.fullCaptions.length > 0) {
+            // Fetch details only on entry or invalidation. New captions and
+            // their updates arrive in the fresh tail and merge incrementally.
+            value.captions = mergeCaptions(value.captions, engineStore.fullCaptions)
+            engineStore.fullCaptions = value.captions
+            if (Array.isArray(value.turns)) value.turns = buildTurns(value.captions)
+          }
         }
-        if (engineStore.fullDir === value.dir && engineStore.fullCaptions.length > 0) {
-          value.captions = mergeCaptions(value.captions, engineStore.fullCaptions)
-        }
-        // An idle 5 s poll must not re-render the page: compare the snapshot first.
         const snapshot = JSON.stringify(value)
         if (snapshot === engineStore.snapshot) return
         engineStore.snapshot = snapshot
@@ -274,20 +267,22 @@ window.__ModuleLoader__.load({
         }
       } finally {
         engineStore.inFlight = false
+        if (engineStore.pendingRefresh && !engineStore.closed) {
+          engineStore.pendingRefresh = false
+          queueMicrotask(() => void engineFetch())
+        }
       }
       engineNotify()
     }
 
-    /** Coalesce the socket bursts into one refresh at most every 250 ms. */
     const engineRefreshSoon = () => {
       if (engineStore.refreshTimer) return
       engineStore.refreshTimer = setTimeout(() => {
         engineStore.refreshTimer = null
-        void engineFetch()
+        if (engineStore.inFlight) engineStore.pendingRefresh = true
+        else void engineFetch()
       }, 250)
     }
-
-    /** Open the push socket; a close schedules exactly one stored reconnect. */
     const engineConnect = () => {
       if (engineStore.closed) return
       const SocketImpl = globalThis.WebSocket
@@ -307,6 +302,10 @@ window.__ModuleLoader__.load({
           socket.addEventListener('message', event => {
             try {
               const message = JSON.parse(String(event.data))
+              if (message && (message.type === 'translations' || message.type === 'ai')) {
+                engineStore.fullDir = null
+                engineStore.fullCaptions = []
+              }
               if (
                 message &&
                 (message.type === 'caption' ||
@@ -343,8 +342,6 @@ window.__ModuleLoader__.load({
           }
         })
     }
-
-    /** First subscriber starts the 5 s poll and the socket. */
     const engineStart = () => {
       if (engineStore.started) return
       engineStore.started = true
@@ -354,8 +351,6 @@ window.__ModuleLoader__.load({
       engineStore.timer = setInterval(() => void engineFetch(), 5000)
       engineConnect()
     }
-
-    /** Last unsubscribe stops every timer, including a pending reconnect. */
     const engineStop = () => {
       engineStore.started = false
       engineStore.closed = true
@@ -364,6 +359,7 @@ window.__ModuleLoader__.load({
       engineStore.timer = null
       if (engineStore.refreshTimer) clearTimeout(engineStore.refreshTimer)
       engineStore.refreshTimer = null
+      engineStore.pendingRefresh = false
       if (engineStore.reconnectTimer) clearTimeout(engineStore.reconnectTimer)
       engineStore.reconnectTimer = null
       try {
@@ -371,46 +367,28 @@ window.__ModuleLoader__.load({
       } catch {}
       engineStore.socket = null
     }
-
-    /** Subscribe to the store; the returned function also stops the poller. */
     const engineSubscribe = listener => {
       engineStore.listeners.add(listener)
       engineStart()
-      listener(engineStore.state)
+      listener(engineSnapshot())
       return () => {
         engineStore.listeners.delete(listener)
         if (engineStore.listeners.size === 0) engineStop()
       }
     }
-
-    /** The engine snapshot, re-rendering the caller whenever a poll changes it. */
     function useEngineState() {
       const [state, setState] = React.useState(engineStore.state)
       React.useEffect(() => engineSubscribe(setState), [])
       return state
     }
-
-    /** Start or stop the recording; the only fire-and-forget POST left. */
     function control(action) {
       void postControl(`/${action}`)
     }
-
-    /**
-     * What the browser may do to the microphone before we see it.
-     *
-     * `clean` keeps the echo canceller — it subtracts the system audio when speakers
-     * are in use — and turns the noise suppressor off: that suppressor is built for
-     * calls and gates quiet speech to digital silence. Automatic gain stays on so a
-     * quiet room still reaches the engine's level gate; `raw` is for a microphone
-     * whose gain is set by hand.
-     */
     const MIC_MODES = {
       clean: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
       raw: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       call: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }
-
-    /** The constraints for one capture mode and one chosen device. */
     const micConstraints = (mode, deviceId) => ({
       audio: {
         channelCount: 1,
@@ -419,15 +397,6 @@ window.__ModuleLoader__.load({
         ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
       },
     })
-
-    /**
-     * Open the chosen microphone, falling back to the system default when the saved
-     * device is gone: unplugging a headset must not leave the next meeting silent.
-     *
-     * @param {string} mode
-     * @param {string} deviceId
-     * @returns {Promise<MediaStream>}
-     */
     const openMicrophone = async (mode, deviceId) => {
       try {
         return await navigator.mediaDevices.getUserMedia(micConstraints(mode, deviceId))
@@ -438,11 +407,21 @@ window.__ModuleLoader__.load({
         return navigator.mediaDevices.getUserMedia(micConstraints(mode, ''))
       }
     }
-
-    /** Stream the microphone into the engine as PCM16 @16 kHz while recording. */
     function useMicrophone(recording) {
       React.useEffect(() => {
-        if (!recording) return undefined
+        if (!recording) {
+          if (engineStore.captureError || engineStore.remoteSilent) {
+            engineStore.captureError = null
+            engineStore.remoteSilent = false
+            engineNotify()
+          }
+          return undefined
+        }
+        if (engineStore.captureError || engineStore.remoteSilent) {
+          engineStore.captureError = null
+          engineStore.remoteSilent = false
+          engineNotify()
+        }
         let stream = null
         let audio = null
         let node = null
@@ -454,8 +433,6 @@ window.__ModuleLoader__.load({
         const queue = []
         let queued = 0
         let carry = new Int16Array(0)
-        // The AudioWorklet path always sends named source tracks. The old
-        // ScriptProcessor fallback keeps the legacy single-stream contract.
         let tracked = false
         let channels = 1
         let sentSamples = 0
@@ -463,27 +440,17 @@ window.__ModuleLoader__.load({
         let reconnects = 0
         let keepAlive = null
         let keepAliveGain = null
-        // Remote-only recording has no microphone stream to drive the worklet.
         let silentSource = null
-        /** The capture device's own label, for the stats line in the engine log. */
         let micLabel = ''
-        /** The loudest sample since the last stats frame: proves the level is healthy. */
         let peak = 0
         let remotePeak = 0
-        /** Remote chunks the worklet discarded because its bounded queue was full. */
         let remoteDropped = 0
+        let silentReports = 0
         let lastDropStatsAt = 0
-        // Set by startFallback: the audio element and the document own listeners
-        // that the disposer below has to remove again.
         let detachAudio = null
-        // Optional second socket: the system audio of a remote meeting. Only
-        // connect once the engine reports the helper is actually capturing; a
-        // failed or still-starting helper must fall back to microphone only.
         const remoteAudioState = engineStore.state.remoteAudio
         const remoteReady =
           remoteAudioState == null ? Boolean(engineStore.state.remoteAudioPort) : remoteAudioState.status === 'ready'
-        // What this recording captures: the microphone, the computer output, or both.
-        // Microphone off means system audio only: no microphone is opened at all.
         const plan = captureSources({
           micEnabled: engineStore.state.micEnabled,
           remoteMeeting: engineStore.state.remoteMeeting,
@@ -493,13 +460,10 @@ window.__ModuleLoader__.load({
         const remotePort = plan.remote ? engineStore.state.remoteAudioPort : null
         let remoteSocket = null
         let remoteTimer = null
-
         const MAX_QUEUED = 16000 * 20
         const FLUSH_SAMPLES = 640
-        /** Queues hold interleaved Int16 values, so the frame budget scales with channel count. */
         const maxQueuedValues = () => MAX_QUEUED * channels
         const flushValues = () => FLUSH_SAMPLES * channels
-
         const flush = () => {
           if (!socket || socket.readyState !== 1) return
           while (queue.length > 0) {
@@ -513,8 +477,6 @@ window.__ModuleLoader__.load({
             }
           }
         }
-
-        /** Send the same counters the five-second timer reports, sooner after a loss. */
         const sendStats = () => {
           if (!socket || socket.readyState !== 1 || !audio) return
           const payload = {
@@ -535,21 +497,26 @@ window.__ModuleLoader__.load({
             remotePeak,
             remoteDropped,
           }
+          if (remotePort) {
+            silentReports = remotePeak < 0.0005 ? silentReports + 1 : 0
+            const silent = silentReports >= 3
+            if (Boolean(engineStore.remoteSilent) !== silent) {
+              engineStore.remoteSilent = silent
+              engineNotify()
+            }
+          }
           peak = 0
           remotePeak = 0
           try {
             socket.send(JSON.stringify(payload))
           } catch {}
         }
-
-        /** Remote loss is rare; tell the engine promptly without flooding on one stall. */
         const reportDrop = () => {
           const now = Date.now()
           if (now - lastDropStatsAt < 500) return
           lastDropStatsAt = now
           sendStats()
         }
-
         const enqueue = pcm => {
           queue.push(pcm)
           queued += pcm.length
@@ -563,7 +530,6 @@ window.__ModuleLoader__.load({
           flush()
           if (lost) reportDrop()
         }
-
         const connect = async () => {
           if (disposed) return
           const token = await getEngineToken()
@@ -585,7 +551,6 @@ window.__ModuleLoader__.load({
             reconnectTimer = setTimeout(() => void connect(), 1500)
           }
         }
-
         const startFallback = async () => {
           audio = new AudioContext({ sampleRate: 16000 })
           const resumeAudio = () => {
@@ -598,28 +563,17 @@ window.__ModuleLoader__.load({
             audio.removeEventListener('statechange', resumeAudio)
           }
           resumeAudio()
-          // A source-aware capture always runs through AudioWorklet: it owns the
-          // shared timeline for the microphone and the computer output. The old
-          // ScriptProcessor path stays as a microphone-only compatibility fallback.
           tracked = Boolean(audio.audioWorklet)
           if (!tracked && !micEnabled) {
             console.error('[dsh-meeting] system-audio-only recording needs AudioWorklet')
             return
           }
-          // How many channels this capture carries (mic, remote, or both).
           channels = tracked ? Math.max(1, plan.channels) : 1
           const source = stream ? audio.createMediaStreamSource(stream) : null
           void connect()
-          // At 16 kHz the graph already gives us the rate the engine wants; any other
-          // rate is filtered down on each channel with its own filter history.
           const micResampler = audio.sampleRate === 16000 ? null : createResampler(audio.sampleRate)
           const remoteResampler = audio.sampleRate === 16000 ? null : createResampler(audio.sampleRate)
-          // The sidecar always emits 16 kHz. When the graph runs at another rate,
-          // expand the remote stream before the worklet so one queued sample still
-          // lasts 1/16000 s; the output is resampled back down with the mic below.
           const remoteUpsampler = audio.sampleRate === 16000 ? null : createResampler(16000, audio.sampleRate)
-
-          /** Convert one channel to PCM16 and update its visible capture stats. */
           const toPcm = (float32, resampler, which) => {
             const float = resampler ? resampler.push(float32) : float32
             if (!float || float.length === 0) return new Int16Array(0)
@@ -638,8 +592,6 @@ window.__ModuleLoader__.load({
             }
             return pcm
           }
-
-          /** Queue interleaved PCM so each flush is a whole number of frames. */
           const pushFrame = (micPcm, remotePcm) => {
             const frames = Math.max(micPcm ? micPcm.length : 0, remotePcm ? remotePcm.length : 0)
             if (frames === 0) return
@@ -663,7 +615,6 @@ window.__ModuleLoader__.load({
             }
             carry = merged.slice(offset)
           }
-
           if (audio.audioWorklet) {
             const code = CAPTURE_WORKLET_SOURCE
             const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }))
@@ -684,7 +635,6 @@ window.__ModuleLoader__.load({
                 return
               }
               if (!micEnabled) {
-                // Only the remote channel is recorded; the silent input just ticks the clock.
                 if (message.remote) pushFrame(toPcm(message.remote, remoteResampler, 'remote'), null)
                 return
               }
@@ -699,9 +649,6 @@ window.__ModuleLoader__.load({
             node.onaudioprocess = event =>
               pushFrame(toPcm(event.inputBuffer.getChannelData(0), micResampler, 'mic'), null)
           }
-
-          // Feed the worklet the raw computer-output samples. It places them on
-          // the microphone's timeline; the engine stores both independently.
           if (remotePort) {
             const remoteStillReady = () => {
               const current = engineStore.state
@@ -710,8 +657,6 @@ window.__ModuleLoader__.load({
             }
             const connectRemote = () => {
               if (disposed) return
-              // Keep checking state, but never open a socket to a dead helper.
-              // A successful retry rotates the token and makes it ready again.
               if (!remoteStillReady()) {
                 remoteTimer = setTimeout(connectRemote, 1500)
                 return
@@ -750,15 +695,11 @@ window.__ModuleLoader__.load({
             }
             connectRemote()
           }
-
           statsTimer = setInterval(sendStats, 5000)
-
           gain = audio.createGain()
           gain.gain.value = 0
           let driver = source
           if (!driver) {
-            // Remote-only: a zero-valued constant source ticks the worklet at the
-            // graph rate; the remote samples arrive through its port.
             silentSource = audio.createConstantSource()
             silentSource.offset.value = 0
             silentSource.start()
@@ -767,21 +708,15 @@ window.__ModuleLoader__.load({
           driver.connect(node)
           node.connect(gain)
           gain.connect(audio.destination)
-
-          // A hidden renderer throttles audio work; a quietly playing graph keeps it
-          // at full rate without anything audible (20 Hz at about -80 dB).
           keepAlive = audio.createOscillator()
           keepAlive.frequency.value = 20
           keepAliveGain = audio.createGain()
-          keepAliveGain.gain.value = 0.0001
+          keepAliveGain.gain.value = 1e-4
           keepAlive.connect(keepAliveGain)
           keepAliveGain.connect(audio.destination)
           keepAlive.start()
         }
-
         const start = async () => {
-          // Read at capture start, not at render: a changed device or mode reaches the
-          // microphone with the next meeting rather than restarting this one.
           const { micProcessing, micDeviceId } = engineStore.state
           if (micEnabled) {
             stream = await openMicrophone(micProcessing, micDeviceId)
@@ -791,8 +726,11 @@ window.__ModuleLoader__.load({
           }
           await startFallback()
         }
-
-        start().catch(error => console.error('[dsh-meeting] microphone unavailable:', error))
+        start().catch(error => {
+          engineStore.captureError = error && typeof error.name === 'string' && error.name ? error.name : 'CaptureError'
+          engineNotify()
+          console.error('[dsh-meeting] microphone unavailable:', error)
+        })
         return () => {
           disposed = true
           if (detachAudio) detachAudio()
@@ -835,14 +773,11 @@ window.__ModuleLoader__.load({
         }
       }, [recording])
     }
-
-    /** Invisible keeper: keeps the microphone streaming even when the page is closed. */
     function MicrophoneKeeper() {
       const state = useEngineState()
       useMicrophone(state.status === 'recording')
       return null
     }
-
     function MeetingIcon() {
       return h(
         'svg',
@@ -866,27 +801,21 @@ window.__ModuleLoader__.load({
         h('rect', { x: 6, y: 21, width: 12, height: 1.6, rx: 0.8, fill: 'currentColor' }),
       )
     }
-
-    // ── ui helpers ──
-    // Props in, elements out, at module scope: these are built once per
-    // evaluation of the bundle, never per render, and need nothing but props.
     const {
-      btnPrimary,
-      btnSecondary,
-      btnGhost,
-      textButton,
-      tabActive,
-      tabIdle,
-      chip,
-      chipRemovable,
-      chipName,
-      card,
-      label2,
-      hint,
-      sectionTitle,
+      btnPrimary: btnPrimary,
+      btnSecondary: btnSecondary,
+      btnGhost: btnGhost,
+      textButton: textButton,
+      tabActive: tabActive,
+      tabIdle: tabIdle,
+      chip: chip,
+      chipRemovable: chipRemovable,
+      chipName: chipName,
+      card: card,
+      label2: label2,
+      hint: hint,
+      sectionTitle: sectionTitle,
     } = design
-
-    /** A serif heading: the masthead title, the minutes title and the dialog title. */
     const serifTitle = (size, extra = {}) => ({
       fontFamily: SERIF,
       fontSize: size,
@@ -895,31 +824,24 @@ window.__ModuleLoader__.load({
       color: T.label,
       ...extra,
     })
-
-    /** The serif heading of a settings section. */
     const section = label => h('div', { style: sectionTitle() }, label)
-
-    /** One settings row: a secondary label column, its control and an optional note beneath. */
-    const settingRow = (label, control, options = {}) => {
-      // A bare number field takes its accessible name from the row label.
+    const settingRow = (label, control2, options = {}) => {
       const named =
-        control &&
-        control.type === 'input' &&
-        control.props &&
-        control.props.type === 'number' &&
-        !control.props['aria-label'] &&
+        control2 &&
+        control2.type === 'input' &&
+        control2.props &&
+        control2.props.type === 'number' &&
+        !control2.props['aria-label'] &&
         typeof label === 'string'
-          ? { ...control, props: { ...control.props, 'aria-label': label } }
-          : control
+          ? { ...control2, props: { ...control2.props, 'aria-label': label } }
+          : control2
       return h(
         'div',
-        { key: options.key, style: design.fieldRow() },
+        { key: options.key, style: fieldRow() },
         h('span', { style: label2() }, label),
         h('div', { style: { minWidth: 0 } }, named, options.hint ? h('div', { style: hint() }, options.hint) : null),
       )
     }
-
-    /** A settings toggle: a native checkbox inside its label, so the whole row is clickable. */
     const toggleRow = (label, checked, onchange, options = {}) =>
       h(
         'label',
@@ -943,11 +865,7 @@ window.__ModuleLoader__.load({
         }),
         h('span', null, label),
       )
-
     const divider = () => h('span', { style: { width: 1, height: 18, background: T.border1, flex: '0 0 auto' } })
-
-    /**
-    /** Text for assistive technology only. */
     const visuallyHidden = Object.freeze({
       position: 'absolute',
       width: 1,
@@ -956,22 +874,12 @@ window.__ModuleLoader__.load({
       clipPath: 'inset(50%)',
       whiteSpace: 'nowrap',
     })
-
-    /**
-     * One toolbar/menu button. `size: 'small'` is the speaker-menu variant;
-     * `ariaLabel` is for glyph-only labels, where `title` is not announced.
-     *
-     * A blocked action keeps its slot. Native `disabled` would suppress the
-     * pointer events some engines need for a tooltip, so the reason is carried
-     * by `aria-disabled`, described by a hidden node, and — when the control is
-     * activated anyway — handed to `options.onBlocked`, so the page can say it once.
-     */
     const actionButton = (label, onClick, options = {}) => {
       const blocked = options.disabled === true
       const reason = blocked ? (options.reason ?? options.title ?? null) : null
       const reasonId = reason ? domKey('reason', options.key ?? label) : undefined
       const rest =
-        options.size === 'small' ? { ...btnGhost(), height: 22, fontSize: type.xs, padding: '0 6px' } : btnGhost()
+        options.size === 'small' ? { ...btnGhost(), height: 24, fontSize: type.xs, padding: '0 7px' } : btnGhost()
       return h(
         'button',
         {
@@ -992,12 +900,6 @@ window.__ModuleLoader__.load({
       )
     }
     const smallButton = (label, onClick, key) => actionButton(label, onClick, { key, size: 'small' })
-
-    /**
-     * Keep Tab inside a modal dialog: wrap from the last focusable control to
-     * the first and back. The page content behind the dialog is inert as well;
-     * this is the fallback for a host without `inert`.
-     */
     const trapTabKey = event => {
       if (event.key !== 'Tab' || typeof event.currentTarget?.querySelectorAll !== 'function') return
       const focusable = [
@@ -1017,11 +919,6 @@ window.__ModuleLoader__.load({
         first.focus()
       }
     }
-
-    /**
-     * Left/Right arrow keys on a tablist move between tabs, as the tab pattern
-     * expects; `values` lists the tabs in DOM order.
-     */
     const tablistKeys = (values, onSelect) => event => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       const current = event.target
@@ -1030,15 +927,13 @@ window.__ModuleLoader__.load({
           ? [...event.currentTarget.querySelectorAll('[role="tab"]')]
           : []
       const at = tabs.indexOf(current)
-      if (at < 0) return
+      if (at < 0 || tabs.length === 0) return
       event.preventDefault()
-      const step = event.key === 'ArrowRight' ? 1 : values.length - 1
-      const next = (at + step) % values.length
+      const step = event.key === 'ArrowRight' ? 1 : tabs.length - 1
+      const next = (at + step) % tabs.length
       if (tabs[next] && typeof tabs[next].focus === 'function') tabs[next].focus()
       onSelect(values[next])
     }
-
-    /** One page tab: quiet text, an underline for the active one. */
     const pageTabButton = ({ label, value, active, onSelect }) =>
       h(
         'button',
@@ -1053,8 +948,6 @@ window.__ModuleLoader__.load({
         },
         label,
       )
-
-    /** One tab of the settings dialog. */
     const settingsTabButton = ({ id, label, active, onSelect }) =>
       h(
         'button',
@@ -1069,18 +962,10 @@ window.__ModuleLoader__.load({
         },
         label,
       )
-
-    /** The auto option plus one entry per supported language. */
     const languageOptions = autoLabel => [
       h('option', { key: 'auto', value: 'auto', style: optionStyle }, autoLabel),
       ...LANGS.map(lang => h('option', { key: lang.code, value: lang.code, style: optionStyle }, lang.name)),
     ]
-
-    /**
-     * A number field. Every one commits on blur: saving per keystroke would send
-     * "1" and clamp it back, and clearing the field would snap to the minimum
-     * mid-typing. `label` names the field for assistive technology.
-     */
     const numberInput = (value, step, min, max, onchange, label = '') =>
       h('input', {
         type: 'number',
@@ -1090,10 +975,8 @@ window.__ModuleLoader__.load({
         defaultValue: value,
         'aria-label': label || undefined,
         onBlur: event => onchange(Number(event.target.value)),
-        style: { ...design.field(), width: 84 },
+        style: { ...field(), width: 84 },
       })
-
-    /** One row of the model list: name, installed state, download button. */
     const modelRow = ({ t, modelKey, label, note, size, installed, offline, onDownload }) =>
       h(
         'div',
@@ -1132,7 +1015,6 @@ window.__ModuleLoader__.load({
               `${t('download')} ${size}`,
             ),
       )
-
     const EFFORT_LEVELS = [
       ['auto', 'effortAuto'],
       ['off', 'effortOff'],
@@ -1141,17 +1023,19 @@ window.__ModuleLoader__.load({
       ['max', 'effortMax'],
     ]
     const CONTEXT_LEVELS = [0, 1, 2, 3, 4, 5]
-
-    /** Model picker over the routes the host advertises. */
-    const modelSelect = ({ t, value, settingKey, routes, onPatch }) =>
+    const modelSelect = ({ t, value, settingKey, routes, onPatch, compact = false, label = null, hint = null }) =>
       h(
         'select',
         {
           value,
           onChange: event => void onPatch({ [settingKey]: event.target.value }),
-          title: t(settingKey),
-          'aria-label': t(settingKey),
-          style: { ...design.field(), maxWidth: 220 },
+          title: hint || t(settingKey),
+          'aria-label': label || t(settingKey),
+          style: {
+            ...field(),
+            maxWidth: 220,
+            ...(compact ? { height: 26, fontSize: type.xs, padding: '0 6px' } : {}),
+          },
         },
         h('option', { value: 'auto', style: optionStyle }, t('autoModel')),
         (routes || []).map(item =>
@@ -1166,8 +1050,7 @@ window.__ModuleLoader__.load({
           ),
         ),
       )
-
-    /** Reasoning-level picker; the same five levels for every model. */
+    const QuickControls = createQuickControls({ React, h, design: design, modelSelect })
     const effortSelect = ({ t, value, settingKey, onPatch }) =>
       h(
         'select',
@@ -1176,12 +1059,10 @@ window.__ModuleLoader__.load({
           onChange: event => void onPatch({ [settingKey]: event.target.value }),
           title: t(settingKey),
           'aria-label': t(settingKey),
-          style: { ...design.field(), maxWidth: 220 },
+          style: { ...field(), maxWidth: 220 },
         },
         EFFORT_LEVELS.map(([level, label]) => h('option', { key: level, value: level, style: optionStyle }, t(label))),
       )
-
-    /** How many preceding captions go along as translation context. */
     const contextSelect = ({ t, value, settingKey, onPatch }) =>
       h(
         'select',
@@ -1190,7 +1071,7 @@ window.__ModuleLoader__.load({
           onChange: event => void onPatch({ [settingKey]: Number(event.target.value) }),
           title: t(settingKey),
           'aria-label': t(settingKey),
-          style: { ...design.field(), maxWidth: 220 },
+          style: { ...field(), maxWidth: 220 },
         },
         CONTEXT_LEVELS.map(n =>
           h(
@@ -1200,16 +1081,10 @@ window.__ModuleLoader__.load({
           ),
         ),
       )
-
-    /** Label, level and a one-line note on the latency/quality tradeoff. */
     const effortRow = ({ t, label, hint: note, settingKey, value, onPatch }) =>
       settingRow(label, effortSelect({ t, value, settingKey, onPatch }), { key: settingKey, hint: note })
-
-    /** Same layout as the effort rows: label, control, one-line note. */
     const contextRow = ({ t, label, hint: note, settingKey, value, onPatch }) =>
       settingRow(label, contextSelect({ t, value, settingKey, onPatch }), { key: settingKey, hint: note })
-
-    /** A block of prompt text: label, note, then a tall field that saves on blur. */
     const promptField = (t, { label, note, placeholder, value, settingKey, onPatch, rows = 6 }) =>
       h(
         'div',
@@ -1217,7 +1092,13 @@ window.__ModuleLoader__.load({
         h(
           'div',
           {
-            style: { display: 'flex', alignItems: 'baseline', gap: space.sm, marginBottom: space.xs, flexWrap: 'wrap' },
+            style: {
+              display: 'flex',
+              alignItems: 'baseline',
+              gap: space.sm,
+              marginBottom: space.xs,
+              flexWrap: 'wrap',
+            },
           },
           h('span', { style: { fontSize: type.sm, color: T.label } }, label),
           h('span', { style: label2() }, note),
@@ -1228,11 +1109,9 @@ window.__ModuleLoader__.load({
           placeholder,
           rows,
           onBlur: event => void onPatch({ [settingKey]: event.target.value }),
-          style: { ...design.textarea(), width: '100%', minHeight: 96 },
+          style: { ...textarea(), width: '100%', minHeight: 96 },
         }),
       )
-
-    /** A status dot: the recording one pulses (see the injected CSS), every other state is still. */
     const statusDot = (color, recording) =>
       h('span', {
         'aria-hidden': true,
@@ -1246,11 +1125,6 @@ window.__ModuleLoader__.load({
           boxSizing: 'border-box',
         },
       })
-
-    // ── views ──
-    // A view is a hook-free function component: it takes props and returns
-    // elements, so it owns no state and reacts only to what it is handed.
-    /** One caption row: play button, speaker label, text, translations, refined. */
     function CaptionRow({
       t,
       caption,
@@ -1259,10 +1133,12 @@ window.__ModuleLoader__.load({
       currentMatchId,
       playingId,
       speakerIds,
+      speakerNumbers,
       isRenaming,
       renameValue,
       refinedOpen,
       onPlay,
+      onPlayText,
       onRenameInput,
       onRenameCommit,
       onRenameCancel,
@@ -1270,6 +1146,7 @@ window.__ModuleLoader__.load({
       onToggleRefined,
     }) {
       const liveMatchName = caption.speaker == null ? (caption.voiceMatch?.name ?? null) : null
+      const playText = onPlayText ?? onPlay
       const hasSpeakerControl =
         caption.speaker != null || caption.speakerConfidence === 0 || speakerIds.length > 0 || liveMatchName
       return h(
@@ -1287,11 +1164,15 @@ window.__ModuleLoader__.load({
             padding: `${space.xs}px ${space.sm}px`,
             borderRadius: radius.sm,
             background:
-              highlight === caption.id
-                ? COLORS.highlight
-                : currentMatchId === caption.id
-                  ? COLORS.searchMatch
-                  : 'transparent',
+              playingId === caption.id
+                ? COLORS.accentTint
+                : highlight === caption.id
+                  ? COLORS.highlight
+                  : currentMatchId === caption.id
+                    ? COLORS.searchMatch
+                    : 'transparent',
+            boxShadow: playingId === caption.id ? `inset 2px 0 0 ${ACCENT}` : undefined,
+            'data-playing': playingId === caption.id ? 'true' : undefined,
           },
         },
         h(
@@ -1337,7 +1218,7 @@ window.__ModuleLoader__.load({
                     if (event.key === 'Escape') onRenameCancel()
                   },
                   onBlur: () => void onRenameCommit(),
-                  style: { ...design.field(), height: 22, width: 96, fontSize: type.xs, padding: '0 6px' },
+                  style: { ...field(), height: 22, width: 96, fontSize: type.xs, padding: '0 6px' },
                 })
               : h(
                   'button',
@@ -1364,12 +1245,27 @@ window.__ModuleLoader__.load({
                       opacity: caption.speaker == null ? 0.7 : 1,
                     },
                   },
-                  caption.speaker == null ? t('speakerUnknown') : captionSpeakerLabel(t, caption),
+                  caption.speaker == null ? t('speakerUnknown') : captionSpeakerLabel(t, caption, speakerNumbers),
                 ),
         h(
           'div',
-          { style: { minWidth: 0, fontSize: type.md, lineHeight: 1.6, color: T.label } },
-          h('div', null, renderCaptionText(caption, query)),
+          {
+            onClick: transcriptClick(() => playText(caption)),
+            style: { minWidth: 0, fontSize: type.md, lineHeight: 1.6, color: T.label, cursor: 'pointer' },
+          },
+          h(
+            'span',
+            {
+              role: 'button',
+              tabIndex: 0,
+              'data-transcript-play': caption.id,
+              title: `${playingId === caption.id ? t('stopClip') : t('playClip')} · ${fmtTime(caption.t0)}`,
+              onKeyDown: transcriptKeys(() => playText(caption)),
+              className: 'dshm-hover-soft',
+              style: { borderRadius: radius.sm, outlineOffset: 2 },
+            },
+            renderCaptionText(caption, query),
+          ),
           ...translationLines(caption),
           caption.refined
             ? h(
@@ -1425,42 +1321,12 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /** Rows are props-only, so a tick that changes nothing re-renders nothing. */
     const MemoCaptionRow = memo(CaptionRow)
-
-    /** The caption list, or the reason there is none. */
-    /**
-     * Sources that the diarizer split into several speakers. On such a track a
-     * bare 我 / 对方 would hide that distinction, so the speaker number is shown.
-     */
-    function numberedSources(turns) {
-      const seen = new Map()
-      for (const turn of turns) {
-        if (turn.speaker === null || turn.speaker === undefined) continue
-        const key = turn.source ?? ''
-        if (!seen.has(key)) seen.set(key, new Set())
-        seen.get(key).add(String(turn.speaker))
-      }
-      return new Set([...seen].filter(([, speakers]) => speakers.size > 1).map(([key]) => key))
-    }
-
-    /** Who a turn belongs to, as the reader should see it. */
-    function speakerLabelOf(t, turn, numbered = new Set()) {
+    function speakerLabelOf(t, turn, speakerNumbers) {
       if (turn && turn.name) return String(turn.name)
-      const source = turn ? (turn.source ?? '') : ''
-      if (turn && turn.speaker !== null && turn.speaker !== undefined && numbered.has(source)) {
-        return source === 'remote'
-          ? t('speakerRemoteNumbered', { n: turn.speaker })
-          : t('speakerNumbered', { n: turn.speaker })
-      }
-      if (source === 'mic') return t('speakerMe')
-      if (source === 'remote') return t('speakerRemote')
-      if (turn && turn.speaker !== null && turn.speaker !== undefined) return t('speakerNumbered', { n: turn.speaker })
-      return t('speakerLabel')
+      const n = speakerNumber(turn, speakerNumbers)
+      return n == null ? t('speakerLabel') : t('speakerNumbered', { n })
     }
-
-    /** `text` with every case-insensitive hit of `query` wrapped in a mark, as children. */
     function markText(text, query) {
       const source = String(text ?? '')
       const needle = String(query ?? '').trim()
@@ -1485,17 +1351,42 @@ window.__ModuleLoader__.load({
       if (at < source.length) out.push(source.slice(at))
       return out
     }
-
-    /**
-     * One speaker turn: the label row names the speaker and the time (which
-     * plays the turn from its first caption), the paragraph is the turn's text,
-     * translations sit beneath it. The left rule marks the turn; a search hit
-     * tints it, and a hit inside the text is marked.
-     */
-    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, numbered, captionsById }) {
+    const hasSelectedTranscript = () => {
+      if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false
+      const selection = window.getSelection()
+      return Boolean(selection && String(selection).trim())
+    }
+    /** Clicking transcript text plays its segment; selecting text to copy must never start audio. */
+    const transcriptClick = play => event => {
+      if (!play) return
+      if (event) {
+        if (
+          event.defaultPrevented ||
+          event.button === 1 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey
+        )
+          return
+        const target = event.target
+        if (target && typeof target.closest === 'function' && target.closest('button, a, input, textarea, select'))
+          return
+      }
+      if (hasSelectedTranscript()) return
+      play()
+    }
+    const transcriptKeys = play => event => {
+      if (!event || (event.key !== 'Enter' && event.key !== ' ')) return
+      if (typeof event.preventDefault === 'function') event.preventDefault()
+      play()
+    }
+    function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, onPlayText, speakerNumbers, captionsById }) {
       const paragraphs = turnParagraphs(turn, captionsById)
+      const playText = onPlayText ?? onPlay
       const first = { id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }
       const playing = playingId === first.id
+      const inTurn = Boolean(playingId) && turn.captionIds.includes(playingId)
       const marked = Boolean(highlight) && turn.captionIds.includes(highlight)
       const translations = Object.entries(turn.translations ?? {}).filter(
         ([, line]) => typeof line === 'string' && line.trim(),
@@ -1505,10 +1396,10 @@ window.__ModuleLoader__.load({
         {
           id: domKey('mtg', first.id),
           style: {
-            padding: `${space.sm}px ${space.md}px ${space.sm}px ${space.md}px`,
+            padding: `${space.sm + 2}px ${space.md}px`,
             marginLeft: space.xs,
-            borderLeft: `2px solid ${marked ? COLORS.accent : T.border1}`,
-            marginBottom: space.xs,
+            borderLeft: `2px solid ${marked || inTurn ? COLORS.accent : T.border1}`,
+            marginBottom: space.sm,
             ...(marked ? { background: COLORS.highlight } : {}),
           },
         },
@@ -1526,7 +1417,7 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { style: { fontWeight: 600, fontSize: type.sm, color: T.label } },
-            speakerLabelOf(t, turn, numbered),
+            speakerLabelOf(t, turn, speakerNumbers),
           ),
           h(
             'button',
@@ -1549,11 +1440,16 @@ window.__ModuleLoader__.load({
             {
               key: `${para.captionId ?? 'p'}${index}`,
               id: index > 0 && para.first && para.captionId ? domKey('mtg', para.captionId) : undefined,
+              'data-playing': para.captionId === playingId ? 'true' : undefined,
               style: {
                 margin: index === 0 ? 0 : `${space.xs}px 0 0`,
                 fontSize: type.md,
                 lineHeight: 1.65,
                 color: T.label,
+                background: para.captionId === playingId ? COLORS.accentTint : undefined,
+                boxShadow: para.captionId === playingId ? `inset 2px 0 0 ${ACCENT}` : undefined,
+                borderRadius: radius.sm,
+                scrollMarginBlock: 48,
               },
             },
             index > 0 && para.first && para.captionId && para.t0 != null
@@ -1576,13 +1472,55 @@ window.__ModuleLoader__.load({
                   fmtTime(para.t0),
                 )
               : null,
-            markText(para.text, query),
+            h(
+              'span',
+              {
+                role: 'button',
+                tabIndex: 0,
+                'data-transcript-play': para.captionId ?? first.id,
+                title: `${playingId === para.captionId ? t('stopClip') : t('playClip')} · ${fmtTime(para.t0 ?? first.t0)}`,
+                onClick: transcriptClick(() =>
+                  playText({
+                    id: para.captionId ?? first.id,
+                    t0: para.t0 ?? first.t0,
+                    t1: para.t1 ?? first.t1,
+                    source: para.source ?? first.source,
+                  }),
+                ),
+                onKeyDown: transcriptKeys(() =>
+                  playText({
+                    id: para.captionId ?? first.id,
+                    t0: para.t0 ?? first.t0,
+                    t1: para.t1 ?? first.t1,
+                    source: para.source ?? first.source,
+                  }),
+                ),
+                className: 'dshm-hover-soft',
+                style: { cursor: 'pointer', borderRadius: radius.sm, outlineOffset: 2 },
+              },
+              markText(para.text, query),
+            ),
           ),
         ),
         translations.length > 0
           ? h(
               'div',
-              { style: { marginTop: space.xs, fontSize: type.sm, lineHeight: 1.6, color: T.label2 } },
+              {
+                role: 'button',
+                tabIndex: 0,
+                title: `${playing ? t('stopClip') : t('playClip')} · ${fmtTime(turn.t0)}`,
+                onClick: transcriptClick(() => playText(first)),
+                onKeyDown: transcriptKeys(() => playText(first)),
+                className: 'dshm-hover-soft',
+                style: {
+                  marginTop: space.xs,
+                  fontSize: type.sm,
+                  lineHeight: 1.6,
+                  color: T.label2,
+                  cursor: 'pointer',
+                  borderRadius: radius.sm,
+                },
+              },
               translations.map(([lang, line]) =>
                 h(
                   'div',
@@ -1596,13 +1534,7 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /**
-     * The meeting as a dialogue: one block per speaker turn, in order. The
-     * turns come from the engine (`/state.turns` live, `/meetings/<id>.turns`
-     * saved), built from the same captions the caption rows would show.
-     */
-    function DialogueView({ t, turns, status, query, highlight, playingId, onPlay, captions }) {
+    function DialogueView({ t, turns, status, query, highlight, playingId, onPlay, onPlayText, captions }) {
       const captionsById = React.useMemo(
         () => new Map((Array.isArray(captions) ? captions : []).map(caption => [String(caption.id), caption])),
         [captions],
@@ -1619,13 +1551,24 @@ window.__ModuleLoader__.load({
           ),
         )
       }
-      const numbered = numberedSources(turns)
+      const speakerNumbers = React.useMemo(() => speakerOrdinals(captions), [captions])
       return turns.map(turn =>
-        h(DialogueTurn, { key: turn.id, t, turn, playingId, highlight, query, onPlay, numbered, captionsById }),
+        h(DialogueTurn, {
+          key: turn.id,
+          t,
+          turn,
+          playingId,
+          highlight,
+          query,
+          onPlay,
+          onPlayText,
+          speakerNumbers,
+          captionsById,
+        }),
       )
     }
-
     function TranscriptView({ t, captions, status, renaming, showRefined, openRefined, ...row }) {
+      const speakerNumbers = React.useMemo(() => speakerOrdinals(captions), [captions])
       if (captions.length === 0) {
         return h(
           'div',
@@ -1651,14 +1594,13 @@ window.__ModuleLoader__.load({
           t,
           caption,
           ...row,
+          speakerNumbers,
           isRenaming,
           renameValue: isRenaming ? renaming.value : '',
           refinedOpen: Boolean(showRefined || openRefined[caption.id]),
         })
       })
     }
-
-    /** Document-level verification state; per-claim annotations live in the minutes body. */
     function MinutesAuditNotice({ t, audit }) {
       const counts = (audit && audit.counts) || {}
       const stale = Boolean(audit && audit.stale)
@@ -1694,17 +1636,12 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /** The minutes of the meeting on screen, rendered as a document from its markdown. */
-    /** The minutes' `## ` sections, keyed for the right pane's tabs. */
     const MINUTES_SECTION_KEYS = [
       ['overview', /^(速览|Overview|概要)$/],
       ['chapters', /^(章节|Chapters|章立て)$/],
       ['qa', /^(问答|Q&A|質疑応答)$/],
       ['metrics', /^(关键指标|Key figures|主要指標)$/],
     ]
-
-    /** Split the minutes Markdown by its `## ` headings; the title and unnamed sections stay in `rest`. */
     function splitMinutesSections(markdown) {
       const parts = { overview: [], chapters: [], qa: [], metrics: [], rest: [] }
       let current = 'rest'
@@ -1718,8 +1655,83 @@ window.__ModuleLoader__.load({
       }
       return Object.fromEntries(Object.entries(parts).map(([key, lines]) => [key, lines.join('\n').trim()]))
     }
-
-    /** Read a pasted image as a data URL for the upload. */
+    function nextPendingAnnotation(current, total, delta) {
+      if (total <= 0) return null
+      if (current === null || current < 0 || current >= total) return delta < 0 ? total - 1 : 0
+      return (current + delta + total) % total
+    }
+    function usePendingAnnotations(source, meetingKey, viewKey = 'all') {
+      const annotations = React.useMemo(() => pendingAnnotations(source), [source])
+      const scope = meetingKey ?? ''
+      const [picked, setPicked] = React.useState(null)
+      const total = annotations.length
+      const current =
+        picked && picked.scope === scope && picked.source === source && picked.index >= 0 && picked.index < total
+          ? picked.index
+          : null
+      const step = delta => {
+        const next = nextPendingAnnotation(current, total, delta)
+        if (next === null) return null
+        setPicked({ scope, source, index: next })
+        return next
+      }
+      React.useEffect(() => {
+        if (current === null) return
+        const node = document.getElementById(domKey('mtn', current))
+        if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView(scrollOptions('center'))
+      }, [picked, current, viewKey])
+      return { annotations, total, current, step, reset: () => setPicked(null) }
+    }
+    function MinutesPendingNav({ t, total, current, onStep, sticky = false }) {
+      if (total <= 0) return null
+      const navButton = (key, label, delta, text) =>
+        h(
+          'button',
+          {
+            key,
+            type: 'button',
+            className: 'dshm-btn',
+            'aria-label': label,
+            'aria-describedby': current === null ? undefined : domKey('mtn', current),
+            title: label,
+            onClick: () => onStep(delta),
+            style: { ...btnSecondary(), height: 26, padding: '0 8px', gap: 4, fontSize: type.xs },
+          },
+          text,
+        )
+      return h(
+        'div',
+        {
+          role: 'group',
+          'aria-label': t('minutesPendingNav'),
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: space.xs,
+            margin: `0 0 ${space.sm}px`,
+            padding: `${space.xs}px ${space.sm}px`,
+            borderRadius: radius.sm,
+            borderBottom: `1px solid ${T.border1}`,
+            background: sticky ? T.bgBase : 'transparent',
+            fontSize: type.xs,
+            lineHeight: 1.6,
+            ...(sticky ? { position: 'sticky', top: 0, zIndex: 2 } : {}),
+          },
+        },
+        h('span', { style: { fontWeight: 600, color: T.warn } }, t('minutesPendingLabel')),
+        h(
+          'span',
+          { role: 'status', 'aria-live': 'polite', style: { ...mono, color: T.label2 } },
+          current === null
+            ? t('minutesPendingTotal', { n: total })
+            : t('minutesPendingPosition', { current: current + 1, total }),
+        ),
+        h('span', { style: { flex: 1 } }),
+        navButton('prev', t('minutesPendingPrev'), -1, `‹ ${t('minutesPendingPrevShort')}`),
+        navButton('next', t('minutesPendingNext'), 1, `${t('minutesPendingNextShort')} ›`),
+      )
+    }
     const readImageFile = file =>
       new Promise((resolve, reject) => {
         const reader = new FileReader()
@@ -1727,17 +1739,12 @@ window.__ModuleLoader__.load({
         reader.onerror = () => reject(reader.error ?? new Error('cannot read image'))
         reader.readAsDataURL(file)
       })
-
-    /** 「笔记与提问」: one's own notes beside the record, and questions to the AI. */
-    function NotesQaPane({ t, notes, qa, meetingId = null, onSaveNotes, onAsk }) {
+    function NotesQaPane({ t, notes, qa, meetingId = null, onSaveNotes, onAsk, getTime = () => 0 }) {
       const [saveState, setSaveState] = React.useState('')
-      // The text is local while typing or pasting; a remount (another meeting)
-      // falls back to the saved notes prop.
       const [draft, setDraft] = React.useState(null)
       const value = typeof draft === 'string' ? draft : (notes ?? '')
       const areaRef = React.useRef(null)
       const [token, setToken] = React.useState('')
-      // An empty string shows an empty input regardless of what a reused slot held.
       const [question, setQuestion] = React.useState(null)
       const questionText = typeof question === 'string' ? question : ''
       const timer = React.useRef(null)
@@ -1747,7 +1754,6 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         latest.current = notes ?? ''
       }, [notes])
-      // Leaving the pane saves what was typed but not yet committed.
       React.useEffect(
         () => () => {
           if (timer.current) {
@@ -1758,10 +1764,10 @@ window.__ModuleLoader__.load({
         },
         [],
       )
-      const commit = value => {
+      const commit = value2 => {
         timer.current = null
         setSaveState('saving')
-        void Promise.resolve(onSaveNotes(value)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
+        void Promise.resolve(onSaveNotes(value2)).then(ok => setSaveState(ok ? 'saved' : 'failed'))
       }
       React.useEffect(() => {
         let live = true
@@ -1786,7 +1792,6 @@ window.__ModuleLoader__.load({
         clearTimeout(timer.current)
         commit(latest.current)
       }
-      /** Put a snippet into the notes at the caret (or replace the selection) and save shortly. */
       const insertText = snippet => {
         const area = areaRef.current
         const current = latest.current ?? ''
@@ -1799,8 +1804,16 @@ window.__ModuleLoader__.load({
         if (timer.current) clearTimeout(timer.current)
         timer.current = setTimeout(() => commit(latest.current), 900)
       }
-      // Pasting an image file uploads it beside the notes and inserts its Markdown.
-      const pasteImages = async files => {
+      const addNote = () => {
+        const pending = String(areaRef.noteDraft ?? '').trim()
+        const entry = timestampedNote(pending, getTime())
+        if (!entry) return
+        insertText(entry)
+        areaRef.noteDraft = ''
+        const composer = typeof document !== 'undefined' ? document.getElementById('dshm-note-composer') : null
+        if (composer) composer.value = ''
+      }
+      const pasteImages = async (files, seconds = getTime()) => {
         for (const file of files) {
           try {
             const data = await readImageFile(file)
@@ -1814,7 +1827,7 @@ window.__ModuleLoader__.load({
               setSaveState('failed')
               continue
             }
-            insertText(imageMarkdown(name))
+            insertText(timestampedImageMarkdown(name, seconds))
           } catch {
             setSaveState('failed')
           }
@@ -1837,9 +1850,14 @@ window.__ModuleLoader__.load({
         }
         if (files.length === 0) return
         if (typeof event.preventDefault === 'function') event.preventDefault()
-        void pasteImages(files)
+        if (event.currentTarget?.id === 'dshm-note-composer' && areaRef.current) {
+          const end = String(latest.current ?? '').length
+          areaRef.current.selectionStart = end
+          areaRef.current.selectionEnd = end
+        }
+        void pasteImages(files, getTime())
       }
-      const imageNames = noteImages(value)
+      const imageEntries = noteImageEntries(value)
       const imageUrl = name =>
         `${HTTP_ORIGIN}/notes/image?name=${encodeURIComponent(name)}` +
         (meetingId ? `&meeting=${encodeURIComponent(meetingId)}` : '') +
@@ -1856,8 +1874,51 @@ window.__ModuleLoader__.load({
         { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'div',
-          { style: { padding: `${space.sm}px ${space.lg}px`, fontSize: type.sm, fontWeight: 600, color: T.label } },
+          {
+            style: { padding: `${space.sm}px ${space.lg}px`, fontSize: type.sm, fontWeight: 600, color: T.label },
+          },
           t('myNotes'),
+        ),
+        h(
+          'div',
+          {
+            role: 'group',
+            'aria-label': t('noteComposerLabel'),
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.xs,
+              margin: `0 ${space.lg}px ${space.sm}px`,
+              minWidth: 0,
+            },
+          },
+          h('input', {
+            id: 'dshm-note-composer',
+            type: 'text',
+            placeholder: t('noteComposerPlaceholder'),
+            'aria-label': t('noteComposerLabel'),
+            onChange: event => {
+              areaRef.noteDraft = event.target.value
+            },
+            onPaste: paste,
+            onKeyDown: event => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault()
+                addNote()
+              }
+            },
+            style: { ...field(), flex: 1, minWidth: 0 },
+          }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshm-btn',
+              onClick: addNote,
+              style: { ...btnSecondary(), flexShrink: 0 },
+            },
+            t('noteAdd'),
+          ),
         ),
         h('textarea', {
           value,
@@ -1868,7 +1929,7 @@ window.__ModuleLoader__.load({
           onBlur: blur,
           onPaste: paste,
           style: {
-            ...design.field(),
+            ...field(),
             margin: `0 ${space.lg}px`,
             minHeight: 90,
             flex: '0 0 auto',
@@ -1888,32 +1949,53 @@ window.__ModuleLoader__.load({
                 ? t('notesSaveFailed')
                 : t('notesHint'),
         ),
-        imageNames.length > 0
+        imageEntries.length > 0
           ? h(
               'div',
-              { style: { display: 'flex', flexWrap: 'wrap', gap: space.xs, padding: `0 ${space.lg}px ${space.sm}px` } },
-              ...imageNames.map(name =>
+              {
+                style: {
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'flex-start',
+                  gap: space.sm,
+                  padding: `0 ${space.lg}px ${space.sm}px`,
+                },
+              },
+              ...imageEntries.map(entry =>
                 token
                   ? h(
-                      'a',
+                      'figure',
                       {
-                        key: name,
-                        href: imageUrl(name),
-                        target: '_blank',
-                        rel: 'noopener noreferrer',
-                        style: { display: 'block', maxWidth: '100%' },
+                        key: entry.name,
+                        style: { margin: 0, maxWidth: '100%', display: 'flex', flexDirection: 'column', gap: 3 },
                       },
-                      h('img', {
-                        src: imageUrl(name),
-                        alt: t('noteImage'),
-                        style: {
-                          maxWidth: '100%',
-                          maxHeight: 180,
-                          borderRadius: radius.sm,
-                          border: `1px solid ${T.border1}`,
-                          display: 'block',
+                      h(
+                        'a',
+                        {
+                          href: imageUrl(entry.name),
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                          style: { display: 'block', maxWidth: '100%' },
                         },
-                      }),
+                        h('img', {
+                          src: imageUrl(entry.name),
+                          alt: t('noteImage'),
+                          style: {
+                            maxWidth: '100%',
+                            maxHeight: 180,
+                            borderRadius: radius.sm,
+                            border: `1px solid ${T.border1}`,
+                            display: 'block',
+                          },
+                        }),
+                      ),
+                      entry.time
+                        ? h(
+                            'figcaption',
+                            { style: { ...label2(), ...mono, color: T.label2 } },
+                            t('noteImageAt', { time: entry.time }),
+                          )
+                        : null,
                     )
                   : null,
               ),
@@ -1973,7 +2055,7 @@ window.__ModuleLoader__.load({
                 send()
               }
             },
-            style: { ...design.field(), flex: 1, minWidth: 0 },
+            style: { ...field(), flex: 1, minWidth: 0 },
           }),
           h(
             'button',
@@ -1989,12 +2071,71 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /** The wide layout's right column: AI minutes, or one's own notes and questions. */
-    function MeetingRightPane({ t, minutesProps, notesProps }) {
-      // null means minutes; only an explicit notes pick switches.
-      const [picked, setPicked] = React.useState(null)
-      const tab = picked === 'notes' ? 'notes' : 'minutes'
+    function ReadingColumns({ t, width, preference, children }) {
+      const [ratio, setRatio] = React.useState(() => preference.current)
+      const available = width - 12
+      const min = Math.max(30, Math.ceil((370 / available) * 100))
+      const max = 100 - min
+      const clamp = value => Math.min(max, Math.max(min, Math.round(value)))
+      const left = clamp(Number.isFinite(ratio) ? ratio : 50)
+      const resize = value => {
+        preference.current = clamp(value)
+        setRatio(preference.current)
+      }
+      const onKeyDown = event => {
+        const targets = { ArrowLeft: left - 2, ArrowRight: left + 2, Home: min, End: max, Enter: 50 }
+        if (!Object.hasOwn(targets, event.key)) return
+        event.preventDefault()
+        event.stopPropagation()
+        resize(targets[event.key])
+      }
+      return h(
+        'div',
+        {
+          style: {
+            display: 'grid',
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            gridTemplateRows: 'minmax(0, 1fr)',
+            gridTemplateColumns: `minmax(0, ${left}fr) 12px minmax(0, ${100 - left}fr)`,
+          },
+        },
+        children[0],
+        h(
+          'div',
+          {
+            role: 'separator',
+            tabIndex: 0,
+            className: 'dshm-resize',
+            'aria-label': t('columnResize'),
+            'aria-describedby': 'dshm-resize-help',
+            'aria-orientation': 'vertical',
+            'aria-valuemin': min,
+            'aria-valuemax': max,
+            'aria-valuenow': left,
+            'aria-valuetext': `${left}%`,
+            title: t('columnResizeHint'),
+            onKeyDown,
+            onDoubleClick: () => resize(50),
+            onPointerDown: event => {
+              if (event.button !== 0 || !event.isPrimary) return
+              event.currentTarget.focus({ preventScroll: true })
+              event.currentTarget.setPointerCapture(event.pointerId)
+            },
+            onPointerMove: event => {
+              const handle = event.currentTarget
+              if (!handle.hasPointerCapture(event.pointerId)) return
+              const rect = handle.parentElement.getBoundingClientRect()
+              if (rect.width > 12) resize(((event.clientX - rect.left - 6) / (rect.width - 12)) * 100)
+            },
+          },
+          h('span', { id: 'dshm-resize-help', style: visuallyHidden }, t('columnResizeHint')),
+        ),
+        children[1],
+      )
+    }
+    function MeetingRightPane({ t, minutesProps, notesProps, tab, onSelect }) {
       const tabs = [
         ['minutes', t('minutes')],
         ['notes', t('notes')],
@@ -2006,13 +2147,20 @@ window.__ModuleLoader__.load({
           'div',
           {
             role: 'tablist',
-            'aria-label': t('minutes'),
+            'aria-label': tabs.map(([, label]) => label).join(' / '),
+            onKeyDown: tablistKeys(
+              tabs.map(([key]) => key),
+              onSelect,
+            ),
             style: {
               display: 'flex',
               alignItems: 'center',
               gap: space.xs,
-              padding: `0 ${space.md}px`,
+              padding: `${space.xs}px ${space.md}px`,
               borderBottom: `1px solid ${T.border1}`,
+              flexShrink: 0,
+              flexWrap: 'wrap',
+              minWidth: 0,
             },
           },
           ...tabs.map(([key, label]) =>
@@ -2022,28 +2170,53 @@ window.__ModuleLoader__.load({
                 key,
                 type: 'button',
                 role: 'tab',
+                id: `dshm-right-${key}`,
+                'aria-controls': 'dshm-right-content',
                 'aria-selected': tab === key ? 'true' : 'false',
-                onClick: () => setPicked(key === 'notes' ? 'notes' : null),
+                onClick: () => onSelect(key),
                 className: 'dshm-btn',
-                style: tab === key ? tabActive() : tabIdle(),
+                style: {
+                  ...chip(tab === key ? 'solid' : 'idle'),
+                  cursor: 'pointer',
+                  font: 'inherit',
+                  padding: '2px 10px',
+                  fontWeight: 600,
+                  flexShrink: 0,
+                },
               },
               label,
             ),
           ),
         ),
-        tab === 'minutes'
-          ? h(MinutesSplitPane, minutesProps)
-          : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
+        h(
+          'div',
+          {
+            role: 'tabpanel',
+            id: 'dshm-right-content',
+            'aria-labelledby': `dshm-right-${tab}`,
+            style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 },
+          },
+          tab === 'minutes'
+            ? h(MinutesSplitPane, minutesProps)
+            : h(NotesQaPane, { ...notesProps, key: notesProps.meetingKey }),
+        ),
       )
     }
-
-    /** The minutes as tabbed sections, the way a notes app shows them beside the record. */
-    function MinutesSplitPane({ t, minutes, audit, viewing, onJump, onCopy, busy = false, onGenerate }) {
+    function MinutesSplitPane({
+      t,
+      minutes,
+      audit,
+      viewing,
+      onJump,
+      onCopy,
+      busy = false,
+      onGenerate,
+      meetingKey = null,
+    }) {
       const source = viewing ? viewing.minutes : minutes
       const loaded = source !== null
       const hasMinutes = loaded && source.trim().length > 0
-      // null means "the first section the minutes have".
-      const [section, setSection] = React.useState(null)
+      const [section2, setSection] = React.useState(null)
       const parts = hasMinutes ? splitMinutesSections(source) : {}
       const tabs = hasMinutes
         ? [
@@ -2054,79 +2227,144 @@ window.__ModuleLoader__.load({
             ['all', t('sectionAll')],
           ].filter(([key]) => key === 'all' || parts[key])
         : []
-      const active = tabs.some(([key]) => key === section) ? section : tabs[0]?.[0]
+      const active = tabs.some(([key]) => key === section2) ? section2 : tabs[0]?.[0]
       const shown = hasMinutes ? (active === 'all' ? source : parts[active]) : ''
+      const pending = usePendingAnnotations(hasMinutes ? source : '', meetingKey, active)
+      const shownStart = hasMinutes ? (active === 'all' ? 0 : source.indexOf(shown)) : -1
+      const annotationOffset = pending.annotations.filter(at => at < shownStart).length
+      const annotationMarks = pending.total > 0 ? { offset: annotationOffset, current: pending.current } : null
+      const stepAnnotation = delta => {
+        const next = pending.step(delta)
+        if (next === null || !hasMinutes || active === 'all') return
+        const at = pending.annotations[next]
+        const start = source.indexOf(shown)
+        if (start < 0 || at < start || at >= start + shown.length) setSection('all')
+      }
+      const selectSection = key => {
+        if (active !== key) pending.reset()
+        setSection(key)
+      }
       const generateLabel = busy ? t('minutesGenerating') : hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
+      const actionButtonStyle = {
+        ...btnSecondary(),
+        height: 28,
+        padding: '0 10px',
+        fontSize: type.sm,
+        flexShrink: 0,
+      }
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } },
         h(
           'div',
           {
-            role: 'tablist',
-            'aria-label': t('minutes'),
             style: {
               display: 'flex',
               alignItems: 'center',
-              gap: space.xs,
-              padding: `${space.xs}px ${space.md}px`,
+              gap: `${space.xs}px ${space.sm}px`,
+              padding: `${space.sm}px ${space.md}px ${space.xs}px`,
               borderBottom: `1px solid ${T.border1}`,
               flexWrap: 'wrap',
+              flexShrink: 0,
+              minWidth: 0,
             },
           },
-          ...tabs.map(([key, label]) =>
+          h(
+            'div',
+            {
+              role: 'tablist',
+              'aria-label': t('minutes'),
+              onKeyDown: tablistKeys(
+                tabs.map(([key]) => key),
+                selectSection,
+              ),
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 2,
+                flexWrap: 'wrap',
+                flex: '1 1 auto',
+                minWidth: 0,
+              },
+            },
+            ...tabs.map(([key, label]) =>
+              h(
+                'button',
+                {
+                  key,
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': active === key ? 'true' : 'false',
+                  'aria-current': active === key ? 'page' : undefined,
+                  onClick: () => selectSection(key),
+                  className: 'dshm-btn',
+                  style: {
+                    ...(active === key ? tabActive() : tabIdle()),
+                    marginRight: 0,
+                    padding: '4px 2px',
+                    fontSize: type.sm,
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                label,
+              ),
+            ),
+          ),
+          // The minutes actions live on the pane itself and stay together as
+          // one right-aligned group, dropping to their own line when narrow.
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: space.xs,
+                flexShrink: 0,
+                marginLeft: 'auto',
+                flexWrap: 'wrap',
+                minWidth: 0,
+              },
+            },
             h(
               'button',
               {
-                key,
                 type: 'button',
-                role: 'tab',
-                'aria-selected': active === key ? 'true' : 'false',
-                'aria-current': active === key ? 'page' : undefined,
-                onClick: () => setSection(key),
                 className: 'dshm-btn',
-                style: active === key ? tabActive() : tabIdle(),
+                onClick: () => {
+                  if (onGenerate) onGenerate()
+                },
+                disabled: busy,
+                'aria-label': generateLabel,
+                style: { ...actionButtonStyle, ...(busy ? disabledStyle : {}) },
               },
-              label,
+              generateLabel,
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                style: { ...actionButtonStyle, ...(hasMinutes ? {} : disabledStyle) },
+                onClick: () => void onCopy(source),
+                disabled: !hasMinutes,
+              },
+              t('copyMinutes'),
             ),
           ),
-          h('span', { style: { flex: 1 } }),
-          // The generate/regenerate control lives on the minutes pane itself: in
-          // the two-column layout the page tab is the dialogue, so the tab bar's
-          // minutes actions are not on screen. A failed or empty run stays
-          // clickable the moment it is no longer generating.
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              onClick: () => {
-                if (onGenerate) onGenerate()
-              },
-              disabled: busy,
-              'aria-label': generateLabel,
-              style: {
-                ...btnSecondary(),
-                height: 26,
-                padding: '0 10px',
-                fontSize: type.sm,
-                ...(busy ? disabledStyle : {}),
-              },
-            },
-            generateLabel,
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              style: { ...textButton(), color: T.label2, ...(hasMinutes ? {} : disabledStyle) },
-              onClick: () => void onCopy(source),
-              disabled: !hasMinutes,
-            },
-            t('copyMinutes'),
-          ),
         ),
+        pending.total > 0
+          ? h(
+              'div',
+              { style: { padding: `${space.xs}px ${space.md}px 0` } },
+              h(MinutesPendingNav, {
+                t,
+                total: pending.total,
+                current: pending.current,
+                onStep: stepAnnotation,
+              }),
+            )
+          : null,
         h(
           'div',
           {
@@ -2134,91 +2372,187 @@ window.__ModuleLoader__.load({
               flex: 1,
               minHeight: 0,
               overflowY: 'auto',
-              padding: `${space.sm}px ${space.lg}px ${space.xl}px`,
+              padding: `${space.sm}px ${space.md}px ${space.lg}px`,
               fontSize: type.md,
-              lineHeight: 1.7,
+              lineHeight: 1.75,
             },
           },
           !loaded
             ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
             : !hasMinutes
-              ? h(MinutesPane, { t, minutes, audit, viewing, onJump })
+              ? h(MinutesPane, { t, minutes, audit, viewing, onJump, meetingKey })
               : h(
                   React.Fragment,
                   null,
                   active === 'all' || active === 'overview' ? h(MinutesAuditNotice, { t, audit }) : null,
-                  renderMarkdown(shown, onJump),
+                  renderMarkdown(shown, onJump, annotationMarks),
                 ),
         ),
       )
     }
-
-    /**
-     * Play the record from a point, one clip after another, so the left pane
-     * has a player bar like a recorder. Pausing stops the current clip;
-     * resuming restarts that clip.
-     */
-    function usePlayer(items, playingId, play, stop) {
-      const [active, setActive] = React.useState(false)
-      const [index, setIndex] = React.useState(0)
-      const [rate, setRate] = React.useState(1)
-      const rateRef = React.useRef(1)
-      rateRef.current = rate
-      const requested = React.useRef(null)
-      const started = React.useRef(false)
-      React.useEffect(() => {
-        if (!active) return undefined
-        if (playingId !== null) {
-          if (playingId === requested.current) started.current = true
-          return undefined
-        }
-        if (requested.current !== null) {
-          // The clip has not begun yet: the token is still being fetched.
-          if (!started.current) return undefined
-          requested.current = null
-          started.current = false
-          setIndex(current => current + 1)
-          return undefined
-        }
-        if (index >= items.length) {
-          setActive(false)
-          return undefined
-        }
-        const item = items[index]
-        if (!item) {
-          setIndex(current => current + 1)
-          return undefined
-        }
-        requested.current = item.id
-        void play(item)
-        return undefined
-      }, [active, playingId, index, items, play])
-      React.useEffect(
-        () => () => {
-          if (active) stop()
-        },
-        [active, stop],
-      )
-      const toggle = () => {
-        if (active) {
-          setActive(false)
-          stop()
-        } else {
-          setActive(true)
-        }
+    function PlayerBar({ t, player, total }) {
+      useClock(player.active)
+      const [scrub, setScrub] = React.useState(null)
+      const scrubRef = React.useRef(null)
+      const maxTime = total > 0 ? total : Math.max(player.position(), 1)
+      const elapsed = Math.min(maxTime, Math.max(0, scrub == null ? player.position() : scrub))
+      const preview = next => {
+        const value = Math.min(maxTime, Math.max(0, next))
+        scrubRef.current = value
+        setScrub(value)
+        if (player.preview) player.preview(value)
       }
-      const cycleRate = () => setRate(current => (current === 1 ? 1.5 : current === 1.5 ? 2 : 1))
-      const current = items[Math.min(index, Math.max(0, items.length - 1))]
-      return { active, rate, rateRef, toggle, cycleRate, current }
+      const cancelPreview = () => {
+        scrubRef.current = null
+        setScrub(null)
+        if (player.preview) player.preview(null)
+      }
+      const commit = () => {
+        const at = scrubRef.current
+        if (at == null) return
+        scrubRef.current = null
+        setScrub(null)
+        player.seek(at)
+      }
+      const percent = total > 0 ? Math.min(100, (elapsed / total) * 100) : 0
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: `${space.xs + 2}px ${space.md}px`,
+            borderTop: `1px solid ${T.border1}`,
+            background: T.bgBase,
+            flexShrink: 0,
+            minWidth: 0,
+          },
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dshm-btn',
+            'aria-label': player.active ? t('pause') : t('play'),
+            onClick: player.toggle,
+            disabled: !player.available,
+            style: {
+              ...btnPrimary(),
+              width: 30,
+              height: 30,
+              padding: 0,
+              borderRadius: 15,
+              fontSize: type.xs,
+              flexShrink: 0,
+              ...(!player.available ? disabledStyle : {}),
+            },
+          },
+          player.active ? '❚❚' : '▶',
+        ),
+        h(
+          'span',
+          {
+            style: {
+              ...mono,
+              fontSize: type.xs,
+              color: T.label2,
+              whiteSpace: 'nowrap',
+              minWidth: 34,
+              textAlign: 'right',
+            },
+          },
+          fmtTime(elapsed),
+        ),
+        h('input', {
+          type: 'range',
+          className: 'dshm-scrub',
+          min: 0,
+          max: maxTime,
+          step: 0.1,
+          value: elapsed,
+          disabled: !player.available || total <= 0,
+          'aria-label': t('playbackPosition'),
+          'aria-valuetext': `${fmtTime(elapsed)} / ${fmtTime(total)}`,
+          title: t('playbackSeekHint'),
+          onChange: event => preview(Number(event.target.value)),
+          onPointerUp: commit,
+          onPointerCancel: cancelPreview,
+          onKeyUp: commit,
+          onBlur: commit,
+          style: { '--dshm-progress': `${percent}%` },
+        }),
+        h(
+          'span',
+          { style: { ...mono, fontSize: type.xs, color: T.label2, whiteSpace: 'nowrap', minWidth: 34 } },
+          fmtTime(total),
+        ),
+        h(
+          'select',
+          {
+            className: 'dshm-btn',
+            'aria-label': t('playSpeed'),
+            title: t('playSpeed'),
+            value: player.rate,
+            onChange: event => player.setRate(Number(event.target.value)),
+            style: {
+              ...design.field(),
+              width: 'auto',
+              height: 24,
+              padding: '0 4px',
+              fontSize: type.xs,
+              ...mono,
+              color: T.label2,
+              cursor: 'pointer',
+              flexShrink: 0,
+            },
+          },
+          ...PLAYBACK_RATES.map(rate => h('option', { key: rate, value: rate, style: optionStyle }, `${rate}×`)),
+        ),
+      )
     }
 
-    /** `meetingDateLabel` gives a date and a time; the header shows both as one line. */
     function dateLabelText(when) {
       if (!when || typeof when === 'string') return String(when ?? '')
       return when.fallback ? String(when.date ?? '') : [when.date, when.time].filter(Boolean).join(' ')
     }
-
-    /** The left column: the record, with its header, search, copy and a player bar. */
+    function BackToPlayback({ t, view }) {
+      if (!view.playbackAway || !view.playingId) return null
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            justifyContent: 'center',
+            padding: `${space.xs}px ${space.md}px`,
+            borderTop: `1px solid ${T.border1}`,
+            background: T.bgBase,
+            flexShrink: 0,
+          },
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dshm-btn',
+            'data-back-to-playback': 'true',
+            title: t('backToPlaybackHint'),
+            onClick: view.returnToPlayback,
+            style: {
+              ...btnSecondary(),
+              height: 26,
+              padding: '0 12px',
+              fontSize: type.xs,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              whiteSpace: 'nowrap',
+            },
+          },
+          `↓ ${t('backToPlayback')}`,
+        ),
+      )
+    }
     function TranscriptSplitPane({
       t,
       title,
@@ -2237,66 +2571,127 @@ window.__ModuleLoader__.load({
       listRef,
       onListScroll,
     }) {
-      const body =
-        turns.length > 0
-          ? turns.map(turn => ({ id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }))
-          : captions
-      const elapsed = player.active && player.current ? player.current.t0 : 0
       const total = durationSeconds ?? (captions.length > 0 ? captions[captions.length - 1].t1 : 0)
+      const transcriptTags = Array.isArray(tags)
+        ? tags.filter(tag => tag !== null && tag !== undefined && tag !== '')
+        : []
+      const shownTags = transcriptTags.slice(0, 3)
+      const hiddenTags = transcriptTags.slice(shownTags.length)
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
-        h(
-          'div',
-          { style: { padding: `${space.md}px ${space.lg}px ${space.xs}px`, borderBottom: `1px solid ${T.border1}` } },
-          h('div', { style: serifTitle(type.lg, { lineHeight: 1.3 }) }, title),
-          h(
-            'div',
-            {
-              style: {
-                ...label2(),
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: `${space.xs}px ${space.md}px`,
-                marginTop: space.xs,
-                alignItems: 'center',
-              },
-            },
-            h('span', null, dateLabel),
-            h('span', null, t('wordCount', { n: wordCount, m: Math.max(1, Math.round(wordCount / 500)) })),
-            ...(tags || []).map(tag => h('span', { key: tag, style: chip() }, tag)),
-          ),
-        ),
+        // The masthead already announces the meeting; the record column only
+        // needs a quiet header: which pane, how much text, when, and copy.
         h(
           'div',
           {
             style: {
               display: 'flex',
-              alignItems: 'center',
+              alignItems: 'flex-start',
               gap: space.sm,
-              padding: `${space.xs}px ${space.md}px ${space.xs}px ${space.lg}px`,
+              padding: `${space.xs}px ${space.md}px`,
               borderBottom: `1px solid ${T.border1}`,
+              flexShrink: 0,
+              minWidth: 0,
             },
           },
-          view.search
-            ? h(MeetingSearchBox, {
-                t,
-                search: view.search,
-                query: view.query,
-                occurrences: view.occurrences,
-                safeMatchIndex: view.safeMatchIndex,
-                onSearch: view.updateSearch,
-                onStep: view.stepMatch,
-              })
-            : null,
-          h('span', { style: { flex: 1 } }),
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 } },
+            h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  columnGap: space.sm,
+                  rowGap: 2,
+                  minWidth: 0,
+                  fontSize: type.xs,
+                  lineHeight: 1.6,
+                  color: T.label2,
+                },
+              },
+              h(
+                'span',
+                {
+                  title: title || undefined,
+                  style: {
+                    fontFamily: SERIF,
+                    fontSize: type.md,
+                    fontWeight: 600,
+                    color: T.label,
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                t('transcript'),
+              ),
+              h(
+                'span',
+                { style: { ...mono, whiteSpace: 'nowrap' } },
+                t('wordCount', { n: wordCount, m: Math.max(1, Math.round(wordCount / 500)) }),
+              ),
+              dateLabel
+                ? h(
+                    'span',
+                    {
+                      style: {
+                        ...mono,
+                        whiteSpace: 'nowrap',
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      },
+                    },
+                    dateLabel,
+                  )
+                : null,
+            ),
+            shownTags.length > 0
+              ? h(
+                  'div',
+                  {
+                    title: transcriptTags.join(' · '),
+                    style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 },
+                  },
+                  ...shownTags.map(tag =>
+                    h(
+                      'span',
+                      {
+                        key: tag,
+                        style: { ...chip(), padding: '0 6px', fontSize: type.xs, lineHeight: 1.7, flexShrink: 0 },
+                      },
+                      tag,
+                    ),
+                  ),
+                  hiddenTags.length > 0
+                    ? h(
+                        'span',
+                        {
+                          style: { ...label2(), ...mono, whiteSpace: 'nowrap', flexShrink: 0 },
+                          title: hiddenTags.join(' · '),
+                        },
+                        `+${hiddenTags.length}`,
+                      )
+                    : null,
+                )
+              : null,
+          ),
           h(
             'button',
             {
               type: 'button',
               className: 'dshm-btn',
-              style: { ...textButton(), color: T.label2 },
               onClick: () => void onCopyTranscript(),
+              style: {
+                ...btnSecondary(),
+                height: 28,
+                padding: '0 10px',
+                fontSize: type.sm,
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+              },
             },
             t('copyTranscript'),
           ),
@@ -2308,7 +2703,7 @@ window.__ModuleLoader__.load({
               flex: 1,
               minHeight: 0,
               overflowY: 'auto',
-              padding: `${space.sm}px ${space.lg}px`,
+              padding: `${space.sm}px ${space.md}px ${space.lg}px`,
               fontSize: type.md,
               lineHeight: 1.6,
             },
@@ -2325,6 +2720,7 @@ window.__ModuleLoader__.load({
                 highlight: view.highlight,
                 playingId: view.playingId,
                 onPlay: view.playCaption,
+                onPlayText: view.playCaptionText,
               })
             : h(TranscriptView, {
                 t,
@@ -2339,6 +2735,7 @@ window.__ModuleLoader__.load({
                 showRefined: view.showRefined,
                 openRefined: view.openRefined,
                 onPlay: view.playCaption,
+                onPlayText: view.playCaptionText,
                 onRenameInput: speakers.renameInput,
                 onRenameCommit: speakers.commitRename,
                 onRenameCancel: speakers.cancelRename,
@@ -2346,68 +2743,13 @@ window.__ModuleLoader__.load({
                 onToggleRefined: view.toggleRefined,
               }),
         ),
-        // The player bar: play or pause, the time inside the record, a progress
-        // line, and the speed.
-        h(
-          'div',
-          {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: space.sm,
-              padding: `${space.xs}px ${space.lg}px`,
-              borderTop: `1px solid ${T.border1}`,
-            },
-          },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              'aria-label': player.active ? t('pause') : t('play'),
-              onClick: player.toggle,
-              disabled: body.length === 0,
-              style: {
-                ...btnPrimary(),
-                width: 32,
-                height: 32,
-                padding: 0,
-                borderRadius: 16,
-                ...(body.length === 0 ? disabledStyle : {}),
-              },
-            },
-            player.active ? '❚❚' : '▶',
-          ),
-          h('span', { style: { ...mono, fontSize: type.sm, color: T.label2 } }, fmtTime(elapsed)),
-          h(
-            'div',
-            { style: { flex: 1, height: 3, borderRadius: 2, background: T.bgLayer2, overflow: 'hidden' } },
-            h('div', {
-              style: {
-                width: `${total > 0 ? Math.min(100, (elapsed / total) * 100) : 0}%`,
-                height: '100%',
-                background: ACCENT,
-              },
-            }),
-          ),
-          h('span', { style: { ...mono, fontSize: type.sm, color: T.label2 } }, fmtTime(total)),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              style: { ...textButton(), ...mono, color: T.label2 },
-              onClick: player.cycleRate,
-              'aria-label': t('playSpeed'),
-            },
-            `${player.rate}x`,
-          ),
-        ),
+        h(BackToPlayback, { t, view }),
+        h(PlayerBar, { t, player, total }),
       )
     }
-
-    function MinutesPane({ t, minutes, audit, viewing, onJump }) {
+    function MinutesPane({ t, minutes, audit, viewing, onJump, meetingKey = null }) {
       const source = viewing ? viewing.minutes : minutes
+      const pending = usePendingAnnotations(typeof source === 'string' ? source : '', meetingKey)
       if (source === null)
         return h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
       if (!source.trim()) {
@@ -2426,51 +2768,158 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: { padding: `${space.xs}px ${space.xs}px ${space.xl}px`, fontSize: type.md, lineHeight: 1.7 } },
+        h(MinutesPendingNav, {
+          t,
+          total: pending.total,
+          current: pending.current,
+          onStep: pending.step,
+          sticky: true,
+        }),
         h(MinutesAuditNotice, { t, audit }),
-        renderMarkdown(source, onJump),
+        renderMarkdown(source, onJump, pending.total > 0 ? { offset: 0, current: pending.current } : null),
       )
     }
-
-    /** Export formats and the dictionary key that names each one. */
     const EXPORT_FORMATS = [
       ['md', 'exportMd'],
       ['json', 'exportJson'],
       ['srt', 'exportSrt'],
       ['txt', 'exportTxt'],
     ]
-
-    /**
-     * The library toolbar: full-text search (debounced by the hook), a project
-     * select and tag chips built from the list, a date range, and a reset.
-     */
     function LibraryFilters({ t, filter, onFilter, facets, searching, count }) {
       const tags = facets?.tags ?? []
+      const selectedTag = String(filter.tag ?? '')
+      const allTags = selectedTag && !tags.includes(selectedTag) ? [selectedTag, ...tags] : tags
+      const dayKey = date =>
+        String(date.getFullYear()) +
+        '-' +
+        String(date.getMonth() + 1).padStart(2, '0') +
+        '-' +
+        String(date.getDate()).padStart(2, '0')
+      const today = new Date()
+      const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6)
+      const todayKey = dayKey(today)
+      const quickRanges = [
+        { key: 'today', label: t('libraryToday'), from: todayKey, to: todayKey },
+        {
+          key: 'last7',
+          label: t('libraryLast7'),
+          from: dayKey(weekStart),
+          to: todayKey,
+          title: t('libraryLast7Hint'),
+        },
+      ]
+      const from = String(filter.from ?? '').trim()
+      const to = String(filter.to ?? '').trim()
+      const setDates = (nextFrom, nextTo) => onFilter({ ...filter, from: nextFrom, to: nextTo })
+      const quickDate = range => {
+        const active = from === range.from && to === range.to
+        return h(
+          'button',
+          {
+            key: 'library-date-' + range.key,
+            type: 'button',
+            className: 'dshm-btn',
+            'aria-pressed': active ? 'true' : 'false',
+            title: range.title,
+            onClick: () => setDates(active ? '' : range.from, active ? '' : range.to),
+            style: {
+              ...chip(active ? 'accent' : 'idle'),
+              cursor: 'pointer',
+              font: 'inherit',
+              fontWeight: active ? 600 : 400,
+            },
+          },
+          range.label,
+        )
+      }
       const dateField = (key, label) =>
         h(
           'label',
-          { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: type.xs, color: T.label2 } },
+          {
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              minWidth: 0,
+              maxWidth: '100%',
+              fontSize: type.xs,
+              color: T.label2,
+            },
+          },
           label,
           h('input', {
             type: 'date',
+            min: key === 'to' && from ? from : undefined,
+            max: key === 'from' && to ? to : undefined,
+            'aria-invalid': Boolean(from && to && from > to),
             value: filter[key] ?? '',
             'aria-label': label,
             onChange: event => onFilter({ ...filter, [key]: event.target.value }),
-            style: { ...design.field(), height: 26, fontSize: type.xs, padding: '0 6px' },
+            style: {
+              ...field(),
+              height: 26,
+              fontSize: type.xs,
+              padding: '0 6px',
+              flex: '1 1 100px',
+              minWidth: 0,
+              maxWidth: '100%',
+            },
           }),
         )
+      const TAG_FOLD_LIMIT = 8
+      const tagsExpanded = filter.tagsExpanded === true
+      const folded = allTags.length > TAG_FOLD_LIMIT
+      const firstTags = allTags.slice(
+        0,
+        selectedTag && !allTags.slice(0, TAG_FOLD_LIMIT).includes(selectedTag) ? TAG_FOLD_LIMIT - 1 : TAG_FOLD_LIMIT,
+      )
+      const collapsedTags = selectedTag && !firstTags.includes(selectedTag) ? [...firstTags, selectedTag] : firstTags
+      const shownTags = tagsExpanded ? allTags : collapsedTags
+      const hiddenTagCount = allTags.length - collapsedTags.length
+      const tagsId = 'dshm-library-tags'
+      const tagChip = tag => {
+        const active = filter.tag === tag
+        return h(
+          'button',
+          {
+            key: tag,
+            type: 'button',
+            'aria-pressed': active ? 'true' : 'false',
+            title: '#' + tag,
+            onClick: () => onFilter(toggleTag(filter, tag)),
+            className: 'dshm-btn',
+            style: {
+              ...chip(active ? 'accent' : 'idle'),
+              cursor: 'pointer',
+              font: 'inherit',
+              fontWeight: active ? 600 : 400,
+              minWidth: 0,
+            },
+          },
+          '#' + tag,
+        )
+      }
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: space.md } },
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: space.sm,
+            marginBottom: space.md,
+            minWidth: 0,
+          },
+        },
         h(
           'div',
-          { style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' } },
+          { style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 } },
           h('input', {
             type: 'search',
             value: filter.q ?? '',
             placeholder: t('librarySearchPlaceholder'),
             'aria-label': t('librarySearchPlaceholder'),
             onChange: event => onFilter({ ...filter, q: event.target.value }),
-            style: { ...design.field(), flex: '1 1 180px', height: 30 },
+            style: { ...field(), flex: '1 1 160px', minWidth: 0, height: 30 },
           }),
           h(
             'span',
@@ -2480,7 +2929,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' } },
+          { style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 } },
           h(
             'select',
             {
@@ -2488,49 +2937,94 @@ window.__ModuleLoader__.load({
               'aria-label': t('libraryProject'),
               title: t('libraryProject'),
               onChange: event => onFilter({ ...filter, project: event.target.value }),
-              style: { ...design.field(), maxWidth: 160 },
+              style: { ...field(), flex: '1 1 140px', minWidth: 0, maxWidth: 180 },
             },
             h('option', { value: '', style: optionStyle }, t('libraryProjectAll')),
             (facets?.projects ?? []).map(project =>
               h('option', { key: project, value: project, style: optionStyle }, project),
             ),
           ),
-          dateField('from', t('libraryFrom')),
-          dateField('to', t('libraryTo')),
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                gap: space.sm,
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                flex: '1 1 280px',
+                minWidth: 0,
+              },
+            },
+            h(
+              'div',
+              {
+                role: 'group',
+                'aria-label': t('libraryQuickDates'),
+                style: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 },
+              },
+              ...quickRanges.map(quickDate),
+            ),
+            dateField('from', t('libraryFrom')),
+            dateField('to', t('libraryTo')),
+            from || to
+              ? actionButton(t('libraryClearDates'), () => setDates('', ''), { key: 'libraryClearDates' })
+              : null,
+          ),
           hasLibraryFilter(filter)
             ? actionButton(t('libraryReset'), () => onFilter({ q: '', project: '', tag: '', from: '', to: '' }), {
                 key: 'libraryReset',
               })
             : null,
         ),
-        tags.length > 0
+        allTags.length > 0
           ? h(
               'div',
-              { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
-              h('span', { style: label2() }, t('libraryTags')),
-              ...tags.map(tag =>
-                h(
-                  'button',
-                  {
-                    key: tag,
-                    type: 'button',
-                    'aria-pressed': filter.tag === tag ? 'true' : 'false',
-                    onClick: () => onFilter(toggleTag(filter, tag)),
-                    className: 'dshm-btn',
-                    style: { ...chip(filter.tag === tag ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit' },
+              {
+                style: {
+                  display: 'flex',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  alignItems: 'flex-start',
+                  minWidth: 0,
+                  maxWidth: '100%',
+                },
+              },
+              h('span', { style: { ...label2(), paddingTop: 2 } }, t('libraryTags')),
+              h(
+                'div',
+                {
+                  id: tagsId,
+                  style: {
+                    display: 'flex',
+                    gap: 6,
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    flex: '1 1 160px',
+                    minWidth: 0,
+                    maxWidth: '100%',
                   },
-                  `#${tag}`,
-                ),
+                },
+                ...shownTags.map(tagChip),
               ),
+              folded
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dshm-btn',
+                      'aria-expanded': tagsExpanded ? 'true' : 'false',
+                      'aria-controls': tagsId,
+                      onClick: () => onFilter({ ...filter, tagsExpanded: !tagsExpanded }),
+                      style: { ...chip('idle'), cursor: 'pointer', font: 'inherit' },
+                    },
+                    tagsExpanded ? t('libraryTagsLess') : t('libraryTagsMore', { n: hiddenTagCount }),
+                  )
+                : null,
             )
           : null,
       )
     }
-
-    /**
-     * One saved meeting: serif title, date, duration, badges, tags, project, the
-     * search snippet under a matching row, and its edit/export controls.
-     */
     function LibraryRow({
       t,
       item,
@@ -2590,7 +3084,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 onClick: () => onOpen(item.id),
-                title: title,
+                title,
                 className: 'dshm-btn',
                 style: {
                   display: 'block',
@@ -2697,8 +3191,6 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /** The library: filters on top, then one row per saved meeting. */
     function LibraryPane({
       t,
       rows,
@@ -2720,7 +3212,6 @@ window.__ModuleLoader__.load({
       editor,
       locale,
     }) {
-      /** The editor sits directly under the row it edits, so the click that opened it is never far from the fields. */
       const rowWithEditor = item =>
         h(
           React.Fragment,
@@ -2752,32 +3243,32 @@ window.__ModuleLoader__.load({
           searching,
           count: rows?.length ?? 0,
         }),
-        searchFailed
+        filter.from && filter.to && filter.from > filter.to
           ? h(
               'div',
-              { role: 'alert', style: { ...label2(), color: T.error, padding: space.md, textAlign: 'center' } },
-              t('librarySearchFailed'),
+              { role: 'alert', style: { ...label2(), color: T.error, padding: space.md } },
+              t('libraryDateOrder'),
             )
-          : // A search in flight with nothing to show yet is still loading, not "no match".
-            !loaded || (searching && rows.length === 0)
-            ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
-            : rows.length === 0
-              ? h(
-                  'div',
-                  { style: { ...label2(), padding: space.xl, textAlign: 'center', lineHeight: 1.7 } },
-                  hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
-                )
-              : rows.map(rowWithEditor),
+          : searchFailed
+            ? h(
+                'div',
+                { role: 'alert', style: { ...label2(), color: T.error, padding: space.md, textAlign: 'center' } },
+                t('librarySearchFailed'),
+              )
+            : // A search in flight with nothing to show yet is still loading, not "no match".
+              !loaded || (searching && rows.length === 0)
+              ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center' } }, t('loading'))
+              : rows.length === 0
+                ? h(
+                    'div',
+                    { style: { ...label2(), padding: space.xl, textAlign: 'center', lineHeight: 1.7 } },
+                    hasLibraryFilter(filter) ? t('libraryNoMatch') : t('libraryEmpty'),
+                  )
+                : rows.map(rowWithEditor),
       )
     }
-
-    /**
-     * The inline metadata editor for one meeting: title, project, tags as
-     * chips, notes. The draft lives in a hook so this view stays hook-free; Save
-     * patches the engine and the list is updated optimistically by the caller.
-     */
     function MeetingInfoEditor({ t, item, draft, saving, onDraft, onAddTag, onRemoveTag, onSave, onClose }) {
-      const fieldStyle = { ...design.field(), width: '100%' }
+      const fieldStyle = { ...field(), width: '100%' }
       return h(
         'div',
         {
@@ -2843,7 +3334,7 @@ window.__ModuleLoader__.load({
             {
               className: 'dshm-chipbox',
               style: {
-                ...design.field(),
+                ...field(),
                 display: 'flex',
                 flexWrap: 'wrap',
                 gap: 4,
@@ -2923,26 +3414,28 @@ window.__ModuleLoader__.load({
             placeholder: t('infoNotesPlaceholder'),
             rows: 3,
             onChange: event => onDraft({ notes: event.target.value }),
-            style: { ...design.textarea(), width: '100%', color: T.label },
+            style: { ...textarea(), width: '100%', color: T.label },
           }),
         ),
       )
     }
-
-    /** The editor's DOM id, so the page can scroll it into view when it opens. */
     const EDITOR_ID = 'dshm-info-editor'
-
-    /** The tag field's placeholder: how to add the first chip, or how to add more. */
     const tagsPlaceholder = (t, count) => (count === 0 ? t('infoTagsHint') : t('infoTagsAdd'))
-
-    /** The speaker popover: rename, reassign this caption, or merge speakers. */
-    function SpeakerMenu({ t, menu, speakerIds, lookupSpeakerName, onClose, onAssign, onMerge, onRename }) {
+    function SpeakerMenu({
+      t,
+      menu,
+      speakerIds,
+      speakerNumbers,
+      lookupSpeakerName,
+      onClose,
+      onAssign,
+      onMerge,
+      onRename,
+    }) {
       if (!menu) return null
       const current = menu.key
-      // A person may not be merged across capture sources: those are separate
-      // speaker namespaces, even when their local numbers happen to match.
       const menuSpeakerIds = speakerIds.filter(id => parseSpeakerRef(id).source === menu.source)
-      const labelFor = id => speakerRefLabel(t, id, lookupSpeakerName(id))
+      const labelFor = id => speakerRefLabel(t, id, lookupSpeakerName(id), speakerNumbers)
       const close = onClose
       const menuRow = (label, children) =>
         h(
@@ -3043,12 +3536,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /**
-     * The per-meeting actions for the tab on screen: fixed slots, fixed order, so
-     * the bar does not reflow between the live meeting and a saved one. An action
-     * that cannot run keeps its slot, disabled, with the reason in its tooltip.
-     */
     function MeetingActions({
       t,
       tab,
@@ -3078,7 +3565,6 @@ window.__ModuleLoader__.load({
       onBlocked,
     }) {
       const buttons = []
-      // Every slot reports why it is blocked when activated anyway.
       const btn = (label, onClick, options) => actionButton(label, onClick, { onBlocked, ...options })
       if (tab === 'transcript') {
         const diarizeReason = recording
@@ -3120,8 +3606,6 @@ window.__ModuleLoader__.load({
             title: t('matchVoiceprintsHint'),
           }),
         )
-        // Deleting labels cleans up an existing result; it appears once there is
-        // one, and is not one of the fixed slots.
         if (!recording && supportsDiarize && speakerIds.length > 0) {
           buttons.push(
             btn(t('diarizeDelete'), onAskDeleteDiarization, {
@@ -3131,12 +3615,6 @@ window.__ModuleLoader__.load({
             }),
           )
         }
-        // 精修 (a second recognition pass) and 精切 (re-segmentation) stay engine
-        // features but are not offered here: with automatic separation and
-        // turn grouping the record reads right without them, and two more
-        // buttons with near-identical names only made the bar harder to read.
-        // Retranslation is manual by design: it is the only way a finished
-        // meeting gains a language added later, or gets a better pass.
         const retranslateReason = retranslateActive
           ? t('retranslateAlready')
           : recording
@@ -3158,13 +3636,14 @@ window.__ModuleLoader__.load({
             },
           ),
         )
-        buttons.push(
-          btn(t('copyTranscript'), onCopyTranscript, {
-            key: 'copyTranscript',
-            disabled: captions.length === 0,
-            reason: captions.length === 0 ? t('reasonNoCaptions') : undefined,
-          }),
-        )
+        if (onCopyTranscript)
+          buttons.push(
+            btn(t('copyTranscript'), onCopyTranscript, {
+              key: 'copyTranscript',
+              disabled: captions.length === 0,
+              reason: captions.length === 0 ? t('reasonNoCaptions') : undefined,
+            }),
+          )
       } else if (tab === 'minutes') {
         const generatingMinutes = minutesBusy === true || state.minutesGenerating === true
         buttons.push(
@@ -3185,8 +3664,6 @@ window.__ModuleLoader__.load({
       }
       return buttons
     }
-
-    /** One tone's colour and emphasis, shared by every notice. */
     const NOTICE_STYLE = {
       progress: { color: T.brand },
       success: { color: T.success },
@@ -3201,11 +3678,7 @@ window.__ModuleLoader__.load({
         border: `1px solid ${COLORS.annotationBorder}`,
       },
     }
-
-    /** One notice: text, its notice-scoped actions, and a dismiss control. */
     function NoticeItem({ t, notice, onDismiss }) {
-      // A progress notice has no ×: it would hide the only cancel. A confirmation
-      // has its own cancel action, so it needs none either.
       const canDismiss = notice.dismissible !== false && notice.tone !== 'progress' && notice.tone !== 'confirm'
       return h(
         'span',
@@ -3247,8 +3720,6 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /** The one temporary row: progress, results, warnings, errors, confirmations. */
     function StatusStrip({ t, notices, onDismiss }) {
       if (notices.length === 0) return null
       return h(
@@ -3272,8 +3743,6 @@ window.__ModuleLoader__.load({
         ...notices.map(notice => h(NoticeItem, { key: notice.key, t, notice, onDismiss })),
       )
     }
-
-    /** Second row: the meeting on screen, its actions, and the transcript search. */
     function MeetingActionBar({ context, actions, search }) {
       return h(
         'div',
@@ -3285,6 +3754,7 @@ window.__ModuleLoader__.load({
             flexWrap: 'wrap',
             padding: `${space.xs + 2}px ${space.lg}px`,
             borderBottom: `1px solid ${T.border1}`,
+            minWidth: 0,
           },
         },
         ...context,
@@ -3292,16 +3762,41 @@ window.__ModuleLoader__.load({
         // library batch), so it is rendered as a child rather than spread.
         context.length > 0 && actions ? divider() : null,
         actions,
-        h('span', { style: { flex: 1 } }),
-        search,
+        // Search takes the width left over and wraps to its own line rather than
+        // squeezing the actions; the cap keeps a wide pane from stretching it.
+        search
+          ? h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-end',
+                  flex: '1 1 220px',
+                  minWidth: 0,
+                  maxWidth: 420,
+                  marginLeft: 'auto',
+                },
+              },
+              search,
+            )
+          : null,
       )
     }
-
-    /** The transcript search, right-aligned in the meeting row. */
     function MeetingSearchBox({ t, search, query, occurrences, safeMatchIndex, onSearch, onStep }) {
       return h(
-        React.Fragment,
-        null,
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: space.xs + 2,
+            flexWrap: 'wrap',
+            flex: '1 1 180px',
+            minWidth: 0,
+            maxWidth: 420,
+          },
+        },
         h('input', {
           type: 'search',
           value: search,
@@ -3316,13 +3811,13 @@ window.__ModuleLoader__.load({
             }
             if (event.key === 'Escape') onSearch('')
           },
-          style: { ...design.field(), width: 200, height: 26 },
+          style: { ...field(), flex: '1 1 120px', width: 'auto', minWidth: 0, height: 26 },
         }),
         query
           ? h(
               'span',
-              { style: { ...label2(), ...mono } },
-              occurrences.length > 0 ? `${safeMatchIndex + 1}/${occurrences.length}` : t('searchNoMatch'),
+              { style: { ...label2(), ...mono, whiteSpace: 'nowrap', flexShrink: 0 } },
+              occurrences.length > 0 ? safeMatchIndex + 1 + '/' + occurrences.length : t('searchNoMatch'),
             )
           : null,
         query
@@ -3351,20 +3846,9 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /** A quiet label for the chips under the title. */
     const mastheadChip = (label, title) => h('span', { title, style: chip() }, label)
-
-    /** The page tabs in order; the tablist's arrow keys walk this list. */
     const PAGE_TABS = ['transcript', 'minutes', 'notes', 'library']
     const SETTINGS_TABS = ['general', 'minutes', 'translate', 'speakers', 'audio']
-
-    /**
-     * The editorial masthead. A status line with the pulsing dot and the clock;
-     * the meeting's serif title beside the one primary action; the active
-     * tracks, the caption count and the engine as chips; then the page tabs as
-     * quiet text with an underline for the active one.
-     */
     function MeetingMasthead({
       t,
       tab,
@@ -3402,6 +3886,7 @@ window.__ModuleLoader__.load({
           style: {
             padding: `${space.md}px ${space.lg}px 0`,
             borderBottom: `1px solid ${T.border1}`,
+            minWidth: 0,
           },
         },
         h(
@@ -3410,55 +3895,38 @@ window.__ModuleLoader__.load({
             style: {
               display: 'flex',
               alignItems: 'center',
-              gap: space.sm,
-              fontSize: type.xs,
-              color: T.label2,
-              lineHeight: 1.6,
+              flexWrap: 'wrap',
+              columnGap: space.sm,
+              rowGap: space.xs,
+              minWidth: 0,
             },
           },
-          statusDot(recording ? ACCENT : statusTone === 'error' ? T.error : T.idle, recording),
-          h('span', { style: { color: recording ? COLORS.accentText : T.label2 } }, statusText),
-          recording && elapsed != null ? h('span', { style: { ...mono, color: T.label } }, elapsed) : null,
-          h('span', { style: { flex: 1 } }),
-          // The refined-text switch exists only once there is refined text to show.
-          hasRefined
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  'aria-pressed': showRefined ? 'true' : 'false',
-                  title: t('showRefined'),
-                  onClick: () => onSetShowRefined(!showRefined),
-                  className: 'dshm-btn',
-                  style: { ...chip(showRefined ? 'accent' : 'idle'), cursor: 'pointer', font: 'inherit', height: 22 },
-                },
-                t('showRefined'),
-              )
-            : null,
           h(
-            'button',
+            'div',
             {
-              type: 'button',
-              ref: settingsButtonRef,
-              className: 'dshm-btn',
-              title: t('settings'),
-              onClick: onOpenSettings,
-              style: textButton(),
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: space.sm,
+                flex: '0 1 auto',
+                minWidth: 0,
+                fontSize: type.xs,
+                color: T.label2,
+                lineHeight: 1.6,
+              },
             },
-            t('settings'),
+            statusDot(recording ? ACCENT : statusTone === 'error' ? T.error : T.idle, recording),
+            h('span', { style: { color: recording ? COLORS.accentText : T.label2 } }, statusText),
+            recording && elapsed != null ? h('span', { style: { ...mono, color: T.label } }, elapsed) : null,
           ),
-        ),
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'flex-start', gap: space.md, marginTop: space.xs } },
           h(
             'h2',
             {
-              title: title,
+              title,
               style: {
                 display: 'block',
                 margin: 0,
-                flex: 1,
+                flex: '1 1 140px',
                 minWidth: 0,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -3468,118 +3936,208 @@ window.__ModuleLoader__.load({
             },
             title,
           ),
-          // An imported recording goes through the same pipeline as the microphone;
-          // while one streams in, the masthead says so instead of offering Start.
-          importProgress
-            ? h(
-                'span',
-                { style: { ...label2(), marginRight: space.sm } },
-                t('importing', {
-                  index: importProgress.index ?? 1,
-                  count: importProgress.count ?? 1,
-                  name: importProgress.name,
-                  pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
-                }),
-              )
-            : recording
-              ? null
-              : h(
-                  'label',
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                gap: space.xs,
+                flexWrap: 'wrap',
+                flex: '0 1 auto',
+                minWidth: 0,
+                maxWidth: '100%',
+                marginLeft: 'auto',
+              },
+            },
+            // The refined-text switch exists only once there is refined text to show.
+            hasRefined
+              ? h(
+                  'button',
                   {
+                    type: 'button',
+                    'aria-pressed': showRefined ? 'true' : 'false',
+                    title: t('showRefined'),
+                    onClick: () => onSetShowRefined(!showRefined),
                     className: 'dshm-btn',
-                    title: t('importHint'),
                     style: {
-                      ...btnSecondary(),
-                      height: 32,
-                      display: 'inline-flex',
-                      alignItems: 'center',
+                      ...chip(showRefined ? 'accent' : 'idle'),
                       cursor: 'pointer',
-                      marginRight: space.sm,
+                      font: 'inherit',
+                      height: 22,
+                      flexShrink: 0,
                     },
                   },
-                  t('importAudio'),
-                  h('input', {
-                    type: 'file',
-                    multiple: true,
-                    accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
-                    style: { display: 'none' },
-                    'aria-label': t('importAudio'),
-                    onChange: event => {
-                      const files = event.target.files ? Array.from(event.target.files) : []
-                      event.target.value = ''
-                      if (files.length > 0 && onImport) void onImport(files)
-                    },
+                  t('showRefined'),
+                )
+              : null,
+            // An imported recording goes through the same pipeline as the microphone;
+            // while one streams in, the masthead says so instead of offering Start.
+            importProgress
+              ? h(
+                  'span',
+                  { style: { ...label2(), minWidth: 0, overflowWrap: 'anywhere' } },
+                  t('importing', {
+                    index: importProgress.index ?? 1,
+                    count: importProgress.count ?? 1,
+                    name: importProgress.name,
+                    pct: Math.round((importProgress.sent / Math.max(1, importProgress.total)) * 100),
                   }),
-                ),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dshm-btn',
-              title: reason ?? undefined,
-              'aria-disabled': blocked ? 'true' : undefined,
-              'aria-describedby': reasonId,
-              onClick: blocked
-                ? reason && onBlocked
-                  ? () => onBlocked(reason)
-                  : undefined
-                : recording
-                  ? onStop
-                  : onStart,
-              style: recording
-                ? { ...btnSecondary(), height: 32, borderColor: COLORS.accentLine, color: COLORS.accentText }
-                : { ...btnPrimary(), height: 32 },
-            },
-            // Start carries a filled dot; Stop an outlined one with the accent dot inside.
-            h('span', {
-              'aria-hidden': true,
-              style: {
-                width: 8,
-                height: 8,
-                borderRadius: 4,
-                boxSizing: 'border-box',
-                background: recording ? ACCENT : 'currentColor',
+                )
+              : recording
+                ? null
+                : h(
+                    'label',
+                    {
+                      className: 'dshm-btn',
+                      title: t('importHint'),
+                      style: {
+                        ...btnSecondary(),
+                        height: 32,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      },
+                    },
+                    t('importAudio'),
+                    h('input', {
+                      type: 'file',
+                      multiple: true,
+                      accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac',
+                      style: { display: 'none' },
+                      'aria-label': t('importAudio'),
+                      onChange: event => {
+                        const files = event.target.files ? Array.from(event.target.files) : []
+                        event.target.value = ''
+                        if (files.length > 0 && onImport) void onImport(files)
+                      },
+                    }),
+                  ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                title: reason ?? undefined,
+                'aria-disabled': blocked ? 'true' : undefined,
+                'aria-describedby': reasonId,
+                onClick: blocked
+                  ? reason && onBlocked
+                    ? () => onBlocked(reason)
+                    : undefined
+                  : recording
+                    ? onStop
+                    : onStart,
+                style: {
+                  ...(recording
+                    ? { ...btnSecondary(), height: 32, borderColor: COLORS.accentLine, color: COLORS.accentText }
+                    : { ...btnPrimary(), height: 32 }),
+                  flexShrink: 0,
+                },
               },
-            }),
-            t(recording ? 'stop' : 'start'),
-            reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
-          ),
-        ),
-        h(
-          'div',
-          { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: space.xs } },
-          titleNote ? mastheadChip(titleNote) : null,
-          ...(tracks || []).map(track =>
-            mastheadChip(
-              t(track === 'mic' ? 'sourceMic' : 'audioSystem'),
-              t(track === 'mic' ? 'trackMicTitle' : 'trackSystemTitle'),
+              // Start carries a filled dot; Stop an outlined one with the accent dot inside.
+              h('span', {
+                'aria-hidden': true,
+                style: {
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  boxSizing: 'border-box',
+                  background: recording ? ACCENT : 'currentColor',
+                },
+              }),
+              t(recording ? 'stop' : 'start'),
+              reasonId ? h('span', { id: reasonId, style: visuallyHidden }, reason) : null,
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                ref: settingsButtonRef,
+                className: 'dshm-btn',
+                title: t('settings'),
+                onClick: onOpenSettings,
+                style: { ...textButton(), flexShrink: 0 },
+              },
+              t('settings'),
             ),
           ),
-          mastheadChip(t('segments', { n: captionCount })),
-          engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
         ),
         h(
           'div',
           {
-            role: 'tablist',
-            'aria-label': t('meetingTitle'),
-            onKeyDown: tablistKeys(PAGE_TABS, onSelectTab),
-            style: { display: 'flex', marginTop: space.sm },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              columnGap: space.sm,
+              rowGap: space.xs,
+              marginTop: space.xs,
+              minWidth: 0,
+            },
           },
-          ...tabs.map(value =>
-            pageTabButton({
-              label: t(split && value === 'transcript' ? 'tabMeeting' : value),
-              value,
-              active: tab === value,
-              onSelect: onSelectTab,
-            }),
+          h(
+            'div',
+            {
+              role: 'tablist',
+              'aria-label': t('meetingTitle'),
+              onKeyDown: tablistKeys(tabs, onSelectTab),
+              style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', minWidth: 0 },
+            },
+            ...tabs.map(value =>
+              pageTabButton({
+                label: t(split && value === 'transcript' ? 'tabMeeting' : value),
+                value,
+                active: tab === value,
+                onSelect: onSelectTab,
+              }),
+            ),
+          ),
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                gap: 6,
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                minWidth: 0,
+                marginLeft: 'auto',
+              },
+            },
+            titleNote ? mastheadChip(titleNote) : null,
+            ...(tracks || []).map(track =>
+              mastheadChip(
+                t(track === 'mic' ? 'sourceMic' : 'audioSystem'),
+                t(track === 'mic' ? 'trackMicTitle' : 'trackSystemTitle'),
+              ),
+            ),
+            mastheadChip(t('segments', { n: captionCount })),
+            engineBadge ? mastheadChip(engineBadge.label, engineBadge.title) : null,
           ),
         ),
       )
     }
-
-    /** Footer: the engine address, the open folder and the overlay state. */
     function PageFooter({ t, state, settings }) {
+      const status = state.overlay?.status
+      const enabled = settings?.overlayEnabled !== false
+      const problem = status === 'failed' || status === 'unavailable'
+      const overlayKey = !enabled
+        ? 'overlayOff'
+        : status === 'unavailable'
+          ? 'overlayUnavailable'
+          : status === 'failed'
+            ? 'overlayFailed'
+            : status === 'starting'
+              ? 'overlayStarting'
+              : status === 'running'
+                ? 'overlayRunning'
+                : state.status === 'recording'
+                  ? 'overlayStarting'
+                  : 'overlayStandby'
       return h(
         'div',
         {
@@ -3604,13 +4162,15 @@ window.__ModuleLoader__.load({
           : null,
         h(
           'span',
-          { style: { marginLeft: 'auto' } },
-          t(settings?.overlayEnabled === false ? 'overlayOff' : 'overlayOn'),
+          {
+            role: 'status',
+            title: state.overlay?.reason,
+            style: { marginLeft: 'auto', color: problem && settings?.overlayEnabled !== false ? T.error : undefined },
+          },
+          t(overlayKey),
         ),
       )
     }
-
-    /** Settings dialog shell: backdrop, panel, serif heading, tab bar and the active tab. */
     function SettingsDialog({
       t,
       settings,
@@ -3626,6 +4186,7 @@ window.__ModuleLoader__.load({
       nameBook,
       onRemoveName,
       speakerIds,
+      speakerNumbers,
       lookupSpeakerName,
       speakerCountText,
       onMergeSpeaker,
@@ -3633,10 +4194,9 @@ window.__ModuleLoader__.load({
       voiceprintProfiles,
       modelInstalled,
       recognitionTest,
+      recognitionCatalog,
       onTestRecognition,
     }) {
-      // Every settings page is a tab of the same dialog: nothing is hidden behind
-      // a second "advanced settings" entrance.
       const tabs = SETTINGS_TABS.map(id => [id, t(`tab${id[0].toUpperCase()}${id.slice(1)}`)])
       return h(
         'div',
@@ -3741,6 +4301,7 @@ window.__ModuleLoader__.load({
                   state,
                   onPatch,
                   recognitionTest,
+                  recognitionCatalog,
                   onTestRecognition,
                   targets,
                   onToggleTarget,
@@ -3750,7 +4311,15 @@ window.__ModuleLoader__.load({
               ? h(
                   React.Fragment,
                   null,
-                  h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+                  h(SettingsRecognition, {
+                    t,
+                    settings,
+                    state,
+                    onPatch,
+                    recognitionTest,
+                    recognitionCatalog,
+                    onTestRecognition,
+                  }),
                   // The second half of the engine page lives only here.
                   h(SettingsRecognitionMore, { t, settings, onPatch }),
                 )
@@ -3773,6 +4342,7 @@ window.__ModuleLoader__.load({
                   nameBook,
                   onRemoveName,
                   speakerIds,
+                  speakerNumbers,
                   lookupSpeakerName,
                   speakerCountText,
                   onMergeSpeaker,
@@ -3784,48 +4354,41 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /** A radio card for the engine picker: label, a one-line hint, the whole row clickable. */
-    const radioRow = (name, value, checked, label, note, onPick) =>
-      h(
-        'label',
-        {
-          key: value,
-          style: {
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: space.sm,
-            marginBottom: space.sm,
-            padding: `${space.sm}px ${space.md}px`,
-            cursor: 'pointer',
-            borderRadius: radius.sm,
-            border: `1px solid ${checked ? COLORS.accentLine : T.border1}`,
-            background: checked ? COLORS.accentTint : 'transparent',
-          },
-        },
-        h('input', {
-          type: 'radio',
-          name,
-          value,
-          checked,
-          onChange: () => onPick(value),
-          style: { marginTop: 3, accentColor: T.brand },
-        }),
-        h(
-          'span',
-          { style: { minWidth: 0 } },
-          h('span', { style: { display: 'block', color: T.label } }, label),
-          note ? h('span', { style: { display: 'block', ...label2() } }, note) : null,
-        ),
-      )
-
-    /**
-     * The recognition tab: which engine, its server settings and a connection
-     * test (HTTP engine only), the engine-reported status, the refinement
-     * settings, and the advanced group. The test's state lives in the session.
-     */
-    function SettingsRecognition({ t, settings, state, onPatch, recognitionTest, onTestRecognition }) {
+    function SettingsRecognition({
+      t,
+      settings,
+      state,
+      onPatch,
+      recognitionTest,
+      recognitionCatalog,
+      onTestRecognition,
+    }) {
       const engine = settings.asrEngine === 'openai-http' ? 'openai-http' : 'sensevoice'
+      const remoteReady = /^https?:\/\//i.test(String(settings.asrBaseUrl ?? '').trim())
+      const discovered = []
+      const seenModels = new Set()
+      for (const model of Array.isArray(recognitionCatalog?.models) ? recognitionCatalog.models : []) {
+        const id = String(model?.id ?? model?.model ?? '').trim()
+        if (!id || seenModels.has(id)) continue
+        seenModels.add(id)
+        discovered.push({ id, kind: String(model?.model_type ?? '').toLowerCase() })
+      }
+      discovered.sort(
+        (a, b) =>
+          Number(/asr|whisper|stt|speech/i.test(b.id) || b.kind === 'audio_stt') -
+          Number(/asr|whisper|stt|speech/i.test(a.id) || a.kind === 'audio_stt'),
+      )
+      if (remoteReady && !seenModels.has('')) {
+        discovered.unshift({ id: '', kind: 'auto' })
+        seenModels.add('')
+      }
+      if (settings.asrModel && !seenModels.has(settings.asrModel)) {
+        discovered.unshift({ id: settings.asrModel, kind: 'configured' })
+        seenModels.add(settings.asrModel)
+      }
+      const localOption = 'local:sensevoice'
+      const remoteValue = id => 'remote:' + id
+      const selectedRecognition = engine === 'openai-http' ? remoteValue(settings.asrModel ?? '') : localOption
       const status = state.recognition
       const statusText = status
         ? status.ready
@@ -3837,32 +4400,59 @@ window.__ModuleLoader__.load({
               : t('reasonNoCoreModel')
         : null
       const test = recognitionTest?.result ?? null
+      for (const model of test?.ok && Array.isArray(test.models) ? test.models : []) {
+        const id = String(model?.id ?? '').trim()
+        if (!id || seenModels.has(id)) continue
+        discovered.push({ id, kind: String(model?.model_type ?? '').toLowerCase() })
+        seenModels.add(id)
+      }
       const testing = recognitionTest?.testing === true
-      // The test reads the fields as typed, so an unsaved address is what gets probed.
-      const fieldValue = (id, fallback) => {
+      const fieldValue = (id, fallback2) => {
         const node = typeof document !== 'undefined' ? document.getElementById(id) : null
         const value = node && typeof node.value === 'string' ? node.value.trim() : ''
-        return value || fallback
+        return value || fallback2
       }
       return h(
         React.Fragment,
         null,
         section(t('engineSection')),
-        radioRow(
-          'asrEngine',
-          'sensevoice',
-          engine === 'sensevoice',
-          t('engineLocal'),
-          t('engineLocalHint'),
-          value => void onPatch({ asrEngine: value }),
-        ),
-        radioRow(
-          'asrEngine',
-          'openai-http',
-          engine === 'openai-http',
-          t('engineHttp'),
-          t('engineHttpHint'),
-          value => void onPatch({ asrEngine: value }),
+        settingRow(
+          t('quickModelLabel'),
+          h(
+            'select',
+            {
+              id: 'dshm-asr-model-picker',
+              value: selectedRecognition,
+              'aria-label': t('quickModelLabel'),
+              title: t('quickModelHint'),
+              onChange: event => {
+                const next = event.target.value
+                if (next === localOption) void onPatch({ asrEngine: 'sensevoice' })
+                else if (next.startsWith('remote:') && remoteReady)
+                  void onPatch({ asrEngine: 'openai-http', asrModel: next.slice('remote:'.length) })
+              },
+              style: { ...field(), width: '100%', maxWidth: 440 },
+            },
+            h('option', { value: localOption, style: optionStyle }, t('engineLocal')),
+            ...(remoteReady || engine === 'openai-http'
+              ? (remoteReady ? discovered : [{ id: settings.asrModel ?? '', kind: 'configured' }]).map(model =>
+                  h(
+                    'option',
+                    { key: remoteValue(model.id), value: remoteValue(model.id), style: optionStyle },
+                    model.id
+                      ? model.id +
+                          (model.kind &&
+                          model.kind !== 'configured' &&
+                          model.kind !== 'audio_stt' &&
+                          !/asr|whisper|stt|speech/i.test(model.id)
+                            ? ` · ${model.kind}`
+                            : '')
+                      : t('engineModelAuto'),
+                  ),
+                )
+              : []),
+          ),
+          { hint: t('quickModelHint') },
         ),
         statusText
           ? h(
@@ -3878,138 +4468,152 @@ window.__ModuleLoader__.load({
               t('recognitionStatus', { status: statusText }),
             )
           : null,
-        engine === 'openai-http'
-          ? h(
-              React.Fragment,
-              null,
-              settingRow(
-                t('engineBaseUrl'),
-                h('input', {
-                  id: 'dshm-asr-base-url',
-                  type: 'url',
-                  defaultValue: settings.asrBaseUrl ?? '',
-                  placeholder: 'http://127.0.0.1:8000',
-                  'aria-label': t('engineBaseUrl'),
-                  spellCheck: false,
-                  onBlur: event => void onPatch({ asrBaseUrl: event.target.value.trim() }),
-                  style: { ...design.field(), width: '100%', color: T.label },
-                }),
-                { hint: t('engineBaseUrlHint') },
-              ),
-              settingRow(
-                t('engineModel'),
-                h('input', {
-                  id: 'dshm-asr-model',
-                  type: 'text',
-                  defaultValue: settings.asrModel ?? '',
-                  placeholder: t('engineModelPlaceholder'),
-                  'aria-label': t('engineModel'),
-                  spellCheck: false,
-                  onBlur: event => void onPatch({ asrModel: event.target.value.trim() }),
-                  style: { ...design.field(), width: '100%', color: T.label },
-                }),
-              ),
-              settingRow(
-                t('engineTimeout'),
-                numberInput(
-                  settings.asrTimeoutSeconds ?? 60,
-                  5,
-                  5,
-                  600,
-                  value => void onPatch({ asrTimeoutSeconds: value }),
-                ),
-                { hint: t('engineTimeoutHint') },
-              ),
-              h(
+        h(
+          React.Fragment,
+          null,
+          h(
+            'div',
+            { style: { margin: `${space.md}px 0 ${space.xs}px`, fontWeight: 600, color: T.label } },
+            t('engineHttp'),
+          ),
+          h('div', { style: { ...label2(), marginBottom: space.sm } }, t('engineHttpHint')),
+          settingRow(
+            t('engineBaseUrl'),
+            h('input', {
+              id: 'dshm-asr-base-url',
+              type: 'url',
+              defaultValue: settings.asrBaseUrl ?? '',
+              placeholder: 'http://127.0.0.1:8000',
+              'aria-label': t('engineBaseUrl'),
+              spellCheck: false,
+              onBlur: event => void onPatch({ asrBaseUrl: event.target.value.trim() }),
+              style: { ...field(), width: '100%', color: T.label },
+            }),
+            { hint: t('engineBaseUrlHint') },
+          ),
+          settingRow(
+            t('engineModel'),
+            h('input', {
+              key: 'dshm-asr-model-' + (settings.asrModel ?? ''),
+              id: 'dshm-asr-model',
+              list: 'dshm-asr-model-options',
+              type: 'text',
+              defaultValue: settings.asrModel ?? '',
+              placeholder: t('engineModelPlaceholder'),
+              'aria-label': t('engineModel'),
+              spellCheck: false,
+              onBlur: event => {
+                const asrModel = event.target.value.trim()
+                void onPatch({ asrModel, ...(asrModel ? { asrEngine: 'openai-http' } : {}) })
+              },
+              onKeyDown: event => {
+                if (event.key !== 'Enter') return
+                const node = event.currentTarget
+                if (node && typeof node.blur === 'function') node.blur()
+              },
+              style: { ...field(), width: '100%', color: T.label },
+            }),
+          ),
+          h(
+            'datalist',
+            { id: 'dshm-asr-model-options' },
+            ...discovered.map(model => h('option', { key: model.id, value: model.id })),
+          ),
+          settingRow(
+            t('engineTimeout'),
+            numberInput(
+              settings.asrTimeoutSeconds ?? 60,
+              5,
+              5,
+              600,
+              value => void onPatch({ asrTimeoutSeconds: value }),
+            ),
+            { hint: t('engineTimeoutHint') },
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs } },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                'aria-disabled': testing ? 'true' : undefined,
+                onClick: testing
+                  ? undefined
+                  : () =>
+                      onTestRecognition(
+                        fieldValue('dshm-asr-base-url', settings.asrBaseUrl),
+                        fieldValue('dshm-asr-model', settings.asrModel),
+                      ),
+                style: { ...btnSecondary(), ...(testing ? disabledStyle : {}) },
+              },
+              testing ? t('testing') : t('testConnection'),
+            ),
+          ),
+          test
+            ? h(
                 'div',
-                { style: { display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs } },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dshm-btn',
-                    'aria-disabled': testing ? 'true' : undefined,
-                    onClick: testing
-                      ? undefined
-                      : () =>
-                          onTestRecognition(
-                            fieldValue('dshm-asr-base-url', settings.asrBaseUrl),
-                            fieldValue('dshm-asr-model', settings.asrModel),
-                          ),
-                    style: { ...btnSecondary(), ...(testing ? disabledStyle : {}) },
+                {
+                  role: 'status',
+                  'aria-live': 'polite',
+                  style: {
+                    ...card(),
+                    marginTop: space.xs,
+                    marginBottom: space.md,
+                    fontSize: type.xs,
+                    lineHeight: 1.6,
+                    borderColor: test.ok ? COLORS.verifiedBorder : COLORS.annotationBorder,
                   },
-                  testing ? t('testing') : t('testConnection'),
-                ),
-              ),
-              test
-                ? h(
-                    'div',
-                    {
-                      role: 'status',
-                      'aria-live': 'polite',
-                      style: {
-                        ...card(),
-                        marginTop: space.xs,
-                        marginBottom: space.md,
-                        fontSize: type.xs,
-                        lineHeight: 1.6,
-                        borderColor: test.ok ? COLORS.verifiedBorder : COLORS.annotationBorder,
-                      },
-                    },
-                    test.ok
-                      ? h(
-                          React.Fragment,
-                          null,
-                          h(
+                },
+                test.ok
+                  ? h(
+                      React.Fragment,
+                      null,
+                      h(
+                        'div',
+                        { style: { color: T.success, fontWeight: 600 } },
+                        test.picked
+                          ? t('testOk', { ms: test.ms, model: test.picked })
+                          : t('testOkNoPick', { ms: test.ms }),
+                      ),
+                      // The server's catalogue as chips; the one that would be picked is accented.
+                      (test.models ?? []).length > 0
+                        ? h(
                             'div',
-                            { style: { color: T.success, fontWeight: 600 } },
-                            test.picked
-                              ? t('testOk', { ms: test.ms, model: test.picked })
-                              : t('testOkNoPick', { ms: test.ms }),
-                          ),
-                          // The server's catalogue as chips; the one that would be picked is accented.
-                          (test.models ?? []).length > 0
-                            ? h(
-                                'div',
-                                { style: { marginTop: space.xs } },
-                                h('div', { style: label2() }, t('testModels')),
+                            { style: { marginTop: space.xs } },
+                            h('div', { style: label2() }, t('testModels')),
+                            h(
+                              'div',
+                              { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
+                              ...test.models.map(model =>
                                 h(
-                                  'div',
-                                  { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
-                                  ...test.models.map(model =>
-                                    h(
-                                      'span',
-                                      {
-                                        key: model.id,
-                                        title: model.model_type || undefined,
-                                        'data-picked': model.id === test.picked ? 'true' : undefined,
-                                        style: chip(model.id === test.picked ? 'accent' : 'idle'),
-                                      },
-                                      model.id,
-                                    ),
-                                  ),
+                                  'span',
+                                  {
+                                    key: model.id,
+                                    title: model.model_type || undefined,
+                                    'data-picked': model.id === test.picked ? 'true' : undefined,
+                                    style: chip(model.id === test.picked ? 'accent' : 'idle'),
+                                  },
+                                  model.id,
                                 ),
-                              )
-                            : null,
-                        )
-                      : h(
-                          React.Fragment,
-                          null,
-                          h('div', { style: { color: T.error, fontWeight: 600 } }, t('testFailed')),
-                          // The raw error stays visible: it is what the server actually said.
-                          h(
-                            'div',
-                            { style: { ...label2(), ...mono, marginTop: 2, wordBreak: 'break-word' } },
-                            test.error,
-                          ),
-                        ),
-                  )
-                : null,
-            )
-          : null,
+                              ),
+                            ),
+                          )
+                        : null,
+                    )
+                  : h(
+                      React.Fragment,
+                      null,
+                      h('div', { style: { color: T.error, fontWeight: 600 } }, t('testFailed')),
+                      // The raw error stays visible: it is what the server actually said.
+                      h('div', { style: { ...label2(), ...mono, marginTop: 2, wordBreak: 'break-word' } }, test.error),
+                    ),
+              )
+            : null,
+        ),
       )
     }
-    /** 精修与高级识别项：常规页不显示，只在高级设置里出现。 */
     function SettingsRecognitionMore({ t, settings, onPatch }) {
       return h(
         React.Fragment,
@@ -4038,7 +4642,7 @@ window.__ModuleLoader__.load({
               value: settings.meetingLanguage || 'auto',
               'aria-label': t('meetingLanguage'),
               onChange: event => void onPatch({ meetingLanguage: event.target.value }),
-              style: { ...design.field(), maxWidth: 220 },
+              style: { ...field(), maxWidth: 220 },
             },
             languageOptions(t('meetingLanguageAuto')),
           ),
@@ -4050,8 +4654,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /** The models tab: the three local downloads; no Whisper under either engine. */
     function SettingsModels({ t, settings, state, onPatch, downloadNote, onDownload, modelInstalled }) {
       const progress =
         state.download && state.download.active
@@ -4060,13 +4662,8 @@ window.__ModuleLoader__.load({
             : Math.max(0, Math.round(state.download.received / 1024 / 1024)) + ' MB'
           : null
       const offline = state.status === 'offline'
-      // Optional pieces that this host cannot run are left out instead of offering
-      // a download that would fail (for example the re-cut on Intel Macs where
-      // onnxruntime-node has no darwin/x64 binary).
       const canRecut = !state.support || state.support.recut !== false
       const canDiarize = !state.support || state.support.recut !== false
-      // Under the HTTP engine the "core" download is only the VAD, and the
-      // SenseVoice file check would wrongly report it missing.
       const httpEngine = state.recognition?.engine === 'openai-http'
       const coreInstalled = httpEngine
         ? state.recognition
@@ -4121,20 +4718,8 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /** The minutes tab: auto-generation, language, model and the extra prompt. */
-    /**
-     * Import a recorded audio file as a meeting.
-     *
-     * The page decodes and resamples it to 16 kHz mono with Web Audio, starts a
-     * meeting and streams the samples over `/ingest` exactly as the microphone
-     * worklet does, so recognition, separation, dialogue and minutes are the
-     * same code. Streaming is faster than real time; back-pressure comes from
-     * the socket's buffer.
-     */
     function useImport(t, startMeeting, onError) {
       const [progress, setProgress] = React.useState(null)
-      /** True once the engine is idle and no post-meeting job is writing. */
       const settled = async () => {
         try {
           const state = await getJson('/state')
@@ -4169,7 +4754,7 @@ window.__ModuleLoader__.load({
             socket.onerror = () => reject(new Error('the engine refused the audio stream'))
           })
           socket.send(JSON.stringify({ type: 'meta', name: file.name }))
-          const chunk = 16000 // one second per frame
+          const chunk = 16000
           const bytes = new Int16Array(chunk)
           for (let at = 0; at < samples.length; at += chunk) {
             const slice = samples.subarray(at, Math.min(samples.length, at + chunk))
@@ -4193,17 +4778,11 @@ window.__ModuleLoader__.load({
           onError(t('importFailed', { name: file.name, reason: String((error && error.message) || error) }))
         }
       }
-      /**
-       * Import several files one after another. Each waits for the engine to
-       * finish the previous meeting's separation before the next starts, so
-       * every file gets its own meeting, dialogue and minutes.
-       */
       const run = async files => {
         const list = Array.from(files || []).filter(file => file && typeof file.arrayBuffer === 'function')
         for (const [index, file] of list.entries()) {
           setProgress({ name: file.name, sent: 0, total: 1, index: index + 1, count: list.length })
           await streamOne(file)
-          // Give finalize a moment to claim the meeting, then wait for the jobs.
           await new Promise(resolve => setTimeout(resolve, 1500))
           for (let wait = 0; wait < 600 && !(await settled()); wait++) {
             await new Promise(resolve => setTimeout(resolve, 1000))
@@ -4213,14 +4792,13 @@ window.__ModuleLoader__.load({
       }
       return { progress, run }
     }
-
-    /** 常规页：录音来源、识别引擎、会议语言、纪要、翻译目标、纪要目录。 */
     function SettingsGeneral({
       t,
       settings,
       state,
       onPatch,
       recognitionTest,
+      recognitionCatalog,
       onTestRecognition,
       targets,
       onToggleTarget,
@@ -4235,7 +4813,7 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         h(SettingsSources, { t, settings, state, onPatch }),
-        h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, onTestRecognition }),
+        h(SettingsRecognition, { t, settings, state, onPatch, recognitionTest, recognitionCatalog, onTestRecognition }),
         settingRow(
           t('meetingLanguage'),
           h(
@@ -4244,7 +4822,7 @@ window.__ModuleLoader__.load({
               value: settings.meetingLanguage || 'auto',
               'aria-label': t('meetingLanguage'),
               onChange: event => void onPatch({ meetingLanguage: event.target.value }),
-              style: { ...design.field(), maxWidth: 220 },
+              style: { ...field(), maxWidth: 220 },
             },
             languageOptions(t('meetingLanguageAuto')),
           ),
@@ -4267,6 +4845,15 @@ window.__ModuleLoader__.load({
             )
           : null,
         section(t('translateSection')),
+        toggleRow(
+          t('translateEnabled'),
+          targets.length > 0,
+          value => {
+            void onPatch({ translateTo: value ? nextTranslationTargets(settings, state) : [] })
+          },
+          { margin: `${space.sm}px 0` },
+        ),
+        h('div', { style: { ...label2(), marginBottom: space.sm } }, t('translateToggleHint')),
         h(
           'div',
           { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: `${space.sm}px 0` } },
@@ -4308,7 +4895,7 @@ window.__ModuleLoader__.load({
                 const value = event.target.value.trim()
                 if (value !== (settings.minutesDir || '')) void onPatch({ minutesDir: value })
               },
-              style: { ...design.field(), flex: 1, minWidth: 0 },
+              style: { ...field(), flex: 1, minWidth: 0 },
             }),
             h(
               'button',
@@ -4329,7 +4916,6 @@ window.__ModuleLoader__.load({
         h('div', { style: hint() }, t('autoClassifyHint')),
       )
     }
-
     function SettingsMinutes({ t, settings, state, onPatch }) {
       return h(
         React.Fragment,
@@ -4345,7 +4931,7 @@ window.__ModuleLoader__.load({
               value: settings.minutesLanguage || 'auto',
               'aria-label': t('minutesLanguage'),
               onChange: event => void onPatch({ minutesLanguage: event.target.value }),
-              style: { ...design.field(), maxWidth: 220 },
+              style: { ...field(), maxWidth: 220 },
             },
             languageOptions(t('autoLanguage')),
           ),
@@ -4385,8 +4971,6 @@ window.__ModuleLoader__.load({
         }),
       )
     }
-
-    /** The AI correction tab: opt-in switch, model, thinking and the meeting prompt. */
     function SettingsAi({ t, settings, state, onPatch }) {
       const routes = state.llmRoutes && state.llmRoutes.length > 0
       return h(
@@ -4431,13 +5015,20 @@ window.__ModuleLoader__.load({
         }),
       )
     }
-
-    /** The translation tab: targets, the live model, and the retranslation job. */
     function SettingsTranslate({ t, settings, state, targets, onToggleTarget, onPatch }) {
       return h(
         React.Fragment,
         null,
         section(t('translateTargets')),
+        toggleRow(
+          t('translateEnabled'),
+          targets.length > 0,
+          value => {
+            void onPatch({ translateTo: value ? nextTranslationTargets(settings, state) : [] })
+          },
+          { margin: `${space.sm}px 0` },
+        ),
+        h('div', { style: { ...label2(), marginBottom: space.sm } }, t('translateToggleHint')),
         h(
           'div',
           { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: space.sm } },
@@ -4531,8 +5122,6 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
-    /** The overlay tab: visibility, size, line count and whether it can be dragged. */
     function SettingsOverlay({ t, settings, onPatch }) {
       return h(
         React.Fragment,
@@ -4555,9 +5144,6 @@ window.__ModuleLoader__.load({
         h('div', { style: { ...label2(), marginLeft: space.xl } }, t('overlayHint')),
       )
     }
-
-    /** The audio tab: input device, what the browser may process, system audio. */
-    /** Recording sources: the microphone, the computer output, or both. */
     function SettingsSources({ t, settings, state, onPatch }) {
       const systemAudioSupported = !state.support || state.support.systemAudio !== false
       const remoteAudio = state.remoteAudio || null
@@ -4598,7 +5184,6 @@ window.__ModuleLoader__.load({
         null,
         section(t('sourceGroup')),
         toggleRow(t('micSourceLabel'), settings.micEnabled !== false, value => {
-          // At least one source stays on; switching the last one off does nothing.
           if (!value && settings.remoteMeeting !== true) return
           void onPatch({ micEnabled: value })
         }),
@@ -4627,7 +5212,6 @@ window.__ModuleLoader__.load({
         h('div', { style: { ...label2(), marginLeft: space.xl, marginTop: space.xs } }, t('sourceAtLeastOne')),
       )
     }
-
     function SettingsAudio({ t, settings, state, onPatch }) {
       const [devices, setDevices] = React.useState([])
       React.useEffect(() => {
@@ -4643,15 +5227,12 @@ window.__ModuleLoader__.load({
             .catch(() => {})
         }
         refresh()
-        // A microphone plugged in while the dialog is open should appear here too.
         if (media.addEventListener) media.addEventListener('devicechange', refresh)
         return () => {
           live = false
           if (media.removeEventListener) media.removeEventListener('devicechange', refresh)
         }
       }, [])
-      // Labels stay blank until the page has held the microphone once; number a blank
-      // entry instead of showing an empty option.
       const deviceName = (item, index) => item.label || t('micDeviceFallback', { n: index + 1 })
       return h(
         React.Fragment,
@@ -4667,7 +5248,7 @@ window.__ModuleLoader__.load({
               value: settings.micDeviceId || '',
               'aria-label': t('micDeviceLabel'),
               onChange: event => void onPatch({ micDeviceId: event.target.value }),
-              style: { ...design.field(), maxWidth: 260 },
+              style: { ...field(), maxWidth: 260 },
             },
             h('option', { value: '', style: optionStyle }, t('micDeviceDefault')),
             (devices ?? []).map((item, index) =>
@@ -4688,7 +5269,7 @@ window.__ModuleLoader__.load({
               value: settings.micProcessing || 'clean',
               'aria-label': t('micProcessingLabel'),
               onChange: event => void onPatch({ micProcessing: event.target.value }),
-              style: { ...design.field(), maxWidth: 260 },
+              style: { ...field(), maxWidth: 260 },
             },
             h('option', { value: 'clean', style: optionStyle }, t('micProcessingClean')),
             h('option', { value: 'raw', style: optionStyle }, t('micProcessingRaw')),
@@ -4698,8 +5279,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /** The speakers tab: expected count, per-speaker merge, and the name book. */
     function SettingsSpeakers({
       t,
       settings,
@@ -4707,6 +5286,7 @@ window.__ModuleLoader__.load({
       nameBook,
       onRemoveName,
       speakerIds,
+      speakerNumbers,
       lookupSpeakerName,
       speakerCountText,
       onMergeSpeaker,
@@ -4798,7 +5378,7 @@ window.__ModuleLoader__.load({
                 h(
                   'span',
                   { style: { minWidth: 120, color: T.label } },
-                  speakerRefLabel(t, speaker, lookupSpeakerName(speaker)),
+                  speakerRefLabel(t, speaker, lookupSpeakerName(speaker), speakerNumbers),
                 ),
                 h('span', { style: { ...label2(), ...mono } }, speakerCountText(speaker)),
                 h('span', { style: { flex: 1 } }),
@@ -4823,17 +5403,19 @@ window.__ModuleLoader__.load({
                       {
                         value: '',
                         'aria-label': t('speakerMerge', {
-                          name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker)),
+                          name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker), speakerNumbers),
                         }),
                         onChange: event => {
                           if (event.target.value) void onMergeSpeaker(speaker, event.target.value)
                         },
-                        style: { ...design.field(), height: 24, fontSize: type.xs, maxWidth: 160 },
+                        style: { ...field(), height: 24, fontSize: type.xs, maxWidth: 160 },
                       },
                       h(
                         'option',
                         { value: '', style: optionStyle },
-                        t('speakerMerge', { name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker)) }),
+                        t('speakerMerge', {
+                          name: speakerRefLabel(t, speaker, lookupSpeakerName(speaker), speakerNumbers),
+                        }),
                       ),
                       speakerIds
                         .filter(
@@ -4844,7 +5426,7 @@ window.__ModuleLoader__.load({
                           h(
                             'option',
                             { key: other, value: other, style: optionStyle },
-                            speakerRefLabel(t, other, lookupSpeakerName(other)),
+                            speakerRefLabel(t, other, lookupSpeakerName(other), speakerNumbers),
                           ),
                         ),
                     )
@@ -4887,13 +5469,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    // ── hooks ──
-    // Every hook below is called unconditionally, in a fixed order: the offline
-    // render test drives one render pass with a React stub that indexes hooks by
-    // call order, so a conditional or reordered hook breaks it.
-
-    /** Copy text; resolves false when the clipboard refuses (no permission, no API). */
     const writeClipboard = async text => {
       if (!text || !navigator.clipboard) return false
       try {
@@ -4903,12 +5478,6 @@ window.__ModuleLoader__.load({
         return false
       }
     }
-
-    /**
-     * Event notices raised by an action. Condition notices are rebuilt on every
-     * render from `/state`; both streams meet in `useNoticeLifecycle`, which owns
-     * the timers and the dismissals. Keyed, so a repeat replaces its predecessor.
-     */
     function useNoticeBoard() {
       const [events, setEvents] = React.useState([])
       const push = React.useCallback(notice => {
@@ -4919,19 +5488,8 @@ window.__ModuleLoader__.load({
         })
       }, [])
       const clear = React.useCallback(key => setEvents(previous => previous.filter(item => item.key !== key)), [])
-      // Stable while no event changes: the effects that push notices depend on
-      // `push`/`clear`, not on this wrapper.
       return React.useMemo(() => ({ events, push, clear }), [events, push, clear])
     }
-
-    /** Engine settings, the derived translation targets, and the one writer. */
-    /**
-     * Engine settings, the derived translation targets, and the one writer.
-     *
-     * A patch is applied at once, then confirmed by the engine; a refused or
-     * failed save puts the previous values back and says so on the notice
-     * board, like every other writer on the page.
-     */
     function useSettings(t, notices) {
       const [settings, setSettings] = React.useState(initialClientSettings)
       React.useEffect(() => {
@@ -4939,7 +5497,6 @@ window.__ModuleLoader__.load({
           if (value) setSettings(value)
         })
       }, [])
-      // The pre-patch values, read synchronously when a save starts.
       const settingsRef = React.useRef(settings)
       settingsRef.current = settings
       const targets = Array.isArray(settings.translateTo)
@@ -4961,18 +5518,15 @@ window.__ModuleLoader__.load({
             try {
               detail = (await response.json()).error || detail
             } catch {}
-            // The message is said in the page's language; the raw answer rides along.
             throw Object.assign(new Error(reasonText(t, detail)), { detail })
           }
           setSettings(await response.json())
+          engineRefreshSoon()
           return true
         } catch (error) {
-          // Only the keys this patch touched go back; a later successful patch
-          // to another key is left alone.
           const rollback = {}
           for (const key of Object.keys(patch)) rollback[key] = previous[key]
           setSettings(current => ({ ...current, ...rollback }))
-          // The raw engine answer rides along as the tooltip.
           notices.push(
             eventNotice(
               'settingsNotice',
@@ -4992,27 +5546,17 @@ window.__ModuleLoader__.load({
       }
       return { settings, targets, patchSettings, toggleTarget }
     }
-
-    /** The saved-meeting book: the list, the one on screen, its selection, loaders. */
     function useMeetingBook(t, tab, setTab, notices) {
       const [history, setHistory] = React.useState(null)
       const [viewing, setViewing] = React.useState(null)
       const [selected, setSelected] = React.useState({})
       const [confirming, setConfirming] = React.useState(false)
-
       const loadHistory = React.useCallback(async () => {
         const value = await getJson('/meetings')
         setHistory(value ? (value.meetings ?? []) : [])
       }, [])
-
-      /**
-       * Load one saved meeting into `viewing`. `open` also switches to the
-       * transcript tab; the return value is its minutes, so a caller can wait
-       * for the text to change.
-       */
       const loadMeeting = React.useCallback(
         async (id, options = {}) => {
-          // Shown at once, so opening a long meeting reads as "loading", not as an empty transcript.
           setViewing({ id, loading: true, captions: [], minutes: '', audit: null, info: {}, title: null, tracks: [] })
           try {
             const response = await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
@@ -5023,8 +5567,6 @@ window.__ModuleLoader__.load({
               return null
             }
             const value = await response.json()
-            // The detail route also carries the list summary, so the masthead
-            // and the metadata editor can name and date the meeting on screen.
             const summary = (value.meeting && typeof value.meeting === 'object' ? value.meeting : {}) || {}
             const next = {
               id,
@@ -5034,6 +5576,7 @@ window.__ModuleLoader__.load({
               info: summary.info ?? {},
               title: summary.title ?? null,
               startedAt: summary.startedAt ?? null,
+              durationSeconds: summary.durationSeconds ?? null,
               tracks: Array.isArray(summary.tracks) ? summary.tracks : [],
               // A re-cut knows the original it came from; an original knows the
               // re-cut inside its directory, if one exists.
@@ -5053,26 +5596,17 @@ window.__ModuleLoader__.load({
         },
         [setTab],
       )
-
-      /**
-       * Save a meeting's metadata. The list and the meeting on screen take the
-       * patch at once; a refusal puts the previous values back and explains why.
-       *
-       * @param {string} id
-       * @param {{title?: string, project?: string, tags?: string[], notes?: string}} patch
-       * @returns {Promise<boolean>}
-       */
       const saveInfo = async (id, patch) => {
         const before = history
         const beforeViewing = viewing
-        const apply = (list, info) =>
+        const apply = (list, info2) =>
           (list ?? []).map(item =>
             item.id === id
               ? {
                   ...item,
-                  info: { ...(item.info ?? {}), ...info },
+                  info: { ...(item.info ?? {}), ...info2 },
                   // The engine prefers the user's title over the minutes heading.
-                  title: info.title || item.title || null,
+                  title: info2.title || item.title || null,
                 }
               : item,
           )
@@ -5088,7 +5622,6 @@ window.__ModuleLoader__.load({
         )
         const result = await patchMeetingInfo({ id, ...patch })
         if (!result.ok) {
-          // The list and the meeting on screen both go back to what the engine still holds.
           setHistory(before)
           setViewing(beforeViewing)
           notices.push(
@@ -5109,8 +5642,6 @@ window.__ModuleLoader__.load({
         notices.push(eventNotice('infoNotice', t('saved'), 'success', { meetingId: id }))
         return true
       }
-
-      /** Export one saved meeting as a file; a refusal becomes a notice. */
       const exportOne = async (item, format) => {
         const result = await exportMeeting(item.id, format)
         if (!result.ok) {
@@ -5123,9 +5654,6 @@ window.__ModuleLoader__.load({
         }
         return true
       }
-
-      /** Copy minutes into the notes folder: the picked meetings, or every meeting with minutes. */
-      /** Copy minutes into the notes folder: the picked meetings, or every meeting with minutes. */
       const syncMinutes = async () => {
         const ids = Object.keys(selected).filter(id => selected[id])
         const result = await postJson('/minutes/export', ids.length > 0 ? { ids } : {})
@@ -5145,14 +5673,10 @@ window.__ModuleLoader__.load({
         }
         setSelected({})
         setConfirming(false)
-        // Deleting an original removes its re-cut child too, so a page sitting on
-        // that child must not keep showing it.
         const deleted = new Set(result.data.deleted || ids)
         if (viewing && (deleted.has(viewing.id) || (viewing.recutOf && deleted.has(viewing.recutOf)))) setViewing(null)
         void loadHistory()
       }
-
-      /** Select every listed meeting, or clear the selection when all are picked. */
       const toggleAll = () => {
         const ids = (history || []).map(item => item.id)
         const picked = ids.filter(id => selected[id])
@@ -5164,23 +5688,13 @@ window.__ModuleLoader__.load({
         for (const id of ids) next[id] = true
         setSelected(next)
       }
-
-      /** Open a saved meeting from the history list. */
       const openMeeting = React.useCallback(id => void loadMeeting(id, { open: true }), [loadMeeting])
-
-      // The list feeds two things: the library, and the re-cut pair the
-      // action bar offers for the meeting on screen. Load it at mount as well,
-      // so a meeting that was never opened from the list still gets its
-      // "open re-cut" / "open original" button, then refresh it whenever the
-      // library tab opens.
       React.useEffect(() => {
         void loadHistory()
       }, [loadHistory])
-
       React.useEffect(() => {
         if (tab === 'library') void loadHistory()
       }, [tab, loadHistory])
-
       return {
         history,
         viewing,
@@ -5199,28 +5713,19 @@ window.__ModuleLoader__.load({
         exportOne,
       }
     }
-
-    /**
-     * The library's filters and search. Typing is debounced to one request per
-     * 250 ms; the plain list is shown until a filter is active, then the hits
-     * (with their snippets) replace it. A later answer never beats an older one.
-     */
     function useLibrary(history) {
       const emptyFilter = { q: '', project: '', tag: '', from: '', to: '' }
       const [filter, setFilter] = React.useState(emptyFilter)
       const [debouncedQ, setDebouncedQ] = React.useState('')
       const [results, setResults] = React.useState(null)
       const [searching, setSearching] = React.useState(false)
-      /** A refused or unreachable search: the list says so instead of showing an empty result. */
       const [searchFailed, setSearchFailed] = React.useState(false)
       const requestSeq = React.useRef(0)
       const q = String(filter.q ?? '').trim()
-
       React.useEffect(() => {
         const id = setTimeout(() => setDebouncedQ(q), 250)
         return () => clearTimeout(id)
       }, [q])
-
       const active = hasLibraryFilter({ ...filter, q: debouncedQ })
       React.useEffect(() => {
         if (!active) {
@@ -5234,7 +5739,6 @@ window.__ModuleLoader__.load({
         void searchMeetings({ ...filter, q: debouncedQ }).then(value => {
           if (requestSeq.current !== seq) return
           setSearching(false)
-          // null means the engine did not answer; an empty list is a real "no match".
           if (value) setResults(value.meetings ?? [])
           else {
             setResults(null)
@@ -5242,7 +5746,6 @@ window.__ModuleLoader__.load({
           }
         })
       }, [active, debouncedQ, filter.project, filter.tag, filter.from, filter.to])
-
       const rows = active ? (results ?? []) : (history ?? [])
       const snippets = new Map((active ? (results ?? []) : []).map(item => [item.id, item.snippet]))
       const facets = React.useMemo(() => facetsOf(history ?? []), [history])
@@ -5258,11 +5761,6 @@ window.__ModuleLoader__.load({
         query: debouncedQ.toLowerCase(),
       }
     }
-
-    /**
-     * The metadata editor's draft. Opening a meeting copies its info into the
-     * draft; every keystroke stays local until Save hands it to the book.
-     */
     function useInfoEditor(book, notices) {
       const [editingId, setEditingId] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
@@ -5312,14 +5810,11 @@ window.__ModuleLoader__.load({
       }, [draft, item, saving, book.saveInfo, close])
       return { item, draft, saving, open, close, update, addTag, removeTag, save }
     }
-
-    /** One connection probe for the recognition tab; the engine answers 200 with `ok: false` on failure. */
     function useRecognitionTest() {
       const [state, setState] = React.useState({ result: null, testing: false })
       const run = async (baseUrl, model) => {
         setState(current => ({ ...current, testing: true }))
         const response = await testRecognition({ baseUrl, model })
-        // The engine answers HTTP 200 for a failed probe too, so the body decides.
         const data = response.ok && response.data && typeof response.data === 'object' ? response.data : {}
         const ok = response.ok && data.ok !== false
         setState({
@@ -5336,8 +5831,38 @@ window.__ModuleLoader__.load({
       }
       return { ...state, run }
     }
-
-    /** A clock that ticks once a second while active, for the elapsed time in the masthead. */
+    /** Discover the configured service's models without changing the test-connection card. */
+    function useRecognitionCatalog(baseUrl) {
+      const url = typeof baseUrl === 'string' ? baseUrl.trim() : ''
+      const [catalog, setCatalog] = React.useState({ url: '', loading: false, models: [], error: null })
+      React.useEffect(() => {
+        if (!/^https?:\/\//i.test(url)) {
+          setCatalog({ url, loading: false, models: [], error: null })
+          return undefined
+        }
+        let live = true
+        setCatalog({ url, loading: true, models: [], error: null })
+        void testRecognition({ baseUrl: url, model: '' })
+          .then(response => {
+            if (!live) return
+            const data = response.ok && response.data && typeof response.data === 'object' ? response.data : {}
+            const ok = response.ok && data.ok !== false
+            setCatalog({
+              url,
+              loading: false,
+              models: ok && Array.isArray(data.models) ? data.models : [],
+              error: ok ? null : data.error || `HTTP ${response.status}`,
+            })
+          })
+          .catch(error => {
+            if (live) setCatalog({ url, loading: false, models: [], error: String(error?.message || error) })
+          })
+        return () => {
+          live = false
+        }
+      }, [url])
+      return catalog
+    }
     function useClock(active) {
       const [now, setNow] = React.useState(() => Date.now())
       React.useEffect(() => {
@@ -5348,32 +5873,15 @@ window.__ModuleLoader__.load({
       }, [active])
       return now
     }
-
-    /** A manual minutes request may wait this long before the page gives up on it. */
     const MINUTES_TIMEOUT_MS = 20 * 60 * 1000
-
-    /**
-     * The minutes of the meeting on screen, and the one big generation call.
-     *
-     * A manual request is a three-state machine (idle → pending → idle) driven by
-     * the shared `/state` poll, not by a loop of its own: the engine reports
-     * `minutesGenerating`, `minutesError` and `minutesRequest`, so the page only
-     * has to notice the transitions and pull the finished file.
-     */
     function useMinutes(t, tab, state, viewing, loadMeeting, notices) {
       const [minutes, setMinutes] = React.useState(null)
       const [audit, setAudit] = React.useState(null)
       const pushNotice = notices.push
       const clearNotice = notices.clear
-      /**
-       * The manual request in flight: `at` is the click time, `before` the text
-       * already on screen, `seen` whether the engine has reported generating.
-       */
       const [pending, setPending] = React.useState(null)
-      /** Synchronous guard for the gap before React renders the disabled button. */
       const requestLock = React.useRef(false)
       const pendingAt = pending ? pending.at : null
-
       const loadMinutes = React.useCallback(async () => {
         const value = await getJson('/minutes')
         const text = (value && value.minutes) || ''
@@ -5381,21 +5889,15 @@ window.__ModuleLoader__.load({
         setAudit((value && value.audit) || null)
         return text
       }, [])
-
-      /** Pull the finished file: the meeting on screen may be a saved one. */
       const refreshMinutes = React.useCallback(() => {
         if (viewing) void loadMeeting(viewing.id)
         else void loadMinutes()
       }, [viewing, loadMeeting, loadMinutes])
-
       const requestMinutes = React.useCallback(async () => {
         if (requestLock.current) return
         const before = viewing ? viewing.minutes : minutes
         const meetingId = viewing ? viewing.id : meetingKeyOf(state.dir)
         const at = Date.now()
-        // Local pending drives the button immediately. The engine will announce
-        // the durable generating state over WebSocket, but the page must not look
-        // clickable during even a localhost round trip or the host's polling tick.
         requestLock.current = true
         clearNotice('minutesHint')
         setPending({ at, before, seen: false })
@@ -5405,7 +5907,6 @@ window.__ModuleLoader__.load({
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(viewing ? { id: viewing.id } : {}),
           })
-          // A job is already running for this meeting: follow it rather than fail.
           if (response.status === 409) {
             setPending({ at, before, seen: true })
             return
@@ -5419,8 +5920,6 @@ window.__ModuleLoader__.load({
             pushNotice(eventNotice('minutesHint', statusReason(t, detail, response.status), 'error', { meetingId }))
             return
           }
-          // The accepted request keeps `pending` until the engine reports the
-          // matching generating/done state; 409 follows an already running job.
         } catch (error) {
           setPending(null)
           pushNotice(eventNotice('minutesHint', String((error && error.message) || error), 'error', { meetingId }))
@@ -5428,14 +5927,10 @@ window.__ModuleLoader__.load({
           requestLock.current = false
         }
       }, [viewing, minutes, state.dir, pushNotice, clearNotice])
-
       const copyMinutes = () => {
         const source = viewing ? viewing.minutes : minutes
         void writeClipboard(String(source || ''))
       }
-
-      // The shared poll ends the request: an error, a finished job, or a file
-      // that has changed since the click. This hook never fetches /state itself.
       React.useEffect(() => {
         if (!pending) return
         const error = state.minutesError
@@ -5469,8 +5964,6 @@ window.__ModuleLoader__.load({
         pushNotice,
         clearNotice,
       ])
-
-      // A bounded wait from the click: the poll normally ends the request first.
       React.useEffect(() => {
         if (pendingAt === null) return undefined
         const id = setTimeout(() => {
@@ -5483,8 +5976,6 @@ window.__ModuleLoader__.load({
         }, MINUTES_TIMEOUT_MS)
         return () => clearTimeout(id)
       }, [pendingAt, viewing, state.dir, t, pushNotice])
-
-      // A viewed meeting keeps refreshing while the engine generates its minutes.
       React.useEffect(() => {
         if (tab !== 'minutes' || !viewing) return undefined
         void loadMeeting(viewing.id)
@@ -5494,10 +5985,6 @@ window.__ModuleLoader__.load({
         }, 2000)
         return () => clearInterval(id)
       }, [tab, viewing && viewing.id, state.minutesGenerating, loadMeeting])
-
-      // Keep the minutes tab live while auto-generation runs.
-      // `viewing` is a dependency on purpose: leaving a saved meeting on the
-      // Minutes tab must restart the live refresh that was skipped while it was open.
       React.useEffect(() => {
         if (tab !== 'minutes' || viewing) return undefined
         void loadMinutes()
@@ -5506,7 +5993,6 @@ window.__ModuleLoader__.load({
         }, 3000)
         return () => clearInterval(id)
       }, [tab, loadMinutes, viewing])
-
       return {
         minutes,
         audit,
@@ -5517,8 +6003,6 @@ window.__ModuleLoader__.load({
         busy: Boolean(pending) || state.minutesGenerating === true,
       }
     }
-
-    /** Speaker names, the speaker menu, and every way of rewriting a speaker. */
     function useSpeakers(t, viewing, loadMeeting, notices, state) {
       const [nameBook, setNameBook] = React.useState([])
       const [speakerMenu, setSpeakerMenu] = React.useState(null)
@@ -5527,23 +6011,18 @@ window.__ModuleLoader__.load({
       const [voiceprintProfiles, setVoiceprintProfiles] = React.useState([])
       const pushNotice = notices.push
       const clearNotice = notices.clear
-
       const loadRegistry = React.useCallback(async () => {
         const value = await getJson('/speakers/registry')
         if (value) setNameBook(value.names ?? [])
       }, [])
-
       const loadVoiceprints = React.useCallback(async () => {
         const value = await getJson('/voiceprints')
         if (value) setVoiceprintProfiles(Array.isArray(value.profiles) ? value.profiles : [])
       }, [])
-
-      // The name book feeds the rename datalist; it is fetched once per page.
       React.useEffect(() => {
         void loadRegistry()
         void loadVoiceprints()
       }, [loadRegistry, loadVoiceprints])
-
       const removeName = async name => {
         const value = await postAction('/speakers/registry/remove', { name })
         if (value) {
@@ -5552,7 +6031,6 @@ window.__ModuleLoader__.load({
           void loadVoiceprints()
         }
       }
-
       const rememberVoiceprint = async (speakerRef, name) => {
         const parsed = parseSpeakerRef(speakerRef)
         const result = await postJson('/voiceprints/learn', {
@@ -5564,17 +6042,10 @@ window.__ModuleLoader__.load({
         if (result.ok) await loadVoiceprints()
         return result.ok
       }
-
-      /**
-       * Latest rename target, kept out of `commitRename`'s dependencies: a
-       * keystroke replaces `renaming` on every render, and a changing callback
-       * would rebuild every caption row with it.
-       */
       const renamingRef = React.useRef(null)
       React.useEffect(() => {
         renamingRef.current = renaming
       }, [renaming])
-
       const commitRename = React.useCallback(async () => {
         const target = renamingRef.current
         if (!target) return
@@ -5588,19 +6059,12 @@ window.__ModuleLoader__.load({
         void loadRegistry()
         if (viewing) void loadMeeting(viewing.id, { open: true })
       }, [viewing, loadRegistry, loadMeeting])
-
-      /** Typing in the rename field; stable so caption rows can skip a re-render. */
       const renameInput = React.useCallback(value => setRenaming(previous => ({ ...previous, value })), [])
       const cancelRename = React.useCallback(() => setRenaming(null), [])
-
-      /**
-       * Open the popover under the chip that was pressed, kept inside the page
-       * panel (not the window, which the sidebar does not fill).
-       */
       const openSpeakerMenu = React.useCallback((caption, event) => {
         const current = event.currentTarget
         const rect = current.getBoundingClientRect()
-        const root = typeof current.closest === 'function' ? current.closest(`.${design.PAGE_CLASS}`) : null
+        const root = typeof current.closest === 'function' ? current.closest(`.${PAGE_CLASS}`) : null
         const bounds = root && root.getBoundingClientRect ? root.getBoundingClientRect() : null
         const width = 250
         const height = 200
@@ -5616,8 +6080,6 @@ window.__ModuleLoader__.load({
           y: Math.max(top + 8, Math.min(rect.bottom + 4, bottom - height - 8)),
         })
       }, [])
-
-      /** Speaker separation is explicit: run it, re-run it, or delete the result. */
       const diarizeNow = async () => {
         setConfirmDiarizeDelete(false)
         setSpeakerMenu(null)
@@ -5636,9 +6098,7 @@ window.__ModuleLoader__.load({
             } catch {}
             if (code === 'diarization-model-missing') {
               pushNotice(eventNotice('speakerNotice', t('diarizeNoModel'), 'warning', { meetingId }))
-            }
-            // The engine still answers with a sentence here; accept a code too.
-            else if (code === 'meeting-recording' || code === 'stop the meeting first') {
+            } else if (code === 'meeting-recording' || code === 'stop the meeting first') {
               pushNotice(eventNotice('speakerNotice', t('reasonRecording'), 'warning', { meetingId }))
             } else {
               pushNotice(eventNotice('speakerNotice', t('diarizeFailed'), 'error', { meetingId }))
@@ -5648,7 +6108,6 @@ window.__ModuleLoader__.load({
           pushNotice(eventNotice('speakerNotice', t('diarizeFailed'), 'error', { meetingId }))
         }
       }
-
       const matchVoiceprints = async () => {
         clearNotice('speakerNotice')
         const meetingId = viewing ? viewing.id : meetingKeyOf(state.dir)
@@ -5671,14 +6130,12 @@ window.__ModuleLoader__.load({
         )
         if (viewing) void loadMeeting(viewing.id, { open: true })
       }
-
       const deleteDiarization = async () => {
         setConfirmDiarizeDelete(false)
         setSpeakerMenu(null)
         await postAction('/diarize/delete', viewing ? { id: viewing.id } : {})
         if (viewing) void loadMeeting(viewing.id)
       }
-
       const assignSpeaker = async (captionId, speaker, source = null) => {
         setSpeakerMenu(null)
         await postAction('/speakers/assign', {
@@ -5689,13 +6146,10 @@ window.__ModuleLoader__.load({
         })
         if (viewing) void loadMeeting(viewing.id)
       }
-
       const mergeSpeaker = async (from, to, sourceHint = null) => {
         setSpeakerMenu(null)
         const left = typeof from === 'string' ? parseSpeakerRef(from) : { source: sourceHint, speaker: Number(from) }
         const right = typeof to === 'string' ? parseSpeakerRef(to) : { source: left.source, speaker: Number(to) }
-        // A manual merge must stay inside one source: the canonical IDs are
-        // namespaced and crossing them would combine unrelated rows.
         if (left.source !== right.source) return
         await postAction('/speakers/merge', {
           ...(viewing ? { id: viewing.id } : {}),
@@ -5705,14 +6159,11 @@ window.__ModuleLoader__.load({
         })
         if (viewing) void loadMeeting(viewing.id)
       }
-
-      /** Start editing a speaker name from the menu. */
       const startRename = (captionId, key, value) => {
         setSpeakerMenu(null)
         const { source, speaker } = parseSpeakerRef(key)
         setRenaming({ id: captionId, speaker, source, value })
       }
-
       return {
         nameBook,
         speakerMenu,
@@ -5737,16 +6188,9 @@ window.__ModuleLoader__.load({
         startRename,
       }
     }
-
-    /** A manual refine may run this long before the page stops waiting for it. */
     const REFINE_TIMEOUT_MS = 60 * 60 * 1000
-
-    /** Engine jobs the page only starts, cancels or retries: refine, re-cut, retranslate. */
     function useJobs(t, viewing, loadMeeting, loadHistory, targets, state, notices) {
       const [refinePending, setRefinePending] = React.useState(null)
-      // The `/recut` response arrives only after the whole job finishes. Keep a
-      // local pending flag so the click immediately reads as busy and cannot
-      // queue a second request while the engine has not reported back yet.
       const [recutPending, setRecutPending] = React.useState(false)
       const recutInFlight = React.useRef(false)
       const recutting = state.recutting === true || recutPending
@@ -5755,8 +6199,6 @@ window.__ModuleLoader__.load({
       const pushNotice = notices.push
       const clearNotice = notices.clear
       const meetingId = viewing ? viewing.id : meetingKeyOf(state.dir)
-
-      /** Engine error codes, said in the page's language; an unknown code stays visible as detail. */
       const refineErrorText = code =>
         ({
           'already-refining': t('refineAlready'),
@@ -5768,8 +6210,6 @@ window.__ModuleLoader__.load({
           'no-audio': t('refineNoAudio'),
           'no-such-meeting': t('refineNoMeeting'),
         })[code] ?? reasonText(t, code, 'refineFailed')
-
-      /** Refine the meeting on screen; a saved meeting is named by its id. */
       const refineNow = async () => {
         clearNotice('refineNotice')
         const target = viewing ? viewing.id : null
@@ -5784,9 +6224,6 @@ window.__ModuleLoader__.load({
         }
         setRefinePending({ id: target, revAt: state.refineRev ?? 0, at: Date.now() })
       }
-
-      // The engine bumps refineRev when the pass ends, whether it wrote text or
-      // failed, so the page follows the job instead of guessing from `refining`.
       React.useEffect(() => {
         if (!refinePending) return
         if ((state.refineRev ?? 0) <= refinePending.revAt) return
@@ -5794,8 +6231,6 @@ window.__ModuleLoader__.load({
         const skipped = state.skipped
         const failed = skipped && skipped.code === 'failed' && (!target || meetingKeyOf(skipped.dir) === target)
         setRefinePending(null)
-        // A failed pass is already reported by the `skipped` condition notice;
-        // pushing a second error here would say the same thing twice.
         if (failed) return
         pushNotice(
           eventNotice('refineNotice', target ? t('refineDone', { id: target }) : t('refineDoneCurrent'), 'success', {
@@ -5805,8 +6240,6 @@ window.__ModuleLoader__.load({
         if (target) void loadMeeting(target)
         void loadHistory()
       }, [state.refineRev, state.refining, state.skipped, refinePending, loadMeeting, loadHistory, t, pushNotice])
-
-      // A page that outlives a wedged job must not keep a pending refine forever.
       React.useEffect(() => {
         if (refinePendingAt === null) return undefined
         const id = setTimeout(() => {
@@ -5815,15 +6248,11 @@ window.__ModuleLoader__.load({
         }, REFINE_TIMEOUT_MS)
         return () => clearTimeout(id)
       }, [refinePendingAt, refinePendingId, t, pushNotice])
-
-      /** Clears the failure list and retries the captions it lists. */
       const retryTranslations = () => {
         void engineRequest('/translate/retry', { method: 'POST' })
           .then(() => engineRefreshSoon())
           .catch(() => {})
       }
-
-      /** Engine error codes for a retranslation, said in the page's language. */
       const retranslateErrorText = code =>
         ({
           'meeting-recording': t('retranslateRecording'),
@@ -5831,12 +6260,6 @@ window.__ModuleLoader__.load({
           'no-targets': t('retranslateNoTargets'),
           'already-running': t('retranslateAlready'),
         })[code] ?? reasonText(t, code, 'retranslateNothing')
-
-      /**
-       * Retranslate the meeting on screen with the retranslation model. This is
-       * the only path that fills a language added after the meeting, or redoes a
-       * translation; nothing about it is automatic.
-       */
       const startRetranslate = async () => {
         clearNotice('retranslateNote')
         const body = viewing ? { id: viewing.id, langs: targets } : { langs: targets }
@@ -5854,7 +6277,6 @@ window.__ModuleLoader__.load({
         }
         engineRefreshSoon()
       }
-
       const cancelRetranslate = () => {
         const jobId = state.retranslate?.jobId
         void engineRequest('/translate/retranslate/cancel', {
@@ -5865,14 +6287,6 @@ window.__ModuleLoader__.load({
           .then(() => engineRefreshSoon())
           .catch(() => {})
       }
-
-      /**
-       * Re-cut the whole recording in the engine and open the result.
-       *
-       * Nothing is decided here: the engine re-segments, re-transcribes and
-       * writes a new meeting beside the original, and the page just waits for it
-       * (progress arrives through /state) and then jumps to the new meeting.
-       */
       const recutNow = async () => {
         if (recutInFlight.current) return
         recutInFlight.current = true
@@ -5880,8 +6294,6 @@ window.__ModuleLoader__.load({
         clearNotice('recutNote')
         try {
           const result = await postJson('/recut', viewing ? { id: viewing.id } : {})
-          // A refused re-cut carries the reason in the body, so a non-2xx answer
-          // is reported as a failure rather than parsed as a success.
           if (!result.ok) {
             if (result.data && result.data.error === 'already-recutting') {
               pushNotice(eventNotice('recutNote', t('reasonRecutting'), 'info', { meetingId }))
@@ -5908,38 +6320,85 @@ window.__ModuleLoader__.load({
             pushNotice(eventNotice('recutNote', t('recutFailed'), 'error', { meetingId }))
             return
           }
-          // The page jumps to the new meeting, so the success note is not scoped to
-          // the original or it would be filtered out before it could be read.
           pushNotice(eventNotice('recutNote', t('recutDone', { id: payload.id }), 'success'))
           const ai = payload.aiCorrections
           if (ai && Number(ai.missed) > 0) {
-            pushNotice(eventNotice('recutAiMissed', t('recutAiMissed', { n: ai.missed }), 'info', { ttl: 20000 }))
+            pushNotice(eventNotice('recutAiMissed', t('recutAiMissed', { n: ai.missed }), 'info', { ttl: 2e4 }))
           }
           void loadHistory()
-          // Show the result rather than leaving the user to find it in history.
           void loadMeeting(payload.id)
         } finally {
           setRecutPending(false)
           recutInFlight.current = false
         }
       }
-
       return { retryTranslations, refineNow, startRetranslate, cancelRetranslate, recutNow, recutting }
     }
-
-    /** Transcript search, playback, refined rows, and the scroll that follows them. */
-    function useTranscriptView(t, tab, state, viewing, captions, setTab, rateRef) {
+    function useTranscriptView(t, tab, state, viewing, captions, setTab, notices) {
       const [search, setSearch] = React.useState('')
       const [matchIndex, setMatchIndex] = React.useState(0)
       const [highlight, setHighlight] = React.useState(null)
       const [showRefined, setShowRefined] = React.useState(false)
       const [openRefined, setOpenRefined] = React.useState({})
-      const [playingId, setPlayingId] = React.useState(null)
-      const audioRef = React.useRef(null)
-      /** Pending `jump()` timers, cleared when the page goes away. */
+      const id = viewing ? viewing.id : meetingKeyOf(state.dir)
+      const [playback, setPlayback] = React.useState({ active: false, playingId: null, rate: 1 })
+      const [previewTime, setPreviewTime] = React.useState(null)
+      const [playbackAway, setPlaybackAway] = React.useState(false)
+      const [seekTick, setSeekTick] = React.useState(0)
+      const transport = React.useRef(null)
+      const captionsRef = React.useRef(captions)
+      captionsRef.current = captions
+      if (!transport.current) {
+        transport.current = createPlayback(
+          engineRequest,
+          setPlayback,
+          detail => {
+            notices.push(eventNotice('playbackError', t('playbackFailed', { reason: detail }), 'error'))
+          },
+          undefined,
+          () => captionsRef.current,
+        )
+      }
+      const audio = transport.current
+      const activeId = previewTime == null ? (playback.playingId ?? null) : captionAtTime(captions, previewTime)
+      const start = (caption, options = {}) => {
+        notices.clear('playbackError')
+        setPreviewTime(null)
+        setPlaybackAway(false)
+        if (caption && playback.active && activeId === caption.id) {
+          audio.stop(true)
+          return
+        }
+        void audio.start(id, caption, captions, { ...options, restart: Boolean(caption) })
+      }
+      const playCaptionText = caption => start(caption, { continuing: true })
+      const seekTo = seconds => {
+        notices.clear('playbackError')
+        setPreviewTime(null)
+        setPlaybackAway(false)
+        setSeekTick(tick => tick + 1)
+        void audio.seek(id, seconds, captions)
+      }
+      const player = {
+        ...playback,
+        available: Boolean(id),
+        toggle: () => start(null),
+        seek: seekTo,
+        preview: seconds => {
+          setPreviewTime(seconds == null ? null : Math.max(0, seconds))
+          if (seconds != null) setPlaybackAway(false)
+        },
+        setRate: audio.setRate,
+        cycleRate: audio.cycleRate,
+        position: audio.position,
+      }
       const jumpTimers = React.useRef([])
-
-      /** Transcript search: one entry per occurrence, in reading order. */
+      const autoScrollUntil = React.useRef(0)
+      const scrollTranscriptTo = node => {
+        if (!node || typeof node.scrollIntoView !== 'function') return
+        autoScrollUntil.current = Date.now() + 900
+        node.scrollIntoView(scrollOptions('center'))
+      }
       const query = search.trim().toLowerCase()
       const occurrences = []
       if (query) {
@@ -5955,137 +6414,91 @@ window.__ModuleLoader__.load({
       const safeMatchIndex = occurrences.length > 0 ? Math.min(matchIndex, occurrences.length - 1) : 0
       const currentMatchId = occurrences.length > 0 ? occurrences[safeMatchIndex].id : null
       const showSearch = tab === 'transcript' && captions.length > 0
-
-      /** The meeting folder id: the one being viewed, or the current one. */
-      const clipMeetingId = () => {
-        if (viewing) return viewing.id
-        if (!state.dir) return null
-        return String(state.dir).split(/[\\/]/).pop() || null
-      }
-
-      const stopPlayback = () => {
-        const audio = audioRef.current
-        if (audio) {
-          audio.onended = null
-          audio.onerror = null
-          try {
-            audio.pause()
-          } catch {}
-          audio.removeAttribute?.('src')
-          try {
-            audio.load()
-          } catch {}
-        }
-        audioRef.current = null
-        setPlayingId(null)
-      }
-
-      /** Play one caption; the engine slices the recording so the line ends by itself. */
-      const playCaption = React.useCallback(
-        async caption => {
-          if (playingId === caption.id) {
-            stopPlayback()
-            return
-          }
-          const id = clipMeetingId()
-          if (!id) return
-          stopPlayback()
-          const token = await getEngineToken()
-          const url =
-            `${HTTP_ORIGIN}/meetings/${encodeURIComponent(id)}/clip` +
-            `?t0=${encodeURIComponent(caption.t0)}&t1=${encodeURIComponent(caption.t1)}` +
-            (sourceOfCaption(caption) ? `&source=${encodeURIComponent(sourceOfCaption(caption))}` : '') +
-            `&token=${encodeURIComponent(token)}`
-          const audio = new Audio(url)
-          audioRef.current = audio
-          // The player bar's speed applies to every clip it starts.
-          const rate = Number(rateRef && rateRef.current)
-          if (rate > 0) audio.playbackRate = rate
-          audio.onended = () => {
-            if (audioRef.current === audio) {
-              audioRef.current = null
-              setPlayingId(null)
-            }
-          }
-          audio.onerror = () => {
-            if (audioRef.current === audio) {
-              audioRef.current = null
-              setPlayingId(null)
-            }
-          }
-          setPlayingId(caption.id)
-          const started = audio.play()
-          if (started && typeof started.catch === 'function') {
-            started.catch(() => {
-              if (audioRef.current === audio) {
-                audioRef.current = null
-                setPlayingId(null)
-              }
-            })
-          }
-        },
-        [playingId, viewing, state.dir, rateRef],
-      )
-
-      /** Scroll to a segment and flash it; the timers die with the page. */
       const jump = segmentId => {
+        const caption = captions.find(item => String(item.id) === String(segmentId))
         setTab('transcript')
         setHighlight(segmentId)
+        if (caption) {
+          if (playback.active && activeId === caption.id) {
+            setPlaybackAway(false)
+            scrollTranscriptTo(document.getElementById(domKey('mtg', caption.id)))
+          } else {
+            playCaptionText(caption)
+          }
+        }
         jumpTimers.current.push(
           setTimeout(() => {
             const node = document.getElementById(domKey('mtg', segmentId))
-            if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
+            scrollTranscriptTo(node)
           }, 60),
           setTimeout(() => setHighlight(null), 2200),
         )
       }
-
       const stepMatch = delta => {
         if (occurrences.length === 0) return
         setMatchIndex((safeMatchIndex + delta + occurrences.length) % occurrences.length)
       }
-
       const updateSearch = value => {
         setSearch(value)
         setMatchIndex(0)
       }
-
       const toggleRefined = React.useCallback(
-        id => setOpenRefined(previous => ({ ...previous, [id]: !previous[id] })),
+        id2 => setOpenRefined(previous => ({ ...previous, [id2]: !previous[id2] })),
         [],
       )
-
       const copyTranscript = () =>
         void writeClipboard(captions.map(c => `[${fmtTime(c.t0)}] ${displayText(c)}`).join('\n'))
-
-      // A different meeting starts from a clean slate: no clip, no open refined rows.
       React.useEffect(() => {
         setOpenRefined({})
-        stopPlayback()
-        return () => {
-          const audio = audioRef.current
-          if (audio) {
-            try {
-              audio.pause()
-            } catch {}
-          }
-          audioRef.current = null
-        }
-      }, [viewing && viewing.id, state.dir])
-
+        audio.stop()
+        return () => audio.stop(true, true)
+      }, [audio, id])
+      React.useEffect(() => {
+        if (tab !== 'transcript') audio.stop()
+      }, [audio, tab])
       React.useEffect(() => {
         const timers = jumpTimers.current
         return () => {
           for (const timer of timers) clearTimeout(timer)
         }
       }, [])
-
       React.useEffect(() => {
         if (!query || occurrences.length === 0) return
         const node = document.getElementById(domKey('mtg', occurrences[safeMatchIndex].id))
-        if (node && node.scrollIntoView) node.scrollIntoView(scrollOptions('center'))
+        scrollTranscriptTo(node)
       }, [matchIndex, query])
-
+      // Playback and scrubbing keep the matching sentence in view. The effect
+      // also runs for a paused seek, so the text moves without starting audio.
+      React.useEffect(() => {
+        if (!activeId || tab !== 'transcript' || playbackAway) return
+        const node = document.getElementById(domKey('mtg', activeId))
+        scrollTranscriptTo(node)
+      }, [activeId, tab, seekTick, playbackAway])
+      /** Remember when the reader manually leaves the playing sentence; do not pull them back. */
+      const onTranscriptScroll = element => {
+        if (Date.now() < autoScrollUntil.current) return
+        if (!activeId || tab !== 'transcript' || !element) {
+          if (playbackAway) setPlaybackAway(false)
+          return
+        }
+        const node = document.getElementById(domKey('mtg', activeId))
+        let visible = true
+        if (
+          node &&
+          typeof node.getBoundingClientRect === 'function' &&
+          typeof element.getBoundingClientRect === 'function'
+        ) {
+          const rect = node.getBoundingClientRect()
+          const box = element.getBoundingClientRect()
+          if (box.height > 0) visible = rect.bottom > box.top + 8 && rect.top < box.bottom - 8
+        }
+        if (!visible !== playbackAway) setPlaybackAway(!visible)
+      }
+      const returnToPlayback = () => {
+        if (!activeId) return
+        setPlaybackAway(false)
+        scrollTranscriptTo(document.getElementById(domKey('mtg', activeId)))
+      }
       return {
         query,
         occurrences,
@@ -6097,9 +6510,13 @@ window.__ModuleLoader__.load({
         stepMatch,
         highlight,
         jump,
-        playingId,
-        playCaption,
-        stop: stopPlayback,
+        playingId: activeId,
+        playbackAway,
+        returnToPlayback,
+        onTranscriptScroll,
+        playCaption: start,
+        playCaptionText,
+        player,
         showRefined,
         setShowRefined,
         openRefined,
@@ -6107,14 +6524,10 @@ window.__ModuleLoader__.load({
         copyTranscript,
       }
     }
-
-    /** The settings dialog: open state, active tab, and model downloads. */
     function usePanel(t, state) {
       const [showSettings, setShowSettings] = React.useState(false)
-      // Recognition is the first tab and the one this fork is about.
       const [settingsTab, setSettingsTab] = React.useState('general')
       const [downloadNote, setDownloadNote] = React.useState(null)
-
       const downloadPart = async part => {
         if (state.status === 'offline') {
           setDownloadNote(t('engineOfflineHint'))
@@ -6131,23 +6544,24 @@ window.__ModuleLoader__.load({
           setDownloadNote(String(error))
         }
       }
-
       return { showSettings, setShowSettings, settingsTab, setSettingsTab, downloadNote, downloadPart }
     }
-
-    /**
-     * The whole page session: one hook per concern, plus the derived view data
-     * they need. Views get values and callbacks from here, never raw setters.
-     */
     function useMeetingSession(t, state) {
-      const [tab, setTab] = React.useState('transcript')
+      const [tab, selectTab] = React.useState('transcript')
+      const [panelWidth, setPanelWidth] = React.useState(0)
+      const split = panelWidth >= 760
+      const rightTab = React.useRef('minutes')
+      const setTab = React.useCallback(
+        next => {
+          if (next === 'notes' || next === 'minutes') rightTab.current = next
+          selectTab(split && next === 'transcript' && rightTab.current === 'notes' ? 'notes' : next)
+        },
+        [split],
+      )
       const noticeBoard = useNoticeBoard()
       const book = useMeetingBook(t, tab, setTab, noticeBoard)
       const config = useSettings(t, noticeBoard)
       const captions = book.viewing ? book.viewing.captions : state.captions || []
-      // The dialogue reading of those captions: the saved meeting's own turns,
-      // else the live meeting's from /state. An engine without turns falls back
-      // to caption rows.
       const turns = book.viewing
         ? Array.isArray(book.viewing.turns)
           ? book.viewing.turns
@@ -6155,54 +6569,36 @@ window.__ModuleLoader__.load({
         : Array.isArray(state.turns)
           ? state.turns
           : []
+      const speakerNumbers = React.useMemo(() => speakerOrdinals(captions), [captions])
       const speakers = useSpeakers(t, book.viewing, book.loadMeeting, noticeBoard, state)
-      // Two columns once the panel is wide enough: the record on the left, the
-      // minutes on the right. A narrow sidebar keeps the stacked tabs. The page
-      // root (MeetingPage) carries the ref the observer watches.
       const pageRef = React.useRef(null)
-      const [panelWidth, setPanelWidth] = React.useState(0)
       React.useEffect(() => {
         const node = pageRef.current
         if (!node || typeof ResizeObserver === 'undefined') return undefined
-        const observer = new ResizeObserver(entries => {
-          for (const entry of entries) setPanelWidth(entry.contentRect.width)
+        const observer = new ResizeObserver(entries2 => {
+          for (const entry of entries2) setPanelWidth(entry.contentRect.width)
         })
         observer.observe(node)
         return () => observer.disconnect()
       }, [])
-      const split = panelWidth >= 760
-      // In two columns the minutes are on screen whatever the tab says.
       const minutes = useMinutes(t, split ? 'minutes' : tab, state, book.viewing, book.loadMeeting, noticeBoard)
       const jobs = useJobs(t, book.viewing, book.loadMeeting, book.loadHistory, config.targets, state, noticeBoard)
-      // The player bar's speed; the view reads it when it starts a clip.
-      const rateRef = React.useRef(1)
-      const view = useTranscriptView(t, tab, state, book.viewing, captions, setTab, rateRef)
-      // The record's player: turns in the dialogue view, captions otherwise.
-      const playerItems =
-        turns.length > 0
-          ? turns.map(turn => ({ id: turn.captionIds[0], t0: turn.t0, t1: turn.t1, source: turn.source }))
-          : captions
-      const player = usePlayer(playerItems, view.playingId, view.playCaption, view.stop)
+      const displayTab = split && tab !== 'library' ? 'transcript' : tab
+      const view = useTranscriptView(t, displayTab, state, book.viewing, captions, setTab, noticeBoard)
+      const player = view.player
       const panel = usePanel(t, state)
       const library = useLibrary(book.history)
       const editor = useInfoEditor(book, noticeBoard)
       const recognitionTest = useRecognitionTest()
-
-      // ── derived view data ──
+      const recognitionCatalog = useRecognitionCatalog(config.settings.asrBaseUrl)
       const recording = state.status === 'recording'
       const now = useClock(recording)
       const elapsed =
         recording && state.startedAt ? fmtElapsed((now - new Date(state.startedAt).getTime()) / 1000) : null
-      // A re-cut is a subdirectory of its original and is addressed as
-      // `<original>/recut`, so the pair is a switch between two meeting ids.
       const currentMeetingId = book.viewing ? book.viewing.id : meetingKeyOf(state.dir)
       const onScreenId = currentMeetingId
       const liveId = meetingKeyOf(state.dir)
-      // Whether the panel is showing the live meeting (no saved meeting is open,
-      // or the open one is the live one), which is what the live counters describe.
       const onLiveMeeting = !book.viewing || book.viewing.id === liveId
-      // A viewed meeting carries its own pair ids; the live one is read from the
-      // history summary (loaded when the page mounts and refreshed on that tab).
       const currentSummary = book.viewing || (book.history || []).find(meeting => meeting.id === currentMeetingId)
       const recutPair =
         book.viewing && book.viewing.recutOf
@@ -6210,29 +6606,19 @@ window.__ModuleLoader__.load({
           : currentSummary && currentSummary.recutId
             ? { id: currentSummary.recutId, label: t('openRecut') }
             : null
-      // "Generate" when there is no re-cut yet, "re-cut" when there is one to
-      // replace; a re-cut on screen is itself the version that would be replaced.
       const hasRecut = Boolean(
         book.viewing ? book.viewing.recutOf || book.viewing.recutId : currentSummary && currentSummary.recutId,
       )
-      // Stable across an idle poll, so a memoised caption row can skip the render.
       const speakerIds = React.useMemo(() => {
         const ids = new Set()
         for (const caption of captions) {
           const key = speakerKeyOf(caption)
           if (key) ids.add(key)
         }
-        const rank = source => (source === 'mic' ? 0 : source === 'remote' ? 1 : 0)
-        return [...ids].sort((a, b) => {
-          const left = parseSpeakerRef(a)
-          const right = parseSpeakerRef(b)
-          return rank(left.source) - rank(right.source) || left.speaker - right.speaker
-        })
-      }, [captions])
-      /**
-       * One scan per render instead of one per caption row: the first name given
-       * to a speaker, and how many captions that speaker owns.
-       */
+        return [...ids].sort(
+          (a, b) => (speakerNumbers.get(a) ?? Infinity) - (speakerNumbers.get(b) ?? Infinity) || a.localeCompare(b),
+        )
+      }, [captions, speakerNumbers])
       const speakerIndex = new Map()
       for (const caption of captions) {
         if (caption.speaker == null) continue
@@ -6244,18 +6630,12 @@ window.__ModuleLoader__.load({
       }
       const lookupSpeakerName = speaker => speakerIndex.get(speaker)?.name ?? ''
       const speakerCountText = speaker => t('segments', { n: speakerIndex.get(speaker)?.count ?? 0 })
-      // An engine from before the manual-separation change has no /diarize route,
-      // and one built without the model reports diarization: false.
       const supportsDiarize = state.diarizationRev !== undefined && state.diarization !== false
-      /** Whether the engine reports a downloaded model for `name`. */
       const modelInstalled = name => state.models?.[name] === true
-
-      // Translation progress over the whole meeting, as reported by the engine.
       const translation = state.translation && typeof state.translation === 'object' ? state.translation : null
       const failedTranslations = translation && typeof translation.failed === 'number' ? translation.failed : 0
       const failedDetail = translation && Array.isArray(translation.failedItems) ? translation.failedItems : []
       const statusTargets = Array.isArray(state.translateTo) ? state.translateTo : config.targets
-
       const pendingTranslations =
         !recording && !book.viewing && statusTargets.length > 0
           ? translation && typeof translation.waiting === 'number'
@@ -6266,16 +6646,8 @@ window.__ModuleLoader__.load({
                 return count + (missing ? 1 : 0)
               }, 0)
           : 0
-
-      // Manual retranslation: its own job, model and progress. The engine owns the
-      // state so a page reload does not lose the run.
       const retranslate = state.retranslate && typeof state.retranslate === 'object' ? state.retranslate : null
       const retranslateActive = Boolean(retranslate && retranslate.active)
-      /**
-       * What the retranslation button would cover: a line is missing when any
-       * current target is absent, whichever language was added when. Counted on
-       * the meeting on screen, which may be a saved one rather than the live one.
-       */
       const countMissing = list =>
         (Array.isArray(list) ? list : []).reduce((count, caption) => {
           const map = caption.translations || {}
@@ -6288,13 +6660,10 @@ window.__ModuleLoader__.load({
           : typeof translation.missing === 'number'
             ? translation.missing
             : countMissing(captions)
-
-      // ── recording control (plugin-level, works whatever is on screen) ──
       const startMeeting = async () => {
         noticeBoard.clear('startNotice')
         const result = await postControl('/start')
         if (!result.ok) {
-          // The engine answers a code (models-missing, refining, diarizing, recutting); unknown ones stay visible.
           const reason = statusReason(t, result.data && result.data.error, result.status)
           noticeBoard.push(
             eventNotice('startNotice', t('startFailed', { reason }), 'error', {
@@ -6303,12 +6672,9 @@ window.__ModuleLoader__.load({
           )
           return
         }
-        // A new recording is the live meeting now: leave the saved-meeting view and
-        // show it, which is what "start" means from the history tab.
         book.setViewing(null)
         setTab('transcript')
       }
-      // An uploaded recording: decoded here, streamed to the engine like a microphone.
       const importer = useImport(t, startMeeting, message =>
         noticeBoard.push(eventNotice('importNotice', message, 'error')),
       )
@@ -6316,8 +6682,6 @@ window.__ModuleLoader__.load({
         noticeBoard.clear('startNotice')
         void control('stop')
       }
-      // Readiness follows the configured engine when the engine reports it; an
-      // older engine without the field keeps the SenseVoice file check.
       const recognition = state.recognition
       const recognitionMissing = recognition
         ? recognition.ready === false
@@ -6330,8 +6694,6 @@ window.__ModuleLoader__.load({
         : state.models && state.models.core === false
           ? t('reasonNoCoreModel')
           : null
-      // A job that writes the live transcript (refine, speaker separation, re-cut)
-      // is one running thing; the status line names it and Start waits for it.
       const runningJob = state.refining
         ? t('reasonRefining')
         : state.diarizing
@@ -6339,21 +6701,42 @@ window.__ModuleLoader__.load({
           : state.recutting
             ? t('reasonRecutting')
             : null
+      const remoteStatus = state.remoteAudio && state.remoteAudio.status
+      const remoteReady = state.remoteAudio ? remoteStatus === 'ready' : Boolean(state.remoteAudioPort)
+      const sourceBlocker = captureBlocker({
+        micEnabled: config.settings.micEnabled,
+        remoteMeeting: config.settings.remoteMeeting,
+        remoteStatus,
+        remoteReady,
+      })
+      const sourceReason =
+        sourceBlocker === 'no-source'
+          ? t('reasonNoSource')
+          : sourceBlocker === 'system-starting'
+            ? t('remoteAudioStarting')
+            : sourceBlocker === 'system-failed'
+              ? t('remoteAudioFailed', { reason: (state.remoteAudio && state.remoteAudio.reason) || 'unknown' })
+              : sourceBlocker === 'system-unavailable'
+                ? t(
+                    state.support && state.support.platform === 'darwin' && state.support.systemAudio === false
+                      ? 'remoteAudioUnavailable'
+                      : 'remoteAudioMissing',
+                  )
+                : sourceBlocker
+                  ? t('reasonSystemNotReady')
+                  : null
       const startReason =
         state.status === 'offline'
           ? t('reasonOffline')
           : runningJob
             ? runningJob
-            : config.settings.micEnabled === false && config.settings.remoteMeeting !== true
-              ? t('reasonNoSource')
+            : sourceReason
+              ? sourceReason
               : recognitionMissing
                 ? recognitionMissing
                 : null
       const stopReason = state.status === 'offline' ? t('reasonOffline') : null
-
-      // ── masthead: status line, title, tracks and engine badge ──
       const offline = state.status === 'offline'
-      // Dates follow the DSH page's language when it declares one.
       const locale = uiLocale()
       const statusText = recording
         ? t('recording')
@@ -6367,12 +6750,8 @@ window.__ModuleLoader__.load({
                 ? t('statusReady')
                 : t('statusIdle')
       const statusTone = offline || recognitionMissing ? 'error' : 'idle'
-      /** A disabled control explains itself on the notice board when it is activated anyway. */
       const reportBlocked = reason => noticeBoard.push(eventNotice('blockedAction', reason, 'info'))
-      /** A one-off event notice for actions driven from the page (the library's sync). */
       const pushEvent = (key, text, tone = 'info', title) => noticeBoard.push(eventNotice(key, text, tone, { title }))
-      // The title on screen: the open meeting's own, else the live meeting's,
-      // else a date, else the page's name while nothing has been recorded.
       const liveSummary = (book.history || []).find(meeting => meeting.id === liveId)
       const titleSource = book.viewing || liveSummary || (state.dir ? { id: liveId, startedAt: state.startedAt } : null)
       const mastheadTitle = titleSource
@@ -6381,7 +6760,6 @@ window.__ModuleLoader__.load({
             meetingFallbackTitle(titleSource.id, titleSource.startedAt ?? state.startedAt, locale),
           ) || t('untitled')
         : t('meetingTitle')
-      // Refined text exists only after a second pass; the switch waits for it.
       const hasRefined = captions.some(caption => Boolean(caption && caption.refined))
       const titleNote = book.viewing ? t('viewingHistory') : null
       const tracks = book.viewing ? book.viewing.tracks : state.tracks || []
@@ -6396,8 +6774,6 @@ window.__ModuleLoader__.load({
             title: recognition.baseUrl || undefined,
           }
         : null
-      // The missing-model banner follows the configured engine: SenseVoice
-      // needs the full download, the HTTP engine only the small VAD.
       const missingModelBanner = !recognition
         ? state.models && state.models.core === false
           ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
@@ -6409,9 +6785,6 @@ window.__ModuleLoader__.load({
             : recognition.reason === 'no-model'
               ? { kind: 'core', text: t('missingCore'), hint: t('missingCoreHint') }
               : null
-
-      // A retranslation of a viewed meeting writes that meeting's own file, so the
-      // page follows the job instead of waiting for the next manual refresh.
       React.useEffect(() => {
         if (!book.viewing || !retranslate) return
         if (retranslate.meetingId !== book.viewing.id) return
@@ -6422,9 +6795,6 @@ window.__ModuleLoader__.load({
         book.viewing && book.viewing.id,
         book.loadMeeting,
       ])
-
-      // A speaker pass on a viewed meeting writes that meeting's transcript; the
-      // engine bumps diarizationRev, which is the page's cue to read it again.
       const lastDiarizationRev = React.useRef(state.diarizationRev ?? 0)
       React.useEffect(() => {
         const rev = state.diarizationRev ?? 0
@@ -6433,25 +6803,40 @@ window.__ModuleLoader__.load({
         if (book.viewing) void book.loadMeeting(book.viewing.id)
         void book.loadHistory()
       }, [state.diarizationRev, book.viewing, book.loadMeeting, book.loadHistory])
-
-      // A confirmation belongs to the screen that raised it; navigating away is
-      // the same as cancelling, so it cannot delete something no longer shown.
       React.useEffect(() => {
         book.setConfirming(false)
         speakers.setConfirmDiarizeDelete(false)
       }, [tab, onScreenId])
-
-      // A finished minutes pass gives the meeting its history title; refresh the
-      // list on the falling edge so it appears without reopening the tab.
       const wasGeneratingMinutes = React.useRef(state.minutesGenerating === true)
       React.useEffect(() => {
         const generating = state.minutesGenerating === true
         if (wasGeneratingMinutes.current && !generating) void book.loadHistory()
         wasGeneratingMinutes.current = generating
       }, [state.minutesGenerating, book.loadHistory])
-
-      // ── notices: jobs in progress, conditions, events, confirmations ──
       const entries = []
+      if (recording && state.captureError) {
+        const captureKey =
+          {
+            NotAllowedError: 'micPermissionDenied',
+            SecurityError: 'micPermissionDenied',
+            NotFoundError: 'micNotFound',
+            NotReadableError: 'micBusy',
+          }[state.captureError] ?? 'micCaptureFailed'
+        entries.push({
+          key: 'captureFailure',
+          tone: 'error',
+          text: t('captureFailed', { reason: t(captureKey) }),
+          signature: `capture:${state.captureError}:${state.dir || ''}`,
+        })
+      }
+      if (recording && state.remoteSilent && state.remoteMeeting === true) {
+        entries.push({
+          key: 'remoteSilent',
+          tone: 'warning',
+          text: t('remoteSilentHint'),
+          signature: `remote-silent:${state.dir || ''}`,
+        })
+      }
       const diarizeId = meetingKeyOf(state.diarizeDir)
       const refineId = meetingKeyOf(state.refineDir)
       const retranslateId = retranslate ? retranslate.meetingId || meetingKeyOf(retranslate.dir) : null
@@ -6545,7 +6930,7 @@ window.__ModuleLoader__.load({
               tone: 'info',
               text: t('diarizeDetailHint', { track, assigned, units, unknown, mixed }),
               title: t('diarizeDetailTitle'),
-              ttl: 20000,
+              ttl: 2e4,
               signature: `diarize-detail:${key}:${state.diarizationRev ?? 0}:${diarizeId || ''}:${assigned}:${units}:${unknown}:${mixed}`,
             })
           }
@@ -6558,7 +6943,7 @@ window.__ModuleLoader__.load({
                 actual: quality.speakers,
                 requested: quality.requestedSpeakers,
               }),
-              ttl: 20000,
+              ttl: 2e4,
               signature: `diarize-count:${key}:${state.diarizationRev ?? 0}:${diarizeId || ''}:${quality.speakers}:${quality.requestedSpeakers}`,
             })
           }
@@ -6568,8 +6953,6 @@ window.__ModuleLoader__.load({
           for (const source of ['mic', 'remote']) addDiarizeDetail(source, state.speakerTracks[source]?.quality, source)
         }
       }
-      // The system-audio helper dropping out mid-meeting is more than a chip: the
-      // second track is gone, so the reader is told in words.
       if (
         recording &&
         state.remoteMeeting === true &&
@@ -6581,9 +6964,10 @@ window.__ModuleLoader__.load({
           key: 'remoteAudioDown',
           tone: 'warning',
           text:
-            remote.status === 'unavailable'
+            (remote.status === 'unavailable'
               ? t('remoteAudioMissing')
-              : t('remoteAudioFailed', { reason: remote.reason || 'unknown' }),
+              : t('remoteAudioFailed', { reason: remote.reason || 'unknown' })) +
+            (recording && state.micEnabled === false ? ` · ${t('micNotEnabled')}` : ''),
           signature: `remote-audio:${remote.status}:${remote.reason ?? ''}`,
         })
       }
@@ -6665,8 +7049,6 @@ window.__ModuleLoader__.load({
           signature: `retranslate-failed:${retranslate.failed}:${retranslate.rev}`,
         })
       }
-      // Event notices are scoped by their meeting; the minutes failure belongs to
-      // the minutes tab, which is where it can be acted on.
       for (const event of noticeBoard.events) {
         if (event.key === 'minutesHint' && tab !== 'minutes' && !split) continue
         if (event.meetingId && event.meetingId !== onScreenId) continue
@@ -6700,7 +7082,6 @@ window.__ModuleLoader__.load({
       const noticeView = useNoticeLifecycle(entries, onScreenId)
       const minutesText = book.viewing ? book.viewing.minutes : minutes.minutes
       const hasMinutes = Boolean(minutesText && String(minutesText).trim())
-
       return {
         tab,
         setTab,
@@ -6710,6 +7091,7 @@ window.__ModuleLoader__.load({
         recutPair,
         hasRecut,
         speakerIds,
+        speakerNumbers,
         lookupSpeakerName,
         speakerCountText,
         supportsDiarize,
@@ -6727,6 +7109,8 @@ window.__ModuleLoader__.load({
         player,
         pageRef,
         split,
+        panelWidth,
+        displayTab,
         titleSource,
         currentMeetingId,
         copyTranscript: view.copyTranscript,
@@ -6755,13 +7139,11 @@ window.__ModuleLoader__.load({
         library,
         editor,
         recognitionTest,
+        recognitionCatalog,
         reportBlocked,
         pushEvent,
       }
     }
-
-    // ── page ──
-    /** The meeting panel: layout and wiring, everything else lives in a hook or a view. */
     function MeetingPage(props) {
       const t = tr(props)
       const state = useEngineState()
@@ -6775,6 +7157,7 @@ window.__ModuleLoader__.load({
         recutPair,
         hasRecut,
         speakerIds,
+        speakerNumbers,
         lookupSpeakerName,
         speakerCountText,
         supportsDiarize,
@@ -6788,6 +7171,8 @@ window.__ModuleLoader__.load({
         player,
         pageRef,
         split,
+        panelWidth,
+        displayTab,
         titleSource,
         currentMeetingId,
         copyTranscript,
@@ -6816,11 +7201,10 @@ window.__ModuleLoader__.load({
         library,
         editor,
         recognitionTest,
+        recognitionCatalog,
         reportBlocked,
         pushEvent,
       } = session
-      // Notes and questions belong to the meeting on screen: the saved one when
-      // viewing history, otherwise the live/current meeting.
       const notesMeetingId = book.viewing ? book.viewing.id : null
       const meetingNotes = book.viewing ? (book.viewing.notes ?? '') : (state.notes ?? '')
       const meetingQa = book.viewing ? (book.viewing.qa ?? []) : (state.qa ?? [])
@@ -6828,70 +7212,58 @@ window.__ModuleLoader__.load({
         const result = await postJson('/notes', notesMeetingId ? { id: notesMeetingId, text } : { text })
         return result.ok
       }
+      // New notes belong to the moment: playback position when reviewing, else recording elapsed time.
+      const noteTime = () => {
+        const played = player.position()
+        if (player.active || played > 0) return played
+        if (recording && state.startedAt) {
+          const elapsed = (Date.now() - new Date(state.startedAt).getTime()) / 1000
+          return Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0
+        }
+        return 0
+      }
       const askAi = async question => {
         await postJson('/ask', notesMeetingId ? { id: notesMeetingId, question } : { question })
       }
       const listRef = React.useRef(null)
-      /** The masthead's Settings button, focused again when the dialog closes. */
       const settingsButtonRef = React.useRef(null)
-      /** Whether the reader sits at the tail of the transcript; new text follows only then. */
       const pinnedRef = React.useRef(true)
-      /** The library row whose export menu is open; one at a time. */
       const [exportMenuId, setExportMenuId] = React.useState(null)
-
-      // The one stylesheet: the recording pulse, focus rings and hover tints.
-      // Injected once and removed again when the page goes away, so an HMR
-      // re-evaluation never stacks copies. A page that finds a sheet already
-      // present does not own it and must not remove it on unmount.
       React.useEffect(() => {
         if (typeof document === 'undefined' || !document.head) return undefined
-        if (document.getElementById(design.PULSE_ID)) return undefined
+        if (document.getElementById(PULSE_ID)) return undefined
         const style = document.createElement('style')
-        style.id = design.PULSE_ID
-        style.textContent = design.CSS
+        style.id = PULSE_ID
+        style.textContent = CSS
         document.head.appendChild(style)
         return () => {
           if (style.parentNode) style.parentNode.removeChild(style)
         }
       }, [])
-
-      /** Track whether the reader is at the tail of the transcript. */
       const onListScroll = event => {
         const node = event.currentTarget
         pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
+        view.onTranscriptScroll(node)
       }
-      // Follow new captions only while the reader is at the tail (within 48 px)
-      // and never during a search. Entering the tab or switching meetings
-      // re-anchors at the tail, so a reader who scrolled up is not pulled back.
       const meetingKey = book.viewing ? book.viewing.id : state.dir
-      const lastAnchor = React.useRef({ tab, meetingKey })
+      const columnPreference = React.useRef(50)
+      const lastAnchor = React.useRef({ tab: displayTab, meetingKey })
       React.useEffect(() => {
         const node = listRef.current
-        if (!node || tab !== 'transcript') return
-        if (lastAnchor.current.tab !== tab || lastAnchor.current.meetingKey !== meetingKey) {
-          lastAnchor.current = { tab, meetingKey }
+        if (!node || displayTab !== 'transcript') return
+        if (lastAnchor.current.tab !== displayTab || lastAnchor.current.meetingKey !== meetingKey) {
+          lastAnchor.current = { tab: displayTab, meetingKey }
           pinnedRef.current = true
         }
         if (view.query || !pinnedRef.current) return
         node.scrollTop = node.scrollHeight
-      }, [captions.length, tab, meetingKey])
-
-      // Opening the editor scrolls it into view (it sits under its row, which may
-      // be low in the pane); the page root is what it must stay inside.
+      }, [captions.length, displayTab, meetingKey])
       const editingId = editor.item ? editor.item.id : null
       React.useEffect(() => {
         if (!editingId || typeof document === 'undefined') return
         const node = document.getElementById(EDITOR_ID)
         if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView(scrollOptions('nearest'))
       }, [editingId])
-
-      /**
-       * Close the settings dialog. A field that saves on blur (the prompts, the
-       * server URL and model) would lose its last edit here — the dialog
-       * unmounts inside this handler, so the blur never fires — so the focused
-       * control is blurred first, which flushes its save; then focus goes back
-       * to the Settings button.
-       */
       const closeSettings = () => {
         const active = typeof document !== 'undefined' ? document.activeElement : null
         if (active && typeof active.blur === 'function') active.blur()
@@ -6900,14 +7272,10 @@ window.__ModuleLoader__.load({
         if (button && typeof button.focus === 'function') button.focus()
       }
       const openSettings = settingsTab => {
-        // Every tab is reachable directly; an unknown id (or none) lands on general.
         if (settingsTab && !SETTINGS_TABS.includes(settingsTab)) settingsTab = 'general'
         if (settingsTab) panel.setSettingsTab(settingsTab)
         panel.setShowSettings(true)
       }
-
-      // The action bar exists only when it has an object: a meeting to act on, or
-      // a library list to manage. The masthead already carries the start button.
       const rowVisible =
         tab === 'library' ? (library.rows?.length ?? 0) > 0 : Boolean(book.viewing) || captions.length > 0
       const pickedCount = Object.keys(book.selected).filter(id => book.selected[id]).length
@@ -6930,9 +7298,6 @@ window.__ModuleLoader__.load({
       if (recording && state.remoteMeeting === true) {
         const remote = state.remoteAudio
         const remoteReady = remote ? remote.status === 'ready' : Boolean(state.remoteAudioPort)
-        // `tracks` is what the engine actually received from this page: if the
-        // helper became ready only after capture began, the meeting is still
-        // microphone-only and must not claim two tracks.
         const remoteInUse = Array.isArray(state.tracks) && state.tracks.includes('remote')
         if (remoteReady && remoteInUse) {
           context.push(
@@ -6947,87 +7312,89 @@ window.__ModuleLoader__.load({
             h(
               'span',
               { key: 'remote', style: { ...chip(), color: T.warn, borderColor: 'transparent', paddingLeft: 0 } },
-              t('remoteAudioFallback'),
+              t(recording && state.micEnabled === false ? 'remoteAudioNoSource' : 'remoteAudioFallback'),
             ),
           )
         }
       }
       const actions =
-        tab === 'transcript' || tab === 'minutes'
-          ? h(MeetingActions, {
-              t,
-              tab,
-              state,
-              captions,
-              recording,
-              hasRecut,
-              supportsDiarize,
-              speakerIds,
-              voiceprintCount: speakers.voiceprintCount,
-              retranslate,
-              retranslateActive,
-              targets: config.targets,
-              hasMinutes,
-              minutesBusy: minutes.busy,
-              onDiarize: speakers.diarizeNow,
-              onMatchVoiceprints: speakers.matchVoiceprints,
-              onAskDeleteDiarization: () => speakers.setConfirmDiarizeDelete(true),
-              onRefine: jobs.refineNow,
-              onRecut: jobs.recutNow,
-              recutting: jobs.recutting,
-              onStartRetranslate: jobs.startRetranslate,
-              onCopyTranscript: view.copyTranscript,
-              onRequestMinutes: minutes.requestMinutes,
-              onRefreshMinutes: minutes.refreshMinutes,
-              onCopyMinutes: minutes.copyMinutes,
-              onBlocked: reportBlocked,
-            })
-          : [
-              actionButton(
-                historyCount > 0 && pickedCount === historyCount ? t('selectNone') : t('selectAll'),
-                book.toggleAll,
-                {
-                  key: 'selectAll',
-                  disabled: historyCount === 0,
-                  reason: historyCount === 0 ? t('libraryEmpty') : undefined,
-                  onBlocked: reportBlocked,
-                },
-              ),
-              actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
-              actionButton(
-                `${t('deleteSelected')}${pickedCount > 0 ? ` (${pickedCount})` : ''}`,
-                () => book.setConfirming(true),
-                {
-                  key: 'deleteSelected',
-                  disabled: pickedCount === 0,
-                  reason: pickedCount === 0 ? t('reasonSelectMeetings') : undefined,
-                  onBlocked: reportBlocked,
-                },
-              ),
-              historyCount > 0
-                ? actionButton(
-                    t('syncMinutes'),
-                    () =>
-                      void book.syncMinutes().then(result => {
-                        if (!result) return
-                        const text =
-                          result.ok && result.count > 0
-                            ? t('syncMinutesDone', { n: result.count, dir: result.dir })
-                            : t('syncMinutesNone')
-                        pushEvent(
-                          'syncNotice',
-                          text,
-                          result.ok ? 'info' : 'error',
-                          result.ok ? undefined : result.error,
-                        )
-                      }),
-                    {
-                      key: 'syncMinutes',
-                      title: t('syncMinutesHint', { n: pickedCount > 0 ? pickedCount : historyCount }),
-                    },
-                  )
-                : null,
-            ]
+        displayTab === 'notes'
+          ? null
+          : displayTab !== 'library'
+            ? h(MeetingActions, {
+                t,
+                tab: displayTab,
+                state,
+                captions,
+                recording,
+                hasRecut,
+                supportsDiarize,
+                speakerIds,
+                voiceprintCount: speakers.voiceprintCount,
+                retranslate,
+                retranslateActive,
+                targets: config.targets,
+                hasMinutes,
+                minutesBusy: minutes.busy,
+                onDiarize: speakers.diarizeNow,
+                onMatchVoiceprints: speakers.matchVoiceprints,
+                onAskDeleteDiarization: () => speakers.setConfirmDiarizeDelete(true),
+                onRefine: jobs.refineNow,
+                onRecut: jobs.recutNow,
+                recutting: jobs.recutting,
+                onStartRetranslate: jobs.startRetranslate,
+                onCopyTranscript: split ? null : view.copyTranscript,
+                onRequestMinutes: minutes.requestMinutes,
+                onRefreshMinutes: minutes.refreshMinutes,
+                onCopyMinutes: minutes.copyMinutes,
+                onBlocked: reportBlocked,
+              })
+            : [
+                actionButton(
+                  historyCount > 0 && pickedCount === historyCount ? t('selectNone') : t('selectAll'),
+                  book.toggleAll,
+                  {
+                    key: 'selectAll',
+                    disabled: historyCount === 0,
+                    reason: historyCount === 0 ? t('libraryEmpty') : undefined,
+                    onBlocked: reportBlocked,
+                  },
+                ),
+                actionButton(t('refreshHistory'), () => void book.loadHistory(), { key: 'refreshHistory' }),
+                actionButton(
+                  `${t('deleteSelected')}${pickedCount > 0 ? ` (${pickedCount})` : ''}`,
+                  () => book.setConfirming(true),
+                  {
+                    key: 'deleteSelected',
+                    disabled: pickedCount === 0,
+                    reason: pickedCount === 0 ? t('reasonSelectMeetings') : undefined,
+                    onBlocked: reportBlocked,
+                  },
+                ),
+                historyCount > 0
+                  ? actionButton(
+                      t('syncMinutes'),
+                      () =>
+                        void book.syncMinutes().then(result => {
+                          if (!result) return
+                          const text =
+                            result.ok && result.count > 0
+                              ? t('syncMinutesDone', { n: result.count, dir: result.dir })
+                              : t('syncMinutesNone')
+                          pushEvent(
+                            'syncNotice',
+                            text,
+                            result.ok ? 'info' : 'error',
+                            result.ok ? undefined : result.error,
+                          )
+                        }),
+                      {
+                        key: 'syncMinutes',
+                        title: t('syncMinutesHint', { n: pickedCount > 0 ? pickedCount : historyCount }),
+                      },
+                    )
+                  : null,
+              ]
       const search = view.showSearch
         ? h(MeetingSearchBox, {
             t,
@@ -7045,13 +7412,11 @@ window.__ModuleLoader__.load({
         setExportMenuId(null)
         void book.exportOne(item, format)
       }
-      // A saved meeting that is still loading shows the loading line in place of its tab.
       const viewingLoading = Boolean(book.viewing && book.viewing.loading)
-
       const content = [
         h(MeetingMasthead, {
           t,
-          tab: split && tab === 'minutes' ? 'transcript' : tab,
+          tab: displayTab,
           onSelectTab: setTab,
           tabs: split ? ['transcript', 'library'] : PAGE_TABS,
           split,
@@ -7077,8 +7442,22 @@ window.__ModuleLoader__.load({
           onOpenSettings: () => openSettings(),
           settingsButtonRef,
         }),
-        // Second row: the object this tab works on, its actions, and the search.
-        rowVisible && !viewingLoading ? h(MeetingActionBar, { context, actions, search }) : null,
+        tab !== 'library' && !panel.showSettings
+          ? h(QuickControls, {
+              t,
+              settings: config.settings,
+              state,
+              routes: state.llmRoutes,
+              onPatch: config.patchSettings,
+              onOpenSettings: () => openSettings('recognition'),
+              recording,
+              recognitionModels: recognitionCatalog.models,
+            })
+          : null,
+        // Context actions and transcript search.
+        rowVisible && !viewingLoading && (context.length || actions || search)
+          ? h(MeetingActionBar, { context, actions, search })
+          : null,
         h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
         missingModelBanner
           ? h(
@@ -7143,8 +7522,8 @@ window.__ModuleLoader__.load({
             ? viewingLoading
               ? h('div', { style: { ...label2(), padding: space.xl, textAlign: 'center', flex: 1 } }, t('loading'))
               : h(
-                  'div',
-                  { style: { display: 'flex', flex: 1, minHeight: 0, minWidth: 0 } },
+                  ReadingColumns,
+                  { t, width: panelWidth, preference: columnPreference },
                   h(TranscriptSplitPane, {
                     t,
                     title: mastheadTitle,
@@ -7169,9 +7548,10 @@ window.__ModuleLoader__.load({
                     listRef,
                     onListScroll,
                   }),
-                  h('div', { style: { width: 1, flex: '0 0 1px', background: T.border1 } }),
                   h(MeetingRightPane, {
                     t,
+                    tab: tab === 'notes' ? 'notes' : 'minutes',
+                    onSelect: setTab,
                     minutesProps: {
                       t,
                       minutes: minutes.minutes,
@@ -7181,6 +7561,7 @@ window.__ModuleLoader__.load({
                       onCopy: text => void writeClipboard(text),
                       busy: minutes.busy,
                       onGenerate: () => void minutes.requestMinutes(),
+                      meetingKey,
                     },
                     notesProps: {
                       t,
@@ -7190,6 +7571,7 @@ window.__ModuleLoader__.load({
                       qa: meetingQa,
                       onSaveNotes: saveNotes,
                       onAsk: askAi,
+                      getTime: noteTime,
                     },
                   }),
                 )
@@ -7206,6 +7588,7 @@ window.__ModuleLoader__.load({
                       highlight: view.highlight,
                       playingId: view.playingId,
                       onPlay: view.playCaption,
+                      onPlayText: view.playCaptionText,
                     })
                   : h(TranscriptView, {
                       t,
@@ -7220,6 +7603,7 @@ window.__ModuleLoader__.load({
                       showRefined: view.showRefined,
                       openRefined: view.openRefined,
                       onPlay: view.playCaption,
+                      onPlayText: view.playCaptionText,
                       onRenameInput: speakers.renameInput,
                       onRenameCommit: speakers.commitRename,
                       onRenameCancel: speakers.cancelRename,
@@ -7233,6 +7617,7 @@ window.__ModuleLoader__.load({
                       audit: book.viewing ? book.viewing.audit : minutes.audit,
                       viewing: book.viewing,
                       onJump: view.jump,
+                      meetingKey,
                     })
                   : tab === 'notes'
                     ? h(NotesQaPane, {
@@ -7243,6 +7628,7 @@ window.__ModuleLoader__.load({
                         qa: meetingQa,
                         onSaveNotes: saveNotes,
                         onAsk: askAi,
+                        getTime: noteTime,
                       })
                     : h(LibraryPane, {
                         t,
@@ -7277,13 +7663,16 @@ window.__ModuleLoader__.load({
                           : null,
                       }),
         ),
+        !split && tab === 'transcript' && view.playbackAway && view.playingId ? h(BackToPlayback, { t, view }) : null,
+        !split && tab === 'transcript' && player.available && !viewingLoading
+          ? h(PlayerBar, { t, player, total: titleSource?.durationSeconds ?? captions.at(-1)?.t1 ?? 0 })
+          : null,
         h(PageFooter, { t, state, settings: config.settings }),
       ]
-
       return h(
         'div',
         {
-          className: design.PAGE_CLASS,
+          className: PAGE_CLASS,
           ref: pageRef,
           style: { height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' },
         },
@@ -7313,6 +7702,7 @@ window.__ModuleLoader__.load({
               nameBook: speakers.nameBook,
               onRemoveName: speakers.removeName,
               speakerIds,
+              speakerNumbers,
               lookupSpeakerName,
               speakerCountText,
               onMergeSpeaker: speakers.mergeSpeaker,
@@ -7320,6 +7710,7 @@ window.__ModuleLoader__.load({
               voiceprintProfiles: speakers.voiceprintProfiles,
               modelInstalled,
               recognitionTest,
+              recognitionCatalog,
               onTestRecognition: (baseUrl, model) => void recognitionTest.run(baseUrl, model),
             })
           : null,
@@ -7327,6 +7718,7 @@ window.__ModuleLoader__.load({
           t,
           menu: speakers.speakerMenu,
           speakerIds,
+          speakerNumbers,
           lookupSpeakerName,
           onClose: () => speakers.setSpeakerMenu(null),
           onAssign: speakers.assignSpeaker,
@@ -7335,8 +7727,6 @@ window.__ModuleLoader__.load({
         }),
       )
     }
-
-    // ── wiring ──
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {

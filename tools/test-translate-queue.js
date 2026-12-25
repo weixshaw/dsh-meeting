@@ -444,6 +444,47 @@ try {
     'the accepted translation is the one that survives the duplicate',
   )
 
+  // —— The translation switch is the target list: empty means off everywhere. ——
+  const priorCaptions = (await api(port, '/state')).value.captions
+  let beforeOff = null
+  let offLang = null
+  for (const caption of priorCaptions) {
+    if (!caption.text) continue
+    for (const lang of ['zh', 'en', 'ja']) {
+      if (caption.lang !== lang && !caption.translations?.[lang]) {
+        beforeOff = caption
+        offLang = lang
+        break
+      }
+    }
+    if (beforeOff) break
+  }
+  if (!beforeOff) {
+    beforeOff = priorCaptions.find(caption => caption.text && caption.lang !== 'de')
+    offLang = 'de'
+  }
+  assert.ok(beforeOff, 'a caption with a missing target remains for the off-check')
+  const off = (await api(port, '/settings', { translateTo: [] })).value
+  assert.deepEqual(off.translateTo, [], 'turning translation off empties the target list')
+  assert.deepEqual((await api(port, '/state')).value.translateTo, [], 'state reports translation off')
+  const offQueue = (await api(port, '/translate/queue')).value
+  assert.deepEqual(offQueue.targets, [], 'the host receives no targets while translation is off')
+  assert.deepEqual(offQueue.captions, [], 'no captions are queued for automatic translation while off')
+  const lateAfterOff = await api(port, '/translations', {
+    dir: meeting,
+    items: [
+      {
+        id: beforeOff.id,
+        lang: offLang,
+        text: '迟到译文',
+        baseText: beforeOff.ai?.text || beforeOff.text,
+        aiRevision: beforeOff.aiRevision ?? 0,
+      },
+    ],
+  })
+  assert.equal(lateAfterOff.value.applied, 0, 'an in-flight translation cannot land after translation was turned off')
+  assert.equal(lateAfterOff.value.stale, true)
+
   console.log('engine translation queue: all assertions passed')
 } catch (error) {
   console.error('engine translation queue: FAILED')

@@ -1,4 +1,5 @@
 /** Capture-source and speaker-key rules shared by the transcript and speaker menu. */
+import { speakerNumber } from '../../lib/speaker-labels.js'
 
 /** A caption's capture source: `mic` / `remote`, or null on legacy meetings. */
 export const sourceOfCaption = caption =>
@@ -21,19 +22,18 @@ export const parseSpeakerRef = key => {
     speaker: Number(text.slice(at + 1)),
   }
 }
+export const autoSpeakerLabel = (t, _source, n, ordinal = n) =>
+  ordinal == null ? t('speakerLabel') : t('speakerNumbered', { n: ordinal })
 
-export const autoSpeakerLabel = (t, source, n) =>
-  source === 'mic' ? t('micSpeaker', { n }) : source === 'remote' ? t('remoteSpeaker', { n }) : t('speaker', { n })
-
-export const captionSpeakerLabel = (t, caption) =>
+export const captionSpeakerLabel = (t, caption, ordinals = null) =>
   caption.speakerName ||
   (caption.speaker == null ? caption.voiceMatch?.name : null) ||
-  autoSpeakerLabel(t, sourceOfCaption(caption), caption.speaker)
+  autoSpeakerLabel(t, sourceOfCaption(caption), caption.speaker, speakerNumber(caption, ordinals))
 
-export const speakerRefLabel = (t, key, name) => {
+export const speakerRefLabel = (t, key, name, ordinals = null) => {
   if (name) return name
   const parsed = parseSpeakerRef(key)
-  return autoSpeakerLabel(t, parsed.source, parsed.speaker)
+  return autoSpeakerLabel(t, parsed.source, parsed.speaker, speakerNumber(parsed, ordinals))
 }
 
 /** Whether a saved profile has a template from this speaker's capture source. */

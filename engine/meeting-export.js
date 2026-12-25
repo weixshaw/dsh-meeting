@@ -1,3 +1,4 @@
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { buildTurns, numberedSources, turnLabel } from './meeting-turns.js'
 
 /**
@@ -53,8 +54,8 @@ export function exportFormats() {
 }
 
 /** The label a turn carries in every format. */
-function labelOf(turn, numbered) {
-  return turnLabel(turn, numbered)
+function labelOf(turn, numbered, speakerNumbers) {
+  return turnLabel(turn, numbered, { speakerNumbers })
 }
 
 function renderMarkdown({ summary, captions, minutes, speakers }) {
@@ -64,7 +65,8 @@ function renderMarkdown({ summary, captions, minutes, speakers }) {
   lines.push(`# ${title}`, '')
   const turns = buildTurns(captions)
   const numbered = numberedSources(turns)
-  const labels = [...new Set(turns.map(turn => labelOf(turn, numbered)))]
+  const speakerNumbers = speakerOrdinals(turns)
+  const labels = [...new Set(turns.map(turn => labelOf(turn, numbered, speakerNumbers)))]
   const facts = []
   facts.push(`- 时间：${summary.startedAt}`)
   if (summary.durationSeconds != null) facts.push(`- 时长：${formatClock(summary.durationSeconds)}`)
@@ -80,7 +82,7 @@ function renderMarkdown({ summary, captions, minutes, speakers }) {
   if (info.notes) lines.push('> ' + info.notes.replace(/\n/g, '\n> '), '')
   lines.push('## 对话记录', '')
   for (const turn of turns) {
-    lines.push(`**[${formatClock(turn.t0)}] ${labelOf(turn, numbered)}** ${turn.text}`)
+    lines.push(`**[${formatClock(turn.t0)}] ${labelOf(turn, numbered, speakerNumbers)}** ${turn.text}`)
     for (const [lang, line] of Object.entries(turn.translations ?? {})) lines.push(`- ${lang}: ${line}`)
     lines.push('')
   }
@@ -91,7 +93,11 @@ function renderMarkdown({ summary, captions, minutes, speakers }) {
 function renderText({ captions }) {
   const turns = buildTurns(captions)
   const numbered = numberedSources(turns)
-  return turns.map(turn => `[${formatClock(turn.t0)}] ${labelOf(turn, numbered)}: ${turn.text}`).join('\n') + '\n'
+  const speakerNumbers = speakerOrdinals(turns)
+  return (
+    turns.map(turn => `[${formatClock(turn.t0)}] ${labelOf(turn, numbered, speakerNumbers)}: ${turn.text}`).join('\n') +
+    '\n'
+  )
 }
 
 function renderSrt({ captions }) {

@@ -178,12 +178,32 @@ try {
     ['20260102-100000'],
     'tag filters ignore case',
   )
-  const january = searchMeetings({ root, ids, query: { from: '2026-01-01', to: '2026-01-01' } })
-  assert.deepEqual(
-    january.map(hit => hit.id),
-    ['20260101-090000'],
-    'date range is inclusive on both ends',
-  )
+  const previousZone = process.env.TZ
+  try {
+    for (const [zone, day, start, next] of [
+      ['Asia/Shanghai', '2026-01-01', '2025-12-31T16:00Z', '2026-01-01T16:00Z'],
+      ['America/New_York', '2026-03-08', '2026-03-08T05:00Z', '2026-03-09T04:00Z'],
+      ['America/New_York', '2026-11-01', '2026-11-01T04:00Z', '2026-11-02T05:00Z'],
+    ]) {
+      process.env.TZ = zone
+      const first = Date.parse(start)
+      const after = Date.parse(next)
+      const edgeIds = [first - 1, first, after - 1, after].map((time, index) => {
+        const id = `${day.replaceAll('-', '')}-00000${index}`
+        make(id, { startedAt: new Date(time).toISOString(), captions: [] })
+        return id
+      })
+      const results = searchMeetings({ root, ids: edgeIds, query: { from: day, to: day } })
+      assert.deepEqual(
+        results.map(hit => hit.id),
+        [edgeIds[2], edgeIds[1]],
+        `${zone} ${day} includes both local edges`,
+      )
+    }
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ
+    else process.env.TZ = previousZone
+  }
   assert.deepEqual(searchMeetings({ root, ids, query: { q: 'zzz' } }), [], 'no hit is an empty list')
   assert.deepEqual(searchMeetings({ root, ids, query: { q: 'zzz', from: 'not-a-date' } }), [], 'a bad date is ignored')
   assert.equal(searchMeetings({ root, ids, query: { limit: '1' } }).length, 1)
@@ -232,7 +252,7 @@ try {
   assert.ok(md.includes('**[0:00] Alice** 你好，世界') === false, 'the caption text, not its translation, is the line')
   assert.ok(md.includes('**[0:00] Alice** Hello world\n- zh: 你好，世界'), 'translations follow their caption')
   assert.ok(
-    md.includes('**[0:01] 发言人 S2** 项目复盘与展望'),
+    md.includes('**[0:01] 说话人 S2** 项目复盘与展望'),
     'AI-corrected text is preferred when present, unnamed speakers are numbered',
   )
   assert.ok(md.includes('## 对话记录'), 'the transcript is a dialogue')
@@ -256,7 +276,7 @@ try {
   const txt = renderExport('txt', { summary, captions }).body
   assert.equal(
     txt,
-    '[0:00] Alice: Hello world\n[0:01] 发言人 S2: 项目复盘与展望\n',
+    '[0:00] Alice: Hello world\n[0:01] 说话人 S2: 项目复盘与展望\n',
     'plain text is dialogue and shows an accepted AI revision',
   )
   const file = renderExport('txt', { summary: { ...summary, info: { ...summary.info, title: '复盘' } }, captions })

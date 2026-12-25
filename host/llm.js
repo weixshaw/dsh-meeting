@@ -118,9 +118,21 @@ export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
   }
 
   const resolveRoute = async preferred => {
-    if (preferred && preferred !== 'auto' && preferred.includes('|')) {
-      const [provider, model] = preferred.split('|')
+    const explicit = preferred && preferred !== 'auto' && preferred.includes('|')
+    if (explicit) {
+      const separator = preferred.indexOf('|')
+      const provider = preferred.slice(0, separator)
+      const model = preferred.slice(separator + 1)
+      // The first live captions can arrive before the background catalogue scan.
+      // Publish it first so a chosen fast/local model is not silently replaced
+      // by whichever route happened to be listed first.
+      if (routes.length === 0) await publishRoutes()
       if (routes.some(item => item.provider === provider && item.model === model)) return { provider, model }
+      logThrottled(
+        `missing-model:${preferred}`,
+        `chosen model ${preferred} is not in the available routes; the task is skipped`,
+      )
+      return null
     }
     if (route) return route
     await publishRoutes()

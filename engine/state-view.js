@@ -22,6 +22,7 @@ export function buildStateView({
   remoteAudioState,
   downloadState,
   overlayLines,
+  overlayState,
   caps,
 }) {
   return {
@@ -53,6 +54,10 @@ export function buildStateView({
     download: downloadState ?? null,
     translateTo: settings.translateTo ?? 'off',
     overlayLines,
+    // The caption overlay's own lifecycle (`off | disabled | starting | running |
+    // unavailable | failed`, plus `reason`/`pid` where relevant). The status
+    // route passes the sidecar service's `overlayView()` explicitly.
+    overlay: overlayState ?? { status: 'off' },
     minutesModel: settings.minutesModel ?? 'auto',
     minutesLanguage: settings.minutesLanguage ?? 'auto',
     minutesEffort: settings.minutesEffort ?? 'auto',

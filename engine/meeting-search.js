@@ -16,10 +16,10 @@ const SNIPPET_RADIUS = 40
 /** The most meetings one search answers with. */
 const DEFAULT_LIMIT = 50
 
-/** A date filter as an inclusive ISO-day boundary in UTC; invalid input is ignored. */
+/** Match the local calendar used by the desktop library, including DST changes. */
 function dayBound(value, end) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
-  const at = Date.parse(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}Z`)
+  const at = Date.parse(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`)
   return Number.isFinite(at) ? at : null
 }
 

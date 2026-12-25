@@ -137,9 +137,10 @@ export const meetingRoutes = [
       const t0 = Number(url.searchParams.get('t0') ?? 0)
       const t1 = Number(url.searchParams.get('t1') ?? t0)
       if (!Number.isFinite(t0) || !Number.isFinite(t1)) return sendJson(req, res, 400, { error: 'bad-range' })
-      // Half a second of lead-in and tail so the line does not start or end clipped.
-      const start = Math.max(0, Math.min(t0, t1) - 0.5)
-      const end = Math.max(t0, t1) + 0.5
+      // Inline legacy clients expect padding. Continuous playback requests adjacent windows.
+      const padding = url.searchParams.get('exact') === '1' ? 0 : 0.5
+      const start = Math.max(0, Math.min(t0, t1) - padding)
+      const end = Math.max(t0, t1) + padding
       try {
         const clip = readWavClip(audio, start, end)
         res.writeHead(200, {

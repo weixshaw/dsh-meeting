@@ -95,6 +95,16 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
   let remoteAudioPort = null
   let remoteAudioToken = null
   let remoteAudio = { status: 'off' }
+  // What the engine knows about its caption overlay: off | disabled | starting |
+  // running | unavailable | failed. The state projector publishes this as
+  // `/state.overlay`; failures carry a short `reason` for the page to show.
+  // Start from what is knowable before the first recording: a missing helper is
+  // already unavailable, and an explicit opt-out is already disabled.
+  let overlayState = !(runtime.overlayPath && existsSync(runtime.overlayPath))
+    ? { status: 'unavailable', reason: 'helper-missing' }
+    : runtime.settings?.overlayEnabled === false
+      ? { status: 'disabled' }
+      : { status: 'off' }
 
   /** Publish the helper state the page uses to decide whether remote capture is usable. */
   const setRemoteAudio = (status, reason) => {
@@ -103,8 +113,29 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
       ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
     }
   }
+  /**
+   * Change the overlay state and wake every polling reader once. The existing
+   * `status` broadcast is enough: both the page and the overlay treat it as a
+   * signal to read `/state` and `/state` now carries this state as `overlay`.
+   */
+  const setOverlayState = (status, extra = {}) => {
+    const next = {
+      status,
+      ...(extra.reason ? { reason: String(extra.reason).slice(0, 300) } : {}),
+      ...(Number.isInteger(extra.pid) && extra.pid > 0 ? { pid: extra.pid } : {}),
+    }
+    if (JSON.stringify(next) === JSON.stringify(overlayState)) return false
+    overlayState = next
+    if (typeof runtime.broadcast === 'function') {
+      const state = runtime.state ?? {}
+      runtime.broadcast({ type: 'status', status: state.status, dir: state.dir })
+    }
+    return true
+  }
   /** Remote capture handshake fields projected into `/state`. */
   service.view = () => ({ port: remoteAudioPort, token: remoteAudioToken, audio: remoteAudio })
+  /** Caption-overlay lifecycle, projected into `/state` as `overlay` by the status route. */
+  service.overlayView = () => ({ ...overlayState })
   service.remoteAudioStatus = () => remoteAudio.status
   /** Only the currently launched helper's random token may report readiness. */
   service.acceptsToken = supplied => {
@@ -123,14 +154,47 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
    * never affects the recording pipeline. Passing false always stops a running
    * overlay, so a switch turned off mid-meeting closes the window immediately.
    *
+   * The overlay reads its geometry once at spawn. Its lifecycle is therefore
+   * observable here: `/state.overlay.status` is off, disabled, starting, running,
+   * unavailable or failed, and a failure carries a short `reason`.
+   *
    * @param {boolean} running true to run it, false to stop it
    */
   service.ensureOverlay = running => {
     const { settings } = runtime
-    if (!runtime.overlayPath || !existsSync(runtime.overlayPath)) return
-    const visible = running === true && settings.overlayEnabled !== false
-    if (visible && !runtime.overlayProcess) {
-      const child = spawnProcess(
+    const enabled = settings.overlayEnabled !== false
+    const available = Boolean(runtime.overlayPath && existsSync(runtime.overlayPath))
+    // Stop the current child without reporting its exit as a failure. Clearing
+    // the reference first makes the exit handler see a stale child.
+    const stopChild = () => {
+      const child = runtime.overlayProcess
+      if (!child) return
+      runtime.overlayProcess = null
+      try {
+        child.kill()
+      } catch {}
+    }
+    // A missing or unbuilt helper is an observable failure, not a silent no-op.
+    // `support.overlay` still tells the page whether the install ships one.
+    if (!available) {
+      stopChild()
+      if (setOverlayState('unavailable', { reason: 'helper-missing' })) {
+        console.warn(
+          `[engine] caption overlay unavailable: helper-missing${runtime.overlayPath ? ` (${runtime.overlayPath})` : ''}`,
+        )
+      }
+      return
+    }
+    const visible = running === true && enabled
+    if (!visible) {
+      stopChild()
+      setOverlayState(enabled ? 'off' : 'disabled')
+      return
+    }
+    if (runtime.overlayProcess) return
+    let child
+    try {
+      child = spawnProcess(
         runtime.overlayPath,
         [
           '--port',
@@ -146,16 +210,36 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
         ],
         { stdio: 'ignore', detached: false },
       )
-      runtime.overlayProcess = child
-      // A stale child's exit must not clear a newer overlay reference.
-      child.on('exit', () => {
-        if (runtime.overlayProcess === child) runtime.overlayProcess = null
-      })
-    } else if (!visible && runtime.overlayProcess) {
-      const child = runtime.overlayProcess
-      runtime.overlayProcess = null
-      child.kill()
+    } catch (error) {
+      const message = error?.message ?? String(error)
+      setOverlayState('failed', { reason: `spawn-failed: ${message}` })
+      console.error(`[engine] caption overlay could not start: ${message}`)
+      return
     }
+    runtime.overlayProcess = child
+    setOverlayState('starting', { pid: child.pid })
+    // A failed spawn emits `error` (and may never emit `exit`). Without this
+    // listener Node would turn ENOENT/EACCES into an uncaught exception and
+    // take the engine, and the recording in progress, down with the overlay.
+    child.on('error', error => {
+      if (runtime.overlayProcess !== child) return
+      runtime.overlayProcess = null
+      const message = error?.message ?? String(error)
+      setOverlayState('failed', { reason: `spawn-failed: ${message}` })
+      console.error(`[engine] caption overlay could not start: ${message}`)
+    })
+    child.on('spawn', () => {
+      if (runtime.overlayProcess !== child) return
+      setOverlayState('running', { pid: child.pid })
+    })
+    // A stale child's exit must not clear a newer overlay reference or state.
+    child.on('exit', (code, signal) => {
+      if (runtime.overlayProcess !== child) return
+      runtime.overlayProcess = null
+      const how = code ?? signal ?? 'unknown'
+      setOverlayState('failed', { reason: `helper-exited-${how}` })
+      console.error(`[engine] caption overlay exited (${how})`)
+    })
   }
 
   /**

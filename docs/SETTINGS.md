@@ -8,7 +8,7 @@ Stored in `settings.json` in the user data directory (by default `$DSH_HOME/data
 | `refinePrompt` | empty | Prompt sent with every second-pass request: context, names, terms and correction rules. The previous caption is added as context on top of it. Capped at 8000 characters |
 | `refineMaxMinutes` | `30` | Length limit for automatic refinement (5-240 minutes); longer meetings are skipped with a reason |
 | `threads` | `14` | CPU threads for local recognition / speaker separation (1-32). Not used by the OpenAI-compatible engine |
-| `translateTo` | `[]` | Translation targets; empty by default, pick them in Settings |
+| `translateTo` | `[]` | Enabled translation targets; empty means translation is off. The quick bar and Settings expose an opt-in switch. Turning it off clears the targets, stops new automatic work, and rejects late in-flight results; existing translations are kept. |
 | `translateModel` | `auto` | Model for live translation, selectable in Settings |
 | `translateEffort` | `off` | Reasoning level for translation: `auto` / `off` / `low` / `high` / `max`; off is fastest for subtitles |
 | `translateContext` | `2` | Preceding raw subtitles sent as context for live translation and AI correction (0-5 lines, `0` disables) |
@@ -41,14 +41,14 @@ Stored in `settings.json` in the user data directory (by default `$DSH_HOME/data
 | `overlayDrag` | `false` | Make the overlay draggable; this turns off click-through |
 | `overlayLines` | `3` | Number of overlay rows (2-5); more rows keep more captions eligible for live translation |
 | `asrEngine` | `sensevoice` | Speech recognition engine: `sensevoice` runs the local ONNX model; `openai-http` sends each VAD segment to an OpenAI-compatible transcription server |
-| `asrBaseUrl` | `http://127.0.0.1:8000` | Base URL of the transcription server for `openai-http` (omlx, LM Studio, vLLM, ...). http or https only; `/v1/audio/transcriptions` is appended |
-| `asrModel` | empty | Model name sent to the server. Empty asks `/v1/models` once and uses the first entry whose `model_type` is `audio_stt` (or whose id names ASR/Whisper/STT/speech) |
+| `asrBaseUrl` | `http://127.0.0.1:8000` | Base URL of the transcription server for `openai-http` (omlx, LM Studio, vLLM, ...). http or https only. A service root, `/v1` URL or full transcription URL is accepted, including query parameters. |
+| `asrModel` | empty | Concrete model name sent to the server, picked from the discovered catalogue or entered as a custom override. Empty asks the API `/models` endpoint once and picks the first speech-capable entry. |
 | `asrTimeoutSeconds` | `60` | Per-segment request timeout for `openai-http` (5-600 s). A server that is down fails fast; this bounds one that accepts and never answers |
 
 `auto` means the first model in the DSH catalogue; pick a concrete model in the dropdown to override it.
 
 ## Recognition engine
 
-Both engines segment with the Silero VAD, so the "Speech recognition (required)" download is still needed with `openai-http`; it then fetches only the 2 MB VAD file instead of the 232 MB SenseVoice model. Each segment goes out as a 16 kHz mono WAV in one `POST {asrBaseUrl}/v1/audio/transcriptions` request (`file`, `model`, `language` unless `auto`, `response_format=json`) and the answer's `text` and `language` become the caption. Requests are serialised so captions land in segment order, and `stop` waits for the queue (at most 30 s) before the meeting is sealed. The engine, address and model can be changed while a meeting is recording; the next caption uses the new one. `/state` reports `recognition: {engine, ready, reason, baseUrl, model}` and the page gates Start on it. “Test connection” (`POST /recognition/test`) lists the models the server offers and which one would be picked.
+Both engines segment with the Silero VAD, so the "Speech recognition (required)" download is still needed with `openai-http`; it then fetches only the 2 MB VAD file instead of the 232 MB SenseVoice model. Each segment goes out as a 16 kHz mono WAV in one `POST {API}/audio/transcriptions` request (where `{API}` normalizes a service root to `/v1`, keeps a `/v1` URL, or uses the full transcription endpoint's directory) (`file`, `model`, `language` unless `auto`, `response_format=json`) and the answer's `text` and `language` become the caption. Requests are serialised so captions land in segment order, and `stop` waits for the queue (at most 30 s) before the meeting is sealed. The engine, address and model can be changed while a meeting is recording; the next caption uses the new one. `/state` reports `recognition: {engine, ready, reason, baseUrl, model}` and the page gates Start on it. “Test connection” (`POST /recognition/test`) lists the models the server offers and which one would be picked.
 
 Refinement is a second pass through the same recogniser: after the meeting stops (or on “Refine”), every caption's audio span is sent again, one request per caption, with `refinePrompt` as the server's `prompt` field followed by the previous line as context. The answer is attached as `refined` beside the unchanged `text` after the usual hallucination and length-ratio filters, so a refined line is a variant of the original and never replaces it. It therefore needs `asrEngine: 'openai-http'`; under SenseVoice “Refine” is unavailable and `/state` reports `refine: false`.

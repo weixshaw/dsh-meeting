@@ -67,7 +67,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ZjzMisaka/dsh-meeting.git"
+    "url": "https://github.com/weixshaw/dsh-meeting.git"
+  },
+  "homepage": "https://github.com/weixshaw/dsh-meeting#readme",
+  "bugs": {
+    "url": "https://github.com/weixshaw/dsh-meeting/issues"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5"

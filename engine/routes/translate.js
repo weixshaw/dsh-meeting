@@ -33,7 +33,9 @@ export const translateRoutes = [
             continue
           }
           const lang = String(item.lang ?? item.target ?? '')
-          if (!lang) {
+          const enabledTargets = Array.isArray(ctx.settings.translateTo) ? ctx.settings.translateTo : []
+          if (!lang || !enabledTargets.includes(lang)) {
+            // Turning translation off also invalidates answers still in flight.
             stale = true
             continue
           }

@@ -18,11 +18,11 @@ English | [中文](README.md) | [日本語](README.ja.md)
 | Minutes folder | Choose a local folder (an Obsidian vault, say); minutes are saved there as Markdown with front matter, under a folder per project, and existing meetings sync with one click |
 | External recogniser | Live captions, re-cuts and refinement can use any local OpenAI-compatible transcription server (Qwen3-ASR on omlx, LM Studio, vLLM, ...) by setting `asrEngine`, `asrBaseUrl` and `asrModel` in `settings.json`; segmentation stays on the local Silero VAD and everything else is unchanged |
 | AI correction (experimental) | Off by default. The raw caption appears first, then the selected model asynchronously revises it using a meeting prompt, with removed and added text shown as a red/green diff. The raw wording is kept; when translation is on, one call does both; minutes use both readings and verify them in context |
-| Translation | Per-caption translation into selected languages, with model, reasoning level and context settings |
+| Translation | Off by default and enabled from the quick bar or Settings. Per-caption translation into selected languages, with model, reasoning level and context settings |
 | Retranslation | Re-translates a whole meeting with a chosen model and reasoning level |
-| Speaker separation | Runs pyannote community-1 over each track's full recording, then aligns frame-level turns to captions; labels, renames and merges stay within a track |
+| Speaker separation | Runs pyannote community-1 over each track's full recording, then aligns frame-level turns to captions; internal identities, renames and merges stay within a track while labels use one global Speaker numbering |
 | Local voiceprints | Voiceprints are enrolled only by pressing “Remember this voice”; optional live matching compares known voices asynchronously and prefixes matched overlay captions with a `[Name]` tag, and a separate “Match voiceprints” button becomes available after speaker separation; templates stay on this computer |
-| Replay and search | Plays one caption's audio on demand; keyword search moves between matches |
+| Replay and search | Click any transcript or translated text to play continuously from there, with scrubbing, return-to-playback and pitch-preserving 1–2× speed; keyword search moves between matches |
 | Refinement | Optional second pass after the meeting: every caption's audio is recognised again through the configured engine, with the refinement prompt and the previous line as context, and the result is stored beside the original as refined text; needs `asrEngine: 'openai-http'` and runs per track |
 | Re-cut | Re-segments and re-transcribes the whole recording into the original's `recut/` directory while keeping the original; translations, minutes, speakers and refinement are separate, while live AI correction edits are carried to matching re-cut captions by text alignment |
 | Minutes | Brief, summary, decisions, action items and open questions, with transcript anchors |
@@ -32,15 +32,27 @@ English | [中文](README.md) | [日本語](README.ja.md)
 
 ## Install
 
-DSH desktop on macOS and a usable recogniser are needed: the local model or an OpenAI-compatible transcription server.
+**Platform support: macOS only. Windows and Linux are not supported.** You need the DSH desktop app on macOS 12 or later (DSH ≥ `0.2.2-rc.5`), plus a usable recogniser: local models or an OpenAI-compatible transcription server. Computer audio requires macOS 14.2 or later; speaker separation and re-cut are Apple Silicon only.
 
-### Install the plugin
+### Install from GitHub
+
+No clone is needed. In a macOS terminal with DSH installed, run:
 
 ```sh
-dsh plugin --profile web add dsh-meeting-plugin
+dsh plugin --profile web add github:weixshaw/dsh-meeting#main
 ```
 
-For a source checkout, use **Plugins → Add plugin** in DSH and choose the project directory. Install dependencies in that directory first when needed; see [Development](docs/DEVELOPMENT.md).
+The full Git URL works too:
+
+```sh
+dsh plugin --profile web add https://github.com/weixshaw/dsh-meeting.git#main
+```
+
+Restart DSH after installing; the **Meeting** entry appears in the sidebar. Run the same command to update. Remove it with `dsh plugin --profile web remove dsh-meeting-plugin`. Git and access to GitHub are required.
+
+> Note: `dsh plugin --profile web add dsh-meeting-plugin` installs the same-named upstream package from npm, which does not include this repository's newer features. Use the GitHub address above.
+
+For local development from a clone, use **Plugins → Add plugin** in DSH and choose the project directory after installing its dependencies; see [Development](docs/DEVELOPMENT.md).
 
 ### Download models
 

@@ -26,7 +26,12 @@ const obsoleteNarration = [
 // This fork ships macOS sidecars only and refines through the recognition
 // engine, so an installation path or a bundled model that no longer exists
 // must not creep back into the overview.
-const removedPlatforms = [/^### Windows$/m, /\bWindows\b/, /\bPowerShell\b/i, /\bWhisper\b/]
+const removedPlatforms = [/^### Windows$/m, /\bPowerShell\b/i, /\bWhisper\b/]
+const explicitUnsupported = {
+  'README.md': '不支持 Windows 或 Linux',
+  'README.en.md': 'Windows and Linux are not supported',
+  'README.ja.md': 'Windows と Linux には対応していません',
+}
 for (const name of readmes) {
   const text = read(name)
   for (const phrase of obsoleteNarration) {
@@ -41,6 +46,10 @@ for (const name of readmes) {
   }
   assert.match(text, /\[[^\]]+\]\(docs\/RELEASING\.md\)/, `${name} links to the release reference`)
   assert.match(text, /^### macOS$/m, `${name} documents the macOS installation path`)
+  assert.ok(
+    text.includes(explicitUnsupported[name]),
+    `${name} explicitly states that Windows and Linux are unsupported`,
+  )
 
   // Check every relative Markdown link target so moving details out of README
   // cannot leave a broken reference in any language.
@@ -68,4 +77,6 @@ for (const name of readmes) {
   }
 }
 
-console.log('docs: READMEs stay macOS-only, link to live references and use current-state wording')
+console.log(
+  'docs: READMEs stay macOS-only, state unsupported systems, link to live references and use current-state wording',
+)

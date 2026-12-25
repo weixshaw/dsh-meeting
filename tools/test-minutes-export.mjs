@@ -69,7 +69,7 @@ try {
   assert.ok(note.includes('\n# 一月周会\n'), 'the archive title replaces the minutes heading')
   assert.ok(note.includes('决定：上线 12:33') && !note.includes('](#'), 'citation anchors become plain times')
   assert.ok(
-    note.includes('## 对话记录\n\n**[0:00] 发言人** 一'),
+    note.includes('## 对话记录\n\n**[0:00] 说话人** 一'),
     'the dialogue follows the minutes, labelled like the page',
   )
 

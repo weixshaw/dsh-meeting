@@ -5,6 +5,16 @@
  */
 import { displayText } from './format.js'
 
+// Keep navigation and highlighting in sync with the three generated review labels.
+const minuteTokens = () => /\[([^\]]+)\]\(#([^)]+)\)|〔(?:待核实：|Needs review:|確認待ち：)[^〕\n]+〕/g
+export function pendingAnnotations(markdown) {
+  const offsets = []
+  for (const match of markdown.matchAll(minuteTokens())) {
+    if (match[1] === undefined) offsets.push(match.index)
+  }
+  return offsets
+}
+
 /**
  * @param {{h: Function, LANGS: object[], LANG_TAGS: object, domKey: Function, stripAnchors: Function,
  *          theme: object, type: object, serif: string}} deps
@@ -118,11 +128,13 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
    * Inline markdown: generated minutes anchors become jump buttons, and
    * generated verification annotations get a warning treatment. Model text is
    * escaped before it reaches this function, so corner brackets here are ours.
+   * `marks` (when given) numbers the annotations document-wide and gives the
+   * current one its highlight and scroll target; without it nothing changes.
    */
-  const inline = (text, onJump) => {
+  const inline = (text, onJump, marks) => {
     text = stripAnchors(text)
     const parts = []
-    const pattern = /\[([^\]]+)\]\(#([^)]+)\)|〔([^〕]+)〕/g
+    const pattern = minuteTokens()
     let last = 0
     let match
     let index = 0
@@ -156,18 +168,28 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
           ),
         )
       } else {
+        // `marks.count` follows the render order, which is the reading order
+        // the minutes navigator counts. The ordinal is document-wide so a
+        // single section still points at the same annotation as the full text.
+        const annotation = marks ? (marks.offset ?? 0) + marks.count++ : null
+        const active = annotation !== null && annotation === marks.current
         parts.push(
           h(
             'span',
             {
               key: domKey('a', index++),
+              ...(annotation === null ? {} : { id: domKey('mtn', annotation) }),
+              'data-minutes-annotation': annotation === null ? undefined : active ? 'current' : 'pending',
+              'aria-current': active ? 'true' : undefined,
               style: {
                 color: 'inherit',
-                background: theme.annotationBg,
+                background: active ? theme.mark : theme.annotationBg,
                 border: `1px solid ${theme.annotationBorder}`,
+                ...(active ? { boxShadow: `0 0 0 2px ${theme.annotationBorder}`, fontWeight: 600 } : {}),
                 borderRadius: 4,
                 padding: '0 3px',
                 fontSize: '0.92em',
+                scrollMarginTop: 72,
               },
             },
             match[0],
@@ -181,11 +203,14 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
   }
 
   /** Render the markdown subset the engine writes: headings, tables, bullets. */
-  const renderMarkdown = (markdown, onJump) => {
+  const renderMarkdown = (markdown, onJump, annotationMarks = null) => {
     const lines = markdown.split('\n')
     const out = []
     let key = 0
     let table = null
+    const marks = annotationMarks
+      ? { offset: annotationMarks.offset ?? 0, current: annotationMarks.current ?? null, count: 0 }
+      : null
     const cellStyle = { padding: '5px 8px', fontSize: type.sm, lineHeight: 1.55, minWidth: 0 }
     const flushTable = () => {
       if (!table) return
@@ -221,7 +246,9 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
                   fontWeight: index === 0 ? 600 : 400,
                 },
               },
-              cells.map((cell, cellIndex) => h('span', { key: cellIndex, style: cellStyle }, inline(cell, onJump))),
+              cells.map((cell, cellIndex) =>
+                h('span', { key: cellIndex, style: cellStyle }, inline(cell, onJump, marks)),
+              ),
             )
           }),
         ),
@@ -251,15 +278,27 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
       // Real heading elements, one level down from the page's own title.
       if (line.startsWith('# '))
         out.push(
-          h('h2', { key: key++, style: heading(type.xl, 700, '4px 0 10px', 1.3) }, inline(line.slice(2), onJump)),
+          h(
+            'h2',
+            { key: key++, style: heading(type.xl, 700, '4px 0 10px', 1.3) },
+            inline(line.slice(2), onJump, marks),
+          ),
         )
       else if (line.startsWith('## '))
         out.push(
-          h('h3', { key: key++, style: heading(type.lg, 600, '20px 0 8px', 1.35) }, inline(line.slice(3), onJump)),
+          h(
+            'h3',
+            { key: key++, style: heading(type.lg, 600, '20px 0 8px', 1.35) },
+            inline(line.slice(3), onJump, marks),
+          ),
         )
       else if (line.startsWith('### '))
         out.push(
-          h('h4', { key: key++, style: heading(type.md, 600, '14px 0 4px', 1.4) }, inline(line.slice(4), onJump)),
+          h(
+            'h4',
+            { key: key++, style: heading(type.md, 600, '14px 0 4px', 1.4) },
+            inline(line.slice(4), onJump, marks),
+          ),
         )
       else if (line.startsWith('> '))
         out.push(
@@ -276,7 +315,7 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
                 borderLeft: `2px solid ${theme.border2}`,
               },
             },
-            inline(line.slice(2), onJump),
+            inline(line.slice(2), onJump, marks),
           ),
         )
       else if (line.startsWith('- '))
@@ -285,12 +324,12 @@ export function createTextView({ h, LANGS, LANG_TAGS, domKey, stripAnchors, them
             'div',
             { key: key++, style: { display: 'flex', gap: 8, margin: '3px 0', lineHeight: 1.7 } },
             h('span', { style: { opacity: 0.5 } }, '•'),
-            h('span', { style: { minWidth: 0 } }, inline(line.slice(2), onJump)),
+            h('span', { style: { minWidth: 0 } }, inline(line.slice(2), onJump, marks)),
           ),
         )
       else if (line.startsWith('---'))
         out.push(h('div', { key: key++, style: { borderTop: `1px solid ${theme.border1}`, margin: '16px 0' } }))
-      else out.push(h('div', { key: key++, style: { margin: '4px 0', lineHeight: 1.7 } }, inline(line, onJump)))
+      else out.push(h('div', { key: key++, style: { margin: '4px 0', lineHeight: 1.7 } }, inline(line, onJump, marks)))
     }
     flushTable()
     return out

@@ -12,6 +12,7 @@
  * same captions.
  */
 import { CJK_WORD, CJK_WORD_SOURCE } from '../lib/cjk.js'
+import { speakerNumber } from '../lib/speaker-labels.js'
 
 /** A pause longer than this ends a turn even if nobody else spoke. */
 export const TURN_GAP_SECONDS = 45
@@ -140,8 +141,12 @@ export function turnLabel(turn, numbered, words = {}) {
   const me = words.me ?? '我'
   const other = words.other ?? '对方'
   // No number to show (a legacy caption before separation) still gets a plain label.
-  const speaker = words.speaker ?? (n => (n ? `发言人 ${n}` : '发言人'))
+  const speaker = words.speaker ?? (n => (n ? `说话人 ${n}` : '说话人'))
   if (turn.name) return String(turn.name)
+  if (words.speakerNumbers) {
+    const n = speakerNumber(turn, words.speakerNumbers)
+    if (n != null) return speaker(String(n))
+  }
   const source = turn.source ?? ''
   if (turn.speaker !== null && turn.speaker !== undefined && numbered.has(source)) {
     return source === 'remote' ? `${other} ${turn.speaker}` : speaker(String(turn.speaker))

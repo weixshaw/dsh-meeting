@@ -34,6 +34,8 @@ import {
   speakerRefLabel,
 } from '../src/client/speakers.js'
 import { createTextView } from '../src/client/text-view.js'
+import { speakerNumber, speakerOrdinals } from '../lib/speaker-labels.js'
+import { captureBlocker, captureSources } from '../src/client/sources.js'
 
 // —— Translation resources ——
 assert.deepEqual(Object.keys(DICT), ['zh', 'en', 'ja'])
@@ -87,7 +89,11 @@ for (const token of Object.values(design.T)) {
   assert.match(token, /,\s*(Canvas|AccentColor|color-mix\()/, `${token} has an adaptive fallback`)
 }
 assert.equal(design.SERIF.includes('Songti SC'), true, 'the serif stack covers CJK on macOS')
-assert.deepEqual({ ...design.type }, { xs: 12, sm: 12.5, md: 14, lg: 17, xl: 22 })
+assert.deepEqual(
+  { ...design.type },
+  { xs: 12, sm: 13, md: 15, lg: 19, xl: 24 },
+  'five distinct text steps, with readable body copy',
+)
 assert.deepEqual({ ...design.mono }, { fontVariantNumeric: 'tabular-nums' })
 assert.deepEqual({ ...design.space }, { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 })
 // One animation, gated for reduced motion, plus the focus ring inline styles cannot express.
@@ -186,16 +192,28 @@ for (const caption of [{ speaker: 4, source: 'mic' }, { speaker: 8, source: 'rem
     speaker: caption.speaker,
   })
 }
-
 const t = (key, params) => `${key}${params ? `:${JSON.stringify(params)}` : ''}`
-assert.equal(autoSpeakerLabel(t, 'mic', 3), 'micSpeaker:{"n":3}')
-assert.equal(autoSpeakerLabel(t, 'remote', 3), 'remoteSpeaker:{"n":3}')
-assert.equal(autoSpeakerLabel(t, null, 3), 'speaker:{"n":3}')
-assert.equal(captionSpeakerLabel(t, { speakerName: '张三', speaker: 3, source: 'mic' }), '张三')
-assert.equal(captionSpeakerLabel(t, { speaker: 3, source: 'remote' }), 'remoteSpeaker:{"n":3}')
-assert.equal(speakerRefLabel(t, 'mic:3', '李四'), '李四')
-assert.equal(speakerRefLabel(t, 'mic:3', ''), 'micSpeaker:{"n":3}')
-assert.equal(speakerRefLabel(t, '3', null), 'speaker:{"n":3}')
+assert.equal(autoSpeakerLabel(t, 'mic', 3), 'speakerNumbered:{"n":3}')
+assert.equal(autoSpeakerLabel(t, 'remote', 3), 'speakerNumbered:{"n":3}', 'the track is not part of the label')
+assert.equal(autoSpeakerLabel(t, null, 3), 'speakerNumbered:{"n":3}')
+const crossTrack = [
+  { id: 's1', source: 'remote', speaker: 1 },
+  { id: 's2', source: 'mic', speaker: 1 },
+  { id: 's3', source: 'mic', speaker: 2 },
+  { id: 's4', source: 'mic', speaker: 1 },
+]
+const numbers = speakerOrdinals(crossTrack)
+assert.equal(speakerNumber(crossTrack[0], numbers), 1, 'remote speaker 1 is the first voice')
+assert.equal(speakerNumber(crossTrack[1], numbers), 2, 'microphone speaker 1 is the next distinct voice')
+assert.equal(speakerNumber(crossTrack[2], numbers), 3, 'the next microphone speaker gets the next global number')
+assert.equal(captionSpeakerLabel(t, { speaker: 1, source: 'mic' }, numbers), 'speakerNumbered:{"n":2}')
+assert.equal(captionSpeakerLabel(t, { speakerName: '张三', speaker: 1, source: 'mic' }, numbers), '张三')
+assert.equal(speakerRefLabel(t, 'mic:1', '', numbers), 'speakerNumbered:{"n":2}')
+assert.equal(speakerRefLabel(t, 'mic:1', '李四', numbers), '李四')
+const tracks = speakerOrdinals([{ source: 'remote' }, { source: 'mic' }])
+assert.equal(speakerNumber({ source: 'remote' }, tracks), 1, 'an unseparated track also gets a neutral speaker number')
+assert.equal(speakerNumber({ source: 'mic' }, tracks), 2)
+assert.equal(speakerRefLabel(t, '3', null), 'speakerNumbered:{"n":3}')
 assert.equal(
   hasVoiceprintFor([{ name: 'Alice', templates: [{ source: 'mic' }] }], ' alice ', 'mic'),
   true,
@@ -223,6 +241,16 @@ assert.equal(
   ),
   true,
   'renaming a speaker invalidates the full-caption cache',
+)
+assert.equal(
+  fullCaptionsStale({ dir: 'meeting-1', count: 300 }, { dir: 'meeting-1', count: 299 }),
+  true,
+  'removing a live caption invalidates the full-caption cache',
+)
+assert.equal(
+  fullCaptionsStale({ dir: 'meeting-1', count: 299 }, { dir: 'meeting-2', count: 1 }),
+  false,
+  'a different meeting has its own cache',
 )
 
 // —— Pure transcript/minutes rendering ——
@@ -345,6 +373,15 @@ assert.equal(
   assert.equal(annotationSpans.length, 1, 'the inline verification annotation gets warning styling')
   assert.equal(annotationSpans[0].children[0], '〔待核实：原因〕')
 }
+
+// —— Capture preflight ——
+assert.equal(captureBlocker({ micEnabled: true, remoteMeeting: true, remoteStatus: 'starting' }), null)
+assert.equal(captureBlocker({ micEnabled: false, remoteMeeting: true, remoteStatus: 'starting' }), 'system-starting')
+assert.equal(captureBlocker({ micEnabled: false, remoteMeeting: true, remoteStatus: 'failed' }), 'system-failed')
+assert.equal(captureBlocker({ micEnabled: false, remoteMeeting: true, remoteStatus: 'off' }), 'system-not-ready')
+assert.equal(captureBlocker({ micEnabled: false, remoteMeeting: true, remoteStatus: 'ready' }), null)
+assert.equal(captureBlocker({ micEnabled: false, remoteMeeting: false }), 'no-source')
+assert.deepEqual(captureSources({ micEnabled: false, remoteMeeting: true, remoteReady: false }).sources, [])
 
 // —— HTTP boundary ——
 {

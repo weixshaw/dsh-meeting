@@ -66,13 +66,12 @@ export const settingsRoutes = [
           else ctx.sidecars.ensureSystemAudio(false)
         }
         if ('overlayEnabled' in patch || 'overlayScale' in patch || 'overlayDrag' in patch || 'overlayLines' in patch) {
-          // The sidecar reads its flags once, at spawn. Always stop the current
-          // window, then let ensureOverlay decide from the new settings whether a
+          // The sidecar reads its flags once, at spawn. Stop the current window
+          // through the sidecar service so its observable state stays accurate,
+          // then let ensureOverlay decide from the new settings whether a
           // recording should have one: this also starts an overlay enabled live.
-          const wasRecording = state.status === 'recording'
-          ctx.overlayProcess?.kill()
-          ctx.overlayProcess = null
-          if (wasRecording) ctx.sidecars.ensureOverlay(true)
+          ctx.sidecars.ensureOverlay(false)
+          if (state.status === 'recording') ctx.sidecars.ensureOverlay(true)
         }
         sendJson(req, res, 200, settings)
       })

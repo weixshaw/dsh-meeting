@@ -1,10 +1,9 @@
 /**
  * Which audio sources a recording captures.
  *
- * The microphone records the room, the system audio (internal recording)
- * records what the computer plays. Either can be off: microphone off means
- * system audio only, and the page then never asks for the microphone at all.
- * The returned `sources` are the track channels the capture sends, in order.
+ * The microphone records the room, the system audio records what the computer
+ * plays. System-only recordings wait for the helper instead of opening an
+ * engine meeting with no channels.
  */
 export function captureSources({ micEnabled, remoteMeeting, remoteReady }) {
   const mic = micEnabled !== false
@@ -17,4 +16,15 @@ export function captureSources({ micEnabled, remoteMeeting, remoteReady }) {
     channels: sources.length,
     trackQuery: sources.length > 0 ? `?tracks=${sources.join(',')}` : '',
   }
+}
+
+/** Why Start cannot capture anything yet; null means the configured source is ready. */
+export function captureBlocker({ micEnabled, remoteMeeting, remoteStatus, remoteReady }) {
+  if (micEnabled !== false) return null
+  if (remoteMeeting !== true) return 'no-source'
+  if (remoteReady === true || remoteStatus === 'ready') return null
+  if (remoteStatus === 'starting') return 'system-starting'
+  if (remoteStatus === 'failed') return 'system-failed'
+  if (remoteStatus === 'unavailable') return 'system-unavailable'
+  return 'system-not-ready'
 }

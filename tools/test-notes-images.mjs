@@ -1,6 +1,15 @@
 /** Images pasted into notes: Markdown references, insertion at the caret. */
 import assert from 'node:assert/strict'
-import { PASTE_IMAGE_TYPES, imageMarkdown, insertAtSelection, noteImages } from '../src/client/notes-images.js'
+import {
+  PASTE_IMAGE_TYPES,
+  appendNote,
+  imageMarkdown,
+  insertAtSelection,
+  noteImageEntries,
+  noteImages,
+  timestampedImageMarkdown,
+  timestampedNote,
+} from '../src/client/notes-images.js'
 
 assert.deepEqual(PASTE_IMAGE_TYPES, ['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
@@ -25,5 +34,21 @@ assert.equal(insertAtSelection('删掉这里吧', '![图片](a.png)', 0, 5), '![
 assert.equal(insertAtSelection('abc', 'X', 99, 99), 'abc\nX')
 assert.equal(insertAtSelection('abc', 'X', -5, 0), 'X\nabc')
 assert.equal(insertAtSelection('abc', 'X'), 'abc\nX')
+
+// Timestamped notes: relative meeting time, stable Markdown, legacy lines untouched.
+assert.equal(timestampedNote('  先记下   这一点  ', 65.9), '- [01:05] 先记下 这一点')
+assert.equal(timestampedNote('   ', 12), '', 'blank notes are not inserted')
+assert.equal(timestampedNote('late', 3730), '- [1:02:10] late', 'hours are kept')
+assert.equal(timestampedImageMarkdown('notes-assets/pic.png', 125), '- [02:05] ![图片](notes-assets/pic.png)')
+assert.equal(appendNote('旧笔记', '- [00:12] 新笔记'), '旧笔记\n- [00:12] 新笔记')
+assert.equal(appendNote('', '- [00:12] 新笔记'), '- [00:12] 新笔记')
+assert.deepEqual(
+  noteImageEntries('旧图\n- [00:08] ![图片](notes-assets/a.png)\n- [01:10] 文字\n![图片](notes-assets/b.png)'),
+  [
+    { name: 'notes-assets/a.png', time: '00:08' },
+    { name: 'notes-assets/b.png', time: null },
+  ],
+  'new images carry times; old plain image links remain readable',
+)
 
 console.log('notes images: all checks passed')

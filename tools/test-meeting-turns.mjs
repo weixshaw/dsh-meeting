@@ -4,7 +4,15 @@
  *   node tools/test-meeting-turns.mjs
  */
 import assert from 'node:assert/strict'
-import { buildTurns, joinTexts, speakerOf, TURN_GAP_SECONDS } from '../engine/meeting-turns.js'
+import {
+  buildTurns,
+  joinTexts,
+  numberedSources,
+  speakerOf,
+  turnLabel,
+  TURN_GAP_SECONDS,
+} from '../engine/meeting-turns.js'
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 
 const caption = (id, t0, t1, text, extra = {}) => ({ id, t0, t1, text, ...extra })
 
@@ -81,6 +89,23 @@ assert.equal(translated[0].count, 2)
 assert.deepEqual(
   buildTurns([caption('a', 0, 1, '   '), caption('b', 1, 2, '一')]).map(turn => turn.text),
   ['一'],
+)
+
+// Display labels number people globally, even when the same local number exists on both tracks.
+const crossTrackTurns = buildTurns([
+  caption('a', 0, 1, 'remote one', { source: 'remote', speaker: 1 }),
+  caption('b', 2, 3, 'mic one', { source: 'mic', speaker: 1 }),
+  caption('c', 4, 5, 'mic two', { source: 'mic', speaker: 2 }),
+  caption('d', 6, 7, 'named', { source: 'mic', speaker: 1, speakerName: 'Alice' }),
+  caption('e', 8, 9, 'unseparated remote', { source: 'remote' }),
+])
+const labels = crossTrackTurns.map(turn =>
+  turnLabel(turn, numberedSources(crossTrackTurns), { speakerNumbers: speakerOrdinals(crossTrackTurns) }),
+)
+assert.deepEqual(
+  labels,
+  ['说话人 1', '说话人 2', '说话人 3', 'Alice', '说话人 4'],
+  'global numbers follow first appearance, names win, and tracks are not prefixes',
 )
 
 console.log('meeting turns: all checks passed')
