@@ -73,6 +73,34 @@ try {
     'the dialogue follows the minutes, labelled like the page',
   )
 
+  // Two-track captions with speakers follow the meeting-wide numbering the page
+  // and the meeting export use: mic speaker 1, remote speakers 2 and 3, mic speaker 2.
+  mkdirSync(join(root, '20260108-120000'), { recursive: true })
+  writeFileSync(
+    join(root, '20260108-120000', MEETING_FILES.meta),
+    JSON.stringify({ startedAt: '2026-01-08T12:00:00.000Z', durationSeconds: 1255 }),
+  )
+  writeFileSync(
+    join(root, '20260108-120000', MEETING_FILES.transcript),
+    [
+      { id: 's0001', seq: 1, t0: 0, t1: 2, text: '大家好', lang: 'zh', at: 1, source: 'mic', speaker: 1 },
+      { id: 's0002', seq: 2, t0: 3, t1: 5, text: '我先说', lang: 'zh', at: 2, source: 'remote', speaker: 1 },
+      { id: 's0003', seq: 3, t0: 6, t1: 8, text: '我补充', lang: 'zh', at: 3, source: 'remote', speaker: 2 },
+      { id: 's0004', seq: 4, t0: 9, t1: 11, text: '好的', lang: 'zh', at: 4, source: 'mic', speaker: 2 },
+    ]
+      .map(caption => JSON.stringify(caption))
+      .join('\n') + '\n',
+  )
+  writeFileSync(join(root, '20260108-120000', MEETING_FILES.minutes), '# 双轨纪要\n')
+  const tracked = readFileSync(exportMinutes({ root, id: '20260108-120000', dir }).path, 'utf8')
+  assert.ok(
+    tracked.includes('**[0:00] 说话人 1** 大家好') &&
+      tracked.includes('**[0:03] 说话人 2** 我先说') &&
+      tracked.includes('**[0:06] 说话人 3** 我补充') &&
+      tracked.includes('**[0:09] 说话人 4** 好的'),
+    'the dialogue in the notes copy uses the meeting-wide speaker numbers',
+  )
+
   // An import names its file in the front matter.
   writeFileSync(
     join(root, '20260105-090000', MEETING_FILES.meta),

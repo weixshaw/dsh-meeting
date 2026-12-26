@@ -227,6 +227,15 @@ try {
   third.child.emit('exit', null, 'SIGTERM')
   assert.equal(env.sidecars.overlayView().status, 'failed', 'a late exit does not mask the spawn error')
 
+  // A clean exit (the window closed itself) returns to off, not a failure.
+  const clean = makeRuntime({ stateStatus: 'recording' })
+  clean.sidecars.ensureOverlay(true)
+  clean.spawned[0].child.emit('spawn')
+  assert.equal(clean.sidecars.overlayView().status, 'running')
+  clean.spawned[0].child.emit('exit', 0, null)
+  assert.equal(clean.runtime.overlayProcess, null)
+  assert.deepEqual(clean.sidecars.overlayView(), { status: 'off' }, 'a clean overlay exit is not a failure')
+
   // Spawn can also throw synchronously; that becomes the same failed state.
   const thrower = makeRuntime({
     stateStatus: 'recording',

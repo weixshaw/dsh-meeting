@@ -362,7 +362,7 @@ export const DICT = {
     remoteAudioRetry: '重试系统声音',
     remoteAudioFallback: '系统声音未接入 · 本场仅麦克风',
     remoteSilentHint:
-      '系统音轨持续接近无声。请确认会议正在播放声音，并在系统设置 → 隐私与安全性 → 屏幕与系统录音中允许本插件；也可先切换为麦克风录音。',
+      '系统音轨已持续约 1 分钟接近无声。如果会议本身安静可忽略；若正在播放声音仍听不到对方，请在系统设置 → 隐私与安全性 → 屏幕与系统录音中允许本插件，或先切换为麦克风录音。',
     reasonSystemNotReady: '系统声音尚未就绪，请等待连接成功后再开始录音',
     micPermissionDenied: '未获得麦克风授权',
     micNotFound: '找不到可用的麦克风',
@@ -851,7 +851,7 @@ export const DICT = {
     remoteAudioRetry: 'Retry system audio',
     remoteAudioFallback: 'System audio not connected · microphone only',
     remoteSilentHint:
-      'The system audio track has been nearly silent. Check that the meeting is playing sound, and allow this plugin under System Settings → Privacy & Security → Screen & System Audio Recording. You can also switch to the microphone.',
+      'The system audio track has been nearly silent for about a minute. Ignore this if the meeting is quiet; if sound is playing but you cannot hear the other side, allow this plugin under System Settings → Privacy & Security → Screen & System Audio Recording, or switch to the microphone.',
     reasonSystemNotReady: 'System audio is not ready yet. Wait until it connects before starting.',
     micPermissionDenied: 'Microphone permission was not granted',
     micNotFound: 'No microphone is available',
@@ -1337,7 +1337,7 @@ export const DICT = {
     remoteAudioRetry: 'システム音声を再試行',
     remoteAudioFallback: 'システム音声未接続 · 今回はマイクのみ',
     remoteSilentHint:
-      'システム音声がほぼ無音のままです。会議の音声が再生されていることを確認し、システム設定 → プライバシーとセキュリティ → 画面とシステムオーディオの録音 でこのプラグインを許可してください。マイクに切り替えることもできます。',
+      'システム音声が約 1 分間ほぼ無音のままです。会議自体が静かな場合は無視してください。音声が再生されているのに相手の声が聞こえない場合は、システム設定 → プライバシーとセキュリティ → 画面とシステムオーディオの録音 でこのプラグインを許可するか、マイクに切り替えてください。',
     reasonSystemNotReady: 'システム音声の準備が完了してから録音を開始してください',
     micPermissionDenied: 'マイクの使用が許可されていません',
     micNotFound: '使用できるマイクが見つかりません',

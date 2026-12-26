@@ -17,6 +17,7 @@ import { MEETING_FILES, meetingSummary, readMeetingCaptions, readMinutesTitle } 
 import { writeFileAtomic } from './lib/atomic-file.js'
 import { formatClock } from './meeting-export.js'
 import { buildTurns, numberedSources, turnLabel } from './meeting-turns.js'
+import { speakerOrdinals } from '../lib/speaker-labels.js'
 
 /** The folder for meetings without a project. */
 export const UNCATEGORIZED = '未分类'
@@ -128,8 +129,9 @@ export function exportMinutes({ root, id, dir, prepare = captions => captions })
   // The dialogue as the page shows it, so the note stands alone.
   const turns = buildTurns(prepare(readMeetingCaptions(join(root, id))))
   const numbered = numberedSources(turns)
+  const speakerNumbers = speakerOrdinals(turns)
   const dialogue = turns
-    .map(turn => `**[${formatClock(turn.t0)}] ${turnLabel(turn, numbered)}** ${turn.text}`)
+    .map(turn => `**[${formatClock(turn.t0)}] ${turnLabel(turn, numbered, { speakerNumbers })}** ${turn.text}`)
     .join('\n\n')
   mkdirSync(folder, { recursive: true })
   writeFileAtomic(target, body + (dialogue ? `\n## 对话记录\n\n${dialogue}\n` : ''))

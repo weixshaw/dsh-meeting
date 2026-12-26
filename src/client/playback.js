@@ -120,7 +120,9 @@ function createBufferedPlayback(request, notify, failed, makeContext, getCaption
       captions,
       start: startAt,
       offset: startAt,
-      source: caption && sourceOfCaption(caption),
+      // A single sentence preview reads the speaker's own track; continuous playback
+      // follows the meeting across both tracks, so it uses the mixed recording.
+      source: caption && !continuing ? sourceOfCaption(caption) : null,
       until: caption && !continuing ? caption.t1 + 0.5 : Infinity,
       abort: new AbortController(),
     }
@@ -351,7 +353,9 @@ function createMediaPlayback(request, notify, failed, makeMedia, getCaptions = n
       offset: startAt,
       from: startAt,
       end: startAt,
-      source: caption && sourceOfCaption(caption),
+      // A single sentence preview reads the speaker's own track; continuous playback
+      // follows the meeting across both tracks, so it uses the mixed recording.
+      source: caption && !continuing ? sourceOfCaption(caption) : null,
       until: caption && !continuing ? caption.t1 + 0.5 : Infinity,
       abort: new AbortController(),
       playing: false,

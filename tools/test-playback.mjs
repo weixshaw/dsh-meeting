@@ -173,8 +173,9 @@ assert.equal(firstContext.closed, 1)
 // Text clicks continue into the following captions while the timestamp button still试听 one line.
 const continuedFrom = audioRequests.length
 const continuingCaptions = [
-  { id: 's0001', t0: 3, t1: 4 },
-  { id: 's0002', t0: 5, t1: 7 },
+  { id: 's0001', t0: 3, t1: 4, source: 'mic' },
+  { id: 's0002', t0: 5, t1: 7, source: 'remote' },
+  { id: 's0003', t0: 31, t1: 33, source: 'remote' },
 ]
 await player.start('20261224-011429', { id: 's0001', t0: 3, t1: 10, source: 'mic' }, continuingCaptions, {
   continuing: true,
@@ -188,8 +189,8 @@ await new Promise(resolve => setTimeout(resolve, 280))
 assert.equal(updates.at(-1).playingId, 's0002', 'the highlight follows continuous playback across captions')
 assert.equal(
   audioRequests[continuedFrom].path,
-  '/meetings/20261224-011429/clip?t0=2.5&t1=32.5&exact=1&source=mic',
-  'continuing playback does not stop at the clicked caption end',
+  '/meetings/20261224-011429/clip?t0=2.5&t1=32.5&exact=1',
+  'continuing playback reads the mixed recording so the other track stays audible',
 )
 assert.equal(continuingContext.nodes[0].started, true)
 continuingContext.currentTime = 30
@@ -197,6 +198,11 @@ continuingContext.nodes[0].finish()
 await settle()
 assert.equal(continuingContext.nodes.length, 2, 'a continuous text click decodes the next window')
 assert.equal(continuingContext.nodes[1].started, true, 'the next window starts after the clicked caption has ended')
+assert.equal(
+  audioRequests[continuedFrom + 1].path,
+  '/meetings/20261224-011429/clip?t0=32.5&t1=62.5&exact=1',
+  'the window after a mic-to-remote handover still carries both tracks',
+)
 player.stop()
 
 // Pausing during authentication cancels the late response; it never starts audio.

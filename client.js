@@ -791,7 +791,7 @@
       remoteAudioRetry: '重试系统声音',
       remoteAudioFallback: '系统声音未接入 · 本场仅麦克风',
       remoteSilentHint:
-        '系统音轨持续接近无声。请确认会议正在播放声音，并在系统设置 → 隐私与安全性 → 屏幕与系统录音中允许本插件；也可先切换为麦克风录音。',
+        '系统音轨已持续约 1 分钟接近无声。如果会议本身安静可忽略；若正在播放声音仍听不到对方，请在系统设置 → 隐私与安全性 → 屏幕与系统录音中允许本插件，或先切换为麦克风录音。',
       reasonSystemNotReady: '系统声音尚未就绪，请等待连接成功后再开始录音',
       micPermissionDenied: '未获得麦克风授权',
       micNotFound: '找不到可用的麦克风',
@@ -1280,7 +1280,7 @@
       remoteAudioRetry: 'Retry system audio',
       remoteAudioFallback: 'System audio not connected · microphone only',
       remoteSilentHint:
-        'The system audio track has been nearly silent. Check that the meeting is playing sound, and allow this plugin under System Settings → Privacy & Security → Screen & System Audio Recording. You can also switch to the microphone.',
+        'The system audio track has been nearly silent for about a minute. Ignore this if the meeting is quiet; if sound is playing but you cannot hear the other side, allow this plugin under System Settings → Privacy & Security → Screen & System Audio Recording, or switch to the microphone.',
       reasonSystemNotReady: 'System audio is not ready yet. Wait until it connects before starting.',
       micPermissionDenied: 'Microphone permission was not granted',
       micNotFound: 'No microphone is available',
@@ -1767,7 +1767,7 @@
       remoteAudioRetry: 'システム音声を再試行',
       remoteAudioFallback: 'システム音声未接続 · 今回はマイクのみ',
       remoteSilentHint:
-        'システム音声がほぼ無音のままです。会議の音声が再生されていることを確認し、システム設定 → プライバシーとセキュリティ → 画面とシステムオーディオの録音 でこのプラグインを許可してください。マイクに切り替えることもできます。',
+        'システム音声が約 1 分間ほぼ無音のままです。会議自体が静かな場合は無視してください。音声が再生されているのに相手の声が聞こえない場合は、システム設定 → プライバシーとセキュリティ → 画面とシステムオーディオの録音 でこのプラグインを許可するか、マイクに切り替えてください。',
       reasonSystemNotReady: 'システム音声の準備が完了してから録音を開始してください',
       micPermissionDenied: 'マイクの使用が許可されていません',
       micNotFound: '使用できるマイクが見つかりません',
@@ -2724,7 +2724,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         captions,
         start: startAt,
         offset: startAt,
-        source: caption && sourceOfCaption(caption),
+        // A single sentence preview reads the speaker's own track; continuous playback
+        // follows the meeting across both tracks, so it uses the mixed recording.
+        source: caption && !continuing ? sourceOfCaption(caption) : null,
         until: caption && !continuing ? caption.t1 + 0.5 : Infinity,
         abort: new AbortController(),
       }
@@ -2943,7 +2945,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         offset: startAt,
         from: startAt,
         end: startAt,
-        source: caption && sourceOfCaption(caption),
+        // A single sentence preview reads the speaker's own track; continuous playback
+        // follows the meeting across both tracks, so it uses the mixed recording.
+        source: caption && !continuing ? sourceOfCaption(caption) : null,
         until: caption && !continuing ? caption.t1 + 0.5 : Infinity,
         abort: new AbortController(),
         playing: false,
@@ -4238,7 +4242,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             }
             if (remotePort) {
               silentReports = remotePeak < 5e-4 ? silentReports + 1 : 0
-              const silent = silentReports >= 3
+              const silent = silentReports >= 12
               if (Boolean(engineStore.remoteSilent) !== silent) {
                 engineStore.remoteSilent = silent
                 engineNotify()
@@ -4466,6 +4470,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             await startFallback()
           }
           start().catch(error => {
+            if (disposed) return
             engineStore.captureError =
               error && typeof error.name === 'string' && error.name ? error.name : 'CaptureError'
             engineNotify()
@@ -5670,6 +5675,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               },
               onPaste: paste,
               onKeyDown: event => {
+                if (event.nativeEvent && event.nativeEvent.isComposing) return
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault()
                   addNote()
@@ -5818,6 +5824,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               'aria-label': t('askAi'),
               onChange: event => setQuestion(event.target.value),
               onKeyDown: event => {
+                if (event.nativeEvent && event.nativeEvent.isComposing) return
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault()
                   send()
@@ -11018,12 +11025,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           return result.ok
         }
         const noteTime = () => {
-          const played = player.position()
-          if (player.active || played > 0) return played
           if (recording && state.startedAt) {
             const elapsed2 = (Date.now() - new Date(state.startedAt).getTime()) / 1e3
             return Number.isFinite(elapsed2) ? Math.max(0, elapsed2) : 0
           }
+          const played = player.position()
+          if (player.active || played > 0) return played
           return 0
         }
         const askAi = async question => {

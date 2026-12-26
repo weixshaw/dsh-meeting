@@ -12,7 +12,7 @@ const settle = async () => {
 const id = '20261224-120000'
 const captions = [
   { id: 's0001', t0: 3, t1: 4, source: 'mic', text: 'one' },
-  { id: 's0002', t0: 5, t1: 7, source: 'mic', text: 'two' },
+  { id: 's0002', t0: 5, t1: 7, source: 'remote', text: 'two' },
 ]
 const requests = []
 const blobs = new WeakMap()
@@ -106,10 +106,8 @@ const player = createPlayback(
 // Clicking text starts at the segment and keeps playing past its end.
 await player.start(id, captions[0], captions, { continuing: true, restart: true })
 await settle()
-assert.ok(
-  requests[0].path.includes('t0=2.5&t1=32.5&exact=1&source=mic'),
-  'clicking text requests audio beyond the caption edge',
-)
+assert.ok(requests[0].path.includes('t0=2.5&t1=32.5&exact=1'), 'clicking text requests audio beyond the caption edge')
+assert.equal(requests[0].path.includes('source='), false, 'continuous playback reads the mixed recording')
 assert.equal(audios.length, 2, 'the next bounded window is prefetched as native media')
 const first = audios[0]
 const firstUrl = first.src
@@ -150,6 +148,11 @@ assert.equal(audios.length, 3, 'the playing window prefetches the following wind
 const second = audios[1]
 assert.equal(second.plays, 1, 'playback continues into the next clip')
 assert.ok(requests[1].path.includes('t0=32.5&t1=62.5&exact=1'), 'the next window begins exactly at the previous edge')
+assert.equal(
+  requests[1].path.includes('source='),
+  false,
+  'after the mic-to-remote handover the next window still carries both tracks',
+)
 assert.ok(requests[2].path.includes('t0=62.5&t1=92.5&exact=1'), 'the third window is prefetched')
 assert.equal(updates.at(-1).active, true)
 assert.equal(player.position(), 32.5)

@@ -499,7 +499,8 @@ window.__ModuleLoader__.load({
           }
           if (remotePort) {
             silentReports = remotePeak < 0.0005 ? silentReports + 1 : 0
-            const silent = silentReports >= 3
+            // A quiet minute is worth a hint; a pause between sentences is not.
+            const silent = silentReports >= 12
             if (Boolean(engineStore.remoteSilent) !== silent) {
               engineStore.remoteSilent = silent
               engineNotify()
@@ -727,6 +728,7 @@ window.__ModuleLoader__.load({
           await startFallback()
         }
         start().catch(error => {
+          if (disposed) return
           engineStore.captureError = error && typeof error.name === 'string' && error.name ? error.name : 'CaptureError'
           engineNotify()
           console.error('[dsh-meeting] microphone unavailable:', error)
@@ -1902,6 +1904,7 @@ window.__ModuleLoader__.load({
             },
             onPaste: paste,
             onKeyDown: event => {
+              if (event.nativeEvent && event.nativeEvent.isComposing) return
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()
                 addNote()
@@ -2050,6 +2053,7 @@ window.__ModuleLoader__.load({
             'aria-label': t('askAi'),
             onChange: event => setQuestion(event.target.value),
             onKeyDown: event => {
+              if (event.nativeEvent && event.nativeEvent.isComposing) return
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()
                 send()
@@ -7212,14 +7216,15 @@ window.__ModuleLoader__.load({
         const result = await postJson('/notes', notesMeetingId ? { id: notesMeetingId, text } : { text })
         return result.ok
       }
-      // New notes belong to the moment: playback position when reviewing, else recording elapsed time.
+      // New notes belong to the moment: recording elapsed time while capturing, else
+      // the playback position when reviewing.
       const noteTime = () => {
-        const played = player.position()
-        if (player.active || played > 0) return played
         if (recording && state.startedAt) {
           const elapsed = (Date.now() - new Date(state.startedAt).getTime()) / 1000
           return Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0
         }
+        const played = player.position()
+        if (player.active || played > 0) return played
         return 0
       }
       const askAi = async question => {

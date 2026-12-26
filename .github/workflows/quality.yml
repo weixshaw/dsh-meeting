@@ -7,10 +7,19 @@ on:
 permissions:
   contents: read
 
+# One run per commit: a branch pushed beside main (or a PR opened for the same
+# head) shares the group, and the newer run cancels the earlier duplicate.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   check:
-    runs-on: macos-latest
-    timeout-minutes: 15
+    # The arm64 hosted-runner queue can starve for longer than the job timeout;
+    # the checks are architecture-neutral, so use the same Intel runner as the
+    # sidecar build.
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

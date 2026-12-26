@@ -236,6 +236,11 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
     child.on('exit', (code, signal) => {
       if (runtime.overlayProcess !== child) return
       runtime.overlayProcess = null
+      // Closing the window itself is a clean exit (code 0), not a failure.
+      if (code === 0 && !signal) {
+        setOverlayState('off')
+        return
+      }
       const how = code ?? signal ?? 'unknown'
       setOverlayState('failed', { reason: `helper-exited-${how}` })
       console.error(`[engine] caption overlay exited (${how})`)
