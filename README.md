@@ -32,7 +32,7 @@
 
 ## 安装
 
-**平台支持：目前仅支持 macOS，不支持 Windows 或 Linux。** 需要 macOS 12 及以上的 DSH 桌面端（插件要求 DSH ≥ `0.2.2-rc.5`）、可用的识别模型或 OpenAI 兼容转写服务。采集电脑声音需要 macOS 14.2 及以上；说话人分离与精切仅支持 Apple Silicon。
+**平台支持：目前仅支持 macOS，不支持 Windows 或 Linux。** 需要 macOS 12 及以上的 DSH 桌面端（插件要求 DSH ≥ `0.2.2-rc.5` 且 < `0.4.0`（已验证版本为 0.2.2-rc.5 系列；DSH 0.4 含破坏性 API 变更，适配中，暂勿在 0.4 上安装））、可用的识别模型或 OpenAI 兼容转写服务。采集电脑声音需要 macOS 14.2 及以上；说话人分离与精切仅支持 Apple Silicon。
 
 ### 通过 GitHub 地址安装
 
