@@ -32,7 +32,7 @@ English | [中文](README.md) | [日本語](README.ja.md)
 
 ## Install
 
-**Platform support: macOS only. Windows and Linux are not supported.** You need the DSH desktop app on macOS 12 or later (DSH ≥ `0.2.2-rc.5`), plus a usable recogniser: local models or an OpenAI-compatible transcription server. Computer audio requires macOS 14.2 or later; speaker separation and re-cut are Apple Silicon only.
+**Platform support: macOS only. Windows and Linux are not supported.** You need the DSH desktop app on macOS 12 or later (DSH ≥ `0.2.2-rc.5` and < `0.4.0` (verified on the 0.2.2-rc.5 line; DSH 0.4 contains breaking API changes and support is in progress — do not install on 0.4 yet)), plus a usable recogniser: local models or an OpenAI-compatible transcription server. Computer audio requires macOS 14.2 or later; speaker separation and re-cut are Apple Silicon only.
 
 ### Install from GitHub
 
