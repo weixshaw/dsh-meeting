@@ -270,6 +270,8 @@ const fetchCalls = []
 const fetchBodies = []
 const fetchHeaders = []
 let heldRecut = null
+/** A deliberately pending meeting-detail response, to observe the page mid-refresh. */
+let heldDetail = null
 /** The next settings save fails once with this engine error, then succeeds again. */
 let settingsFailNext = false
 /** What a refused `/start` answers; null accepts the start. */
@@ -351,6 +353,10 @@ const fakeFetch = async (url, options = {}) => {
   }
   if (path === '/recognition/test') return json(recognitionAnswer)
   if (path.startsWith('/meetings/')) {
+    if (heldDetail && heldDetail.path === path) {
+      const hold = heldDetail
+      await hold.promise
+    }
     const detail = detailFor(decodeURIComponent(path.slice('/meetings/'.length)))
     return detail ? json(detail) : { ok: false, status: 404, json: async () => ({ error: 'no-such-meeting' }) }
   }
@@ -2418,6 +2424,39 @@ try {
     buttons(tree).some(item => textOf(item).trim() === 'minutesGenerating'),
     'while generating, the control reads as in progress',
   )
+  // A long generation polls the saved meeting. Refresh must be silent: the old
+  // minutes stay readable until the response arrives instead of flashing empty.
+  let releaseMinutesPoll
+  heldDetail = {
+    path: `/meetings/${encodeURIComponent(wideId)}`,
+    promise: new Promise(resolve => {
+      releaseMinutesPoll = resolve
+    }),
+  }
+  engineState.minutesGenerating = true
+  tree = render()
+  const minutesPoll = hooks.effects.find(
+    effect =>
+      typeof effect === 'function' &&
+      String(effect).includes('viewing.id') &&
+      String(effect).includes('setInterval') &&
+      String(effect).includes('loadMeeting'),
+  )
+  assert.ok(minutesPoll, 'viewing a saved meeting during generation has a polling effect')
+  const clearMinutesPoll = minutesPoll()
+  tree = render()
+  assert.ok(
+    textOf(tree).includes('一句话总结') && !textOf(tree).includes('minutesEmpty'),
+    'a pending refresh keeps the saved minutes visible instead of flashing a loading placeholder',
+  )
+  releaseMinutesPoll()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  assert.ok(textOf(tree).includes('一句话总结'), 'minutes remain visible after the refresh response lands')
+  if (typeof clearMinutesPoll === 'function') clearMinutesPoll()
+  heldDetail = null
+  engineState.minutesGenerating = false
+  tree = render()
   delete globalThis.ResizeObserver
   if (buttons(tree).some(item => textOf(item).trim() === 'backToCurrent')) click(tree, 'backToCurrent')
   tree = render()

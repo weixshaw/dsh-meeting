@@ -63,7 +63,7 @@ const atomicWrite = (path, text) => {
 }
 
 /** The generator only produces candidates. Structure and citations are checked here. */
-const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle }) =>
+const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle, chunk = null }) =>
   [
     'You write structured meeting minutes from a transcript.',
     'Transcript lines normally look like: [s0001 00:12] 说话人1: text. Speaker numbers are consistent across the whole meeting.',
@@ -72,6 +72,13 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, m
     '  AI-CORRECTED: <the proposed reading of what the speaker meant>',
     `The meeting lasted about ${lengthMinutes} minutes.`,
     `Write the minutes content in ${languageName}.`,
+    ...(chunk
+      ? [
+          `This transcript is part ${chunk.index + 1} of ${chunk.total} of a longer meeting. Summarize ONLY this part; evidence and quotes must come from this part.`,
+          'For this part, these limits override the general counts below: 1–3 overview takeaways, 0–2 nextSteps, 1–3 chapters, at most 4 metrics. Later parts omit overview.type and overview.participants; only the first part supplies them.',
+          'Do not repeat or invent content from other parts. The program merges all parts into the final minutes.',
+        ]
+      : []),
     'Reply with ONLY one JSON object, with no Markdown fence or commentary, in exactly this shape:',
     '{',
     '  "title": "short descriptive title",',
@@ -139,6 +146,120 @@ function readMeetingTitle(dir) {
   }
 }
 
+/** Split long transcripts at caption boundaries, keeping every formatted line intact. */
+export function splitMinutesCaptions(captions, ordinals, { maxChars = 10000, maxCaptions = 160 } = {}) {
+  const chunks = []
+  let current = { captions: [], lines: [], chars: 0 }
+  for (const caption of Array.isArray(captions) ? captions : []) {
+    const line = formatCaption(caption, ordinals)
+    if (
+      current.captions.length > 0 &&
+      (current.captions.length >= maxCaptions || current.chars + line.length + 1 > maxChars)
+    ) {
+      chunks.push(current)
+      current = { captions: [], lines: [], chars: 0 }
+    }
+    current.captions.push(caption)
+    current.lines.push(line)
+    current.chars += line.length + 1
+  }
+  if (current.captions.length > 0) chunks.push(current)
+  return chunks
+}
+
+const listOf = value => (Array.isArray(value) ? value : [])
+const claimKey = value => {
+  if (value && typeof value === 'object') return JSON.stringify(value)
+  return String(value ?? '')
+}
+const balanced = (lists, limit) => {
+  const out = []
+  const seen = new Set()
+  let round = 0
+  while (out.length < limit && lists.some(list => round < list.length)) {
+    for (const list of lists) {
+      const value = list[round]
+      if (value === undefined) continue
+      const key = claimKey(value)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(value)
+      if (out.length >= limit) break
+    }
+    round += 1
+  }
+  return out
+}
+
+/** Merge ordered per-part drafts into the single shape inspectDraft understands. */
+export function mergeMinutesDraftParts(drafts, meetingTitle = '') {
+  const parts = (Array.isArray(drafts) ? drafts : []).filter(draft => draft && typeof draft === 'object')
+  const overviews = parts.map(draft => draft.overview).filter(item => item && typeof item === 'object')
+  const chapters = []
+  for (const draft of parts) {
+    for (const chapter of listOf(draft.chapters)) {
+      if (!chapter || typeof chapter !== 'object') continue
+      const title = String(chapter.title ?? '').trim()
+      const previous = chapters[chapters.length - 1]
+      const summary = Array.isArray(chapter.summary)
+        ? [...chapter.summary]
+        : chapter.summary != null
+          ? [chapter.summary]
+          : []
+      if (title && previous && previous.title === title) {
+        previous.summary = [...listOf(previous.summary), ...summary]
+      } else {
+        chapters.push({ ...chapter, summary })
+      }
+    }
+  }
+  const first = parts.find(draft => String(draft.title ?? '').trim())
+  const firstType = overviews.find(item => item.type)?.type
+  const firstParticipants = overviews.find(item => item.participants)?.participants
+  const overview = {
+    ...(firstType ? { type: firstType } : {}),
+    ...(firstParticipants ? { participants: firstParticipants } : {}),
+    takeaways: balanced(
+      overviews.map(item => listOf(item.takeaways)),
+      6,
+    ),
+    nextSteps: balanced(
+      overviews.map(item => listOf(item.nextSteps)),
+      3,
+    ),
+  }
+  return {
+    title: meetingTitle || first?.title || '',
+    overview,
+    chapters,
+    qa: parts.flatMap(draft => listOf(draft.qa)),
+    metrics: balanced(
+      parts.map(draft => listOf(draft.metrics)),
+      10,
+    ),
+    summary: parts.flatMap(draft => listOf(draft.summary)),
+    decisions: parts.flatMap(draft => listOf(draft.decisions)),
+    actions: parts.flatMap(draft => listOf(draft.actions ?? draft.actionItems)),
+    openQuestions: parts.flatMap(draft => listOf(draft.openQuestions ?? draft.open_questions)),
+  }
+}
+
+const mapLimited = async (items, limit, worker) => {
+  const results = new Array(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    for (;;) {
+      const index = next++
+      if (index >= items.length) return
+      results[index] = await worker(items[index], index)
+    }
+  })
+  const settled = await Promise.allSettled(workers)
+  const failed = settled.find(result => result.status === 'rejected')
+  if (failed) throw failed.reason
+  return results
+}
+
 export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths, isCorrecting = () => false }) {
   /**
    * The meeting id for a directory. A re-cut lives at `<id>/recut`, and the
@@ -181,16 +302,13 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     return record
   }
 
-  /**
-   * Check a structured draft, get an independent verdict and build both files.
-   * The verifier sees the transcript again, never the generator's reasoning.
-   */
-  const verifiedMinutes = async ({ dir, captions, draft, settings, writer }) => {
-    const prepared = inspectDraft(draft, captions)
-    if (prepared.claims.length === 0) return null
-    const language = minutesLanguageFor(captions, settings)
-    const ordinals = speakerOrdinals(captions)
-    const lines = captions.map(caption => formatCaption(caption, ordinals))
+  const MINUTES_CHUNK_CHARS = Math.max(200, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CHARS) || 10000)
+  const MINUTES_CHUNK_CAPTIONS = Math.max(10, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CAPTIONS) || 160)
+  const MINUTES_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.DSH_MEETING_MINUTES_CONCURRENCY) || 2))
+  const MINUTES_VERIFY_BATCH = 24
+
+  /** Ask the independent verifier for one transcript slice and apply its bounded verdicts. */
+  const verifyPrepared = async ({ dir, captions, prepared, lines, settings, ordinals }) => {
     let verdicts = null
     try {
       verdicts = await llmJson(
@@ -212,13 +330,27 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
       error.code = 'verification-unavailable'
       throw error
     }
-    const outcome = applyVerification(prepared, verdicts, captions)
+    const outcome = applyVerification(prepared, verdicts, captions, { ordinals })
     const eligibleOutcomes = outcome.claims.filter((_, index) => prepared.claims[index]?.eligible)
     if (eligibleOutcomes.length > 0 && eligibleOutcomes.every(claim => claim.verdict?.status === 'invalid')) {
       // A syntactically valid reply with no usable verdicts is an outage too;
       // writing every claim as pending would still clobber verified minutes.
       throw new Error('the verification model returned no usable verdicts; no minutes were written')
     }
+    return outcome
+  }
+
+  /**
+   * Check a structured draft, get an independent verdict and build both files.
+   * The verifier sees the transcript again, never the generator's reasoning.
+   */
+  const verifiedMinutes = async ({ dir, captions, draft, settings, writer }) => {
+    const prepared = inspectDraft(draft, captions)
+    if (prepared.claims.length === 0) return null
+    const language = minutesLanguageFor(captions, settings)
+    const ordinals = speakerOrdinals(captions)
+    const lines = captions.map(caption => formatCaption(caption, ordinals))
+    const outcome = await verifyPrepared({ dir, captions, prepared, lines, settings, ordinals })
     const built = buildMinutes(
       { ...outcome, title: prepared.title, language },
       { meetingId: meetingIdFor(dir), writer, captions },
@@ -233,6 +365,94 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     atomicWrite(join(dir, MINUTES_FILE), built.markdown)
   }
 
+  const draftWithRetry = async (prompt, settings, where = '') => {
+    let draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+    // A long structured reply sometimes comes back unreadable; one more try
+    // with the same model saves the reader a dead button.
+    if (!draft) {
+      log(`minutes: the first draft${where ? ` for ${where}` : ''} was unreadable; asking once more`)
+      draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+    }
+    return draft
+  }
+
+  const generateLongMinutes = async ({
+    dir,
+    captions,
+    settings,
+    chunks,
+    ordinals,
+    lengthMinutes,
+    languageName,
+    extraPrompt,
+    meetingTitle,
+  }) => {
+    log(`minutes: long meeting split into ${chunks.length} parts for generation and verification`)
+    const drafts = await mapLimited(chunks, MINUTES_CONCURRENCY, async (chunk, index) => {
+      const prompt = minutesDraftPrompt({
+        lines: chunk.lines,
+        lengthMinutes,
+        languageName,
+        extraPrompt,
+        meetingTitle,
+        chunk: { index, total: chunks.length },
+      })
+      const draft = await draftWithRetry(prompt, settings, `part ${index + 1}/${chunks.length}`)
+      if (!draft) throw new Error(`minutes draft part ${index + 1}/${chunks.length} returned nothing`)
+      return draft
+    })
+    const merged = mergeMinutesDraftParts(drafts, meetingTitle)
+    const prepared = inspectDraft(merged, captions, { ordinals })
+    if (prepared.claims.length === 0) return false
+    // Claims cite only their part, so each verifier sees that part's transcript
+    // instead of the whole meeting. Small batches also bound the verdict size.
+    const chunkOfCaption = new Map()
+    chunks.forEach((chunk, index) => {
+      for (const caption of chunk.captions) chunkOfCaption.set(String(caption.id), index)
+    })
+    const groups = new Map()
+    for (const claim of prepared.claims) {
+      const indices = [
+        ...new Set(claim.evidence.map(item => chunkOfCaption.get(String(item.id))).filter(Number.isInteger)),
+      ]
+      const key = indices.length > 0 ? indices.join(',') : '0'
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(claim)
+    }
+    const batches = []
+    for (const [key, claims] of groups) {
+      const lines = key.split(',').flatMap(index => chunks[Number(index)]?.lines ?? [])
+      for (let index = 0; index < claims.length; index += MINUTES_VERIFY_BATCH) {
+        batches.push({
+          prepared: { ...prepared, claims: claims.slice(index, index + MINUTES_VERIFY_BATCH) },
+          lines,
+        })
+      }
+    }
+    const parts = await mapLimited(batches, MINUTES_CONCURRENCY, async batch =>
+      verifyPrepared({ dir, captions, prepared: batch.prepared, lines: batch.lines, settings, ordinals }),
+    )
+    const byId = new Map()
+    for (const outcome of parts) for (const claim of outcome.claims) byId.set(claim.id, claim)
+    const claims = prepared.claims.map(claim => byId.get(claim.id)).filter(Boolean)
+    const verified = claims.filter(claim => claim.status === 'verified').length
+    const pending = claims.length - verified
+    const repaired = claims.filter(claim => claim.status === 'verified' && claim.repairs.length > 0).length
+    const built = buildMinutes(
+      {
+        title: prepared.title,
+        language: minutesLanguageFor(captions, settings),
+        claims,
+        counts: { total: claims.length, verified, pending, repaired },
+        status: verified === 0 ? 'review' : pending > 0 ? 'partial' : 'verified',
+      },
+      { meetingId: meetingIdFor(dir), writer: 'automatic', captions },
+    )
+    writeVerified(dir, built)
+    log(`minutes written for ${dir}: ${verified} verified, ${pending} needs review, ${repaired} repaired`)
+    return true
+  }
+
   const generateMinutes = async (dir, captions, settings) => {
     const ordinals = speakerOrdinals(captions)
     const lines = captions.map(caption => formatCaption(caption, ordinals))
@@ -242,14 +462,24 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     const meetingTitle = readMeetingTitle(dir)
     const language = minutesLanguageFor(captions, settings)
     const languageName = LANG_NAME[language] ?? LANG_NAME.zh
+    const chunks = splitMinutesCaptions(captions, ordinals, {
+      maxChars: MINUTES_CHUNK_CHARS,
+      maxCaptions: MINUTES_CHUNK_CAPTIONS,
+    })
+    if (chunks.length > 1)
+      return generateLongMinutes({
+        dir,
+        captions,
+        settings,
+        chunks,
+        ordinals,
+        lengthMinutes,
+        languageName,
+        extraPrompt,
+        meetingTitle,
+      })
     const prompt = minutesDraftPrompt({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle })
-    let draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
-    // A long structured reply sometimes comes back unreadable; one more try
-    // with the same model costs a minute and saves the reader a dead button.
-    if (!draft) {
-      log('minutes: the first draft was unreadable; asking once more')
-      draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
-    }
+    const draft = await draftWithRetry(prompt, settings)
     if (!draft) return false
     const built = await verifiedMinutes({ dir, captions, draft, settings, writer: 'automatic' })
     if (!built) return false

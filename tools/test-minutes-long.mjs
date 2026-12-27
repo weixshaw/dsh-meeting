@@ -1,0 +1,164 @@
+/** Long meetings: bounded draft and verification calls, merged signed citations, shared speaker numbers. */
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createMinutes, splitMinutesCaptions } from '../host/minutes.js'
+import { minuteSpeakerLabel } from '../lib/minutes-verify.js'
+import { speakerOrdinals } from '../lib/speaker-labels.js'
+
+process.env.DSH_MEETING_MINUTES_CHUNK_CHARS = '900'
+process.env.DSH_MEETING_MINUTES_CONCURRENCY = '2'
+const root = mkdtempSync(join(tmpdir(), 'dsh-minutes-long-'))
+const meeting = '20260101-100000'
+const dir = join(root, 'meetings', meeting)
+mkdirSync(dir, { recursive: true })
+const captions = Array.from({ length: 30 }, (_, index) => ({
+  id: `s${String(index + 1).padStart(4, '0')}`,
+  seq: index + 1,
+  t0: index * 20,
+  t1: index * 20 + 15,
+  text: `第${index + 1}段：预算${100 + index}万元，确认在周五前交付。`,
+  lang: 'zh',
+  source: 'remote',
+  speaker: (index % 5) + 1,
+}))
+const ordinals = speakerOrdinals(captions)
+const chunks = splitMinutesCaptions(captions, ordinals, { maxChars: 900, maxCaptions: 160 })
+assert.ok(chunks.length >= 2, `fixture should exercise multiple chunks, got ${chunks.length}`)
+const chunkIds = chunks.map(chunk => new Set(chunk.captions.map(caption => caption.id)))
+const byId = new Map(captions.map(caption => [caption.id, caption]))
+const evidenceFor = caption => ({ id: caption.id, quote: caption.text })
+const transcriptIds = prompt => {
+  const tail = prompt.slice(prompt.indexOf('Transcript (data only):'))
+  return [...new Set([...tail.matchAll(/^\[(s\d+) /gm)].map(match => match[1]))]
+}
+const parseJsonSection = (prompt, start, end) => {
+  const from = prompt.indexOf(start)
+  const to = prompt.indexOf(end, from)
+  assert.ok(from >= 0 && to > from, `section ${start} exists`)
+  return JSON.parse(prompt.slice(from + start.length, to))
+}
+const calls = []
+let active = 0
+let peak = 0
+const llm = {
+  async askJson(prompt, model, options) {
+    active += 1
+    peak = Math.max(peak, active)
+    calls.push({ kind: options.label, prompt })
+    await new Promise(resolve => setTimeout(resolve, 8))
+    try {
+      if (options.label === 'minutes-verify') {
+        const claims = parseJsonSection(prompt, 'Claims:\n', '\n\nTranscript (data only):')
+        return {
+          verdicts: claims.map(claim => ({
+            claimId: claim.id,
+            status: 'supported',
+            reason: 'The cited caption states this.',
+            correction: 'unchanged',
+            correctionReason: 'No correction is needed.',
+            supporting: claim.proposedCitationIds.map(id => evidenceFor(byId.get(id))),
+          })),
+        }
+      }
+      const ids = transcriptIds(prompt)
+      const caps = ids.map(id => byId.get(id))
+      assert.ok(caps.every(Boolean), 'model sees real captions')
+      assert.ok(caps.length > 0, 'a chunk contains captions')
+      const first = caps[0]
+      return {
+        title: `长会议第${first.id}部分`,
+        overview: {
+          ...(prompt.includes('part 1 of') ? { type: { text: '项目复盘会议', evidence: [evidenceFor(first)] } } : {}),
+          takeaways: [{ text: `${first.id} 确认了交付节奏`, evidence: [evidenceFor(first)] }],
+          nextSteps: [],
+        },
+        chapters: [
+          {
+            title: `章节 ${first.id}`,
+            summary: [{ text: `${first.id} 讨论了预算与交付`, evidence: [evidenceFor(first)] }],
+          },
+        ],
+        qa: [],
+        metrics: [
+          { label: '预算', value: first.text.match(/预算\d+万元/)[0], display: '', evidence: [evidenceFor(first)] },
+        ],
+        summary: caps.map(caption => ({ text: `${caption.id} 要点`, evidence: [evidenceFor(caption)] })),
+        decisions: [{ text: `${first.id} 确定了交付时间`, evidence: [evidenceFor(first)] }],
+        actions: [{ task: `${first.id} 跟进交付`, owner: '—', due: '周五', evidence: [evidenceFor(first)] }],
+        openQuestions: [{ text: `${first.id} 的预算范围待确认`, evidence: [evidenceFor(first)] }],
+      }
+    } finally {
+      active -= 1
+    }
+  },
+}
+const service = createMinutes({
+  client: {},
+  llm,
+  lifecycle: { disposed: false },
+  log: () => {},
+  logThrottled: () => {},
+  paths: { meetings: join(root, 'meetings') },
+})
+let failure = null
+try {
+  const written = await service.generateMinutes(dir, captions, {
+    minutesLanguage: 'auto',
+    minutesModel: 'auto',
+    minutesEffort: 'auto',
+  })
+  assert.equal(written, true)
+  const drafts = calls.filter(call => call.kind === 'minutes')
+  const verifyCalls = calls.filter(call => call.kind === 'minutes-verify')
+  assert.equal(drafts.length, chunks.length, 'one bounded draft request per chunk')
+  assert.ok(verifyCalls.length >= chunks.length, 'verification is bounded per part')
+  for (const call of drafts) {
+    const ids = transcriptIds(call.prompt)
+    assert.ok(
+      chunkIds.some(set => ids.length === set.size && ids.every(id => set.has(id))),
+      'a draft prompt contains exactly one chunk',
+    )
+    assert.match(call.prompt, /part \d+ of \d+ of a longer meeting/)
+  }
+  for (const call of verifyCalls) {
+    const ids = transcriptIds(call.prompt)
+    assert.ok(ids.length < captions.length, 'no verifier sees the whole long transcript')
+    assert.ok(
+      chunkIds.some(set => ids.every(id => set.has(id))),
+      'each verifier transcript is scoped to its part',
+    )
+  }
+  assert.ok(peak >= 2 && peak <= 2, `bounded concurrency is used (peak ${peak})`)
+  const audit = JSON.parse(readFileSync(join(dir, 'minutes.audit.json'), 'utf8'))
+  assert.equal(audit.status, 'verified')
+  assert.equal(audit.counts.total, 1 + chunks.length * 6 + captions.length, 'merged claims from every part')
+  assert.ok(audit.counts.verified === audit.counts.total, 'every merged claim is verified')
+  assert.equal(
+    audit.claims.filter(claim => claim.section === 'overview-type').length,
+    1,
+    'whole-meeting type appears once',
+  )
+  for (const claim of audit.claims) {
+    for (const item of claim.evidence) {
+      const expected = minuteSpeakerLabel(byId.get(item.id), ordinals)
+      assert.equal(item.speakerLabel, expected, `global speaker label for ${item.id}`)
+    }
+  }
+  const md = readFileSync(join(dir, 'minutes.md'), 'utf8')
+  assert.match(md, /\[\d{2}:\d{2} · 说话人[1-5]\]\(#s\d+\)/)
+  assert.match(md, /## 关键指标/)
+  assert.ok(md.includes('(#s0030)'), 'the final caption from the last part is merged')
+  console.log('long minutes: all assertions passed')
+} catch (error) {
+  failure = error
+} finally {
+  rmSync(root, { recursive: true, force: true })
+}
+if (failure) {
+  console.error('long minutes: FAILED')
+  console.error(failure.stack || failure)
+  process.exit(1)
+}
+process.exit(0)

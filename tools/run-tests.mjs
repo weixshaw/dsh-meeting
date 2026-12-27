@@ -88,6 +88,7 @@ const TESTS = [
   { name: 'pack-modes', file: 'test-pack-modes.mjs' },
   { name: 'minutes-target', file: 'test-minutes-target.js' },
   { name: 'minutes-write', file: 'test-minutes-write.js' },
+  { name: 'minutes-long', file: 'test-minutes-long.mjs' },
   { name: 'remote-mixer', file: 'test-remote-mixer.mjs' },
   { name: 'tracks-unit', file: 'test-tracks-unit.mjs' },
   { name: 'echo-unit', file: 'test-echo-unit.mjs' },

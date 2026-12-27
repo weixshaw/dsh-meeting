@@ -9367,7 +9367,10 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }, [])
         const loadMeeting = React.useCallback(
           async (id, options = {}) => {
-            setViewing({ id, loading: true, captions: [], minutes: '', audit: null, info: {}, title: null, tracks: [] })
+            setViewing(current => {
+              if (!options.open && current && current.id === id && !current.loading) return current
+              return { id, loading: true, captions: [], minutes: '', audit: null, info: {}, title: null, tracks: [] }
+            })
             try {
               const response = await engineRequest(`/meetings/${encodeURIComponent(id)}`, {
                 cache: 'no-store',
@@ -9686,7 +9689,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }, [active])
         return now
       }
-      const MINUTES_TIMEOUT_MS = 20 * 60 * 1e3
+      const MINUTES_TIMEOUT_MS = 60 * 60 * 1e3
       function useMinutes(t, tab, state, viewing, loadMeeting, notices) {
         const [minutes, setMinutes] = React.useState(null)
         const [audit, setAudit] = React.useState(null)
