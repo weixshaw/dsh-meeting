@@ -3,6 +3,7 @@
  * writer: which provider/model a request goes to, which reasoning effort it may
  * use, and one bounded streaming call.
  */
+import { jsonrepair } from 'jsonrepair'
 import { TIMED_OUT, withDeadline } from './engine-client.js'
 
 /** Display names for every language a caption can be translated into. */
@@ -57,23 +58,33 @@ export function parseJsonReply(text) {
     else if (char === ':') lastColon = i
   }
   const cut = lastComma >= 0 ? lastComma : lastColon
-  if (cut < 0) return undefined
-  const body = noTrailingCommas.slice(0, cut).replace(/\s+$/, '')
-  const closers = []
-  inString = false
-  for (let i = 0; i < body.length; i++) {
-    const char = body[i]
-    if (char === '\\') {
-      i++
-      continue
+  if (cut >= 0) {
+    const body = noTrailingCommas.slice(0, cut).replace(/\s+$/, '')
+    const closers = []
+    inString = false
+    for (let i = 0; i < body.length; i++) {
+      const char = body[i]
+      if (char === '\\') {
+        i++
+        continue
+      }
+      if (char === '"') inString = !inString
+      if (inString) continue
+      if (char === '{') closers.push('}')
+      else if (char === '[') closers.push(']')
+      else if (char === '}' || char === ']') closers.pop()
     }
-    if (char === '"') inString = !inString
-    if (inString) continue
-    if (char === '{') closers.push('}')
-    else if (char === '[') closers.push(']')
-    else if (char === '}' || char === ']') closers.pop()
+    const closed = attempt(`${body}${closers.reverse().join('')}`)
+    if (closed !== undefined) return closed
   }
-  return attempt(`${body}${closers.reverse().join('')}`)
+  // Models sometimes emit literal newlines, unescaped quotes in reasons, or an
+  // invalid escape inside an otherwise complete verdict. Repair those without
+  // changing the fields; malformed JSON should not lose an entire verification.
+  try {
+    const repaired = attempt(jsonrepair(text))
+    if (repaired !== undefined) return repaired
+  } catch {}
+  return undefined
 }
 
 export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {

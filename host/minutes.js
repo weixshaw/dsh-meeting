@@ -199,18 +199,15 @@ export function mergeMinutesDraftParts(drafts, meetingTitle = '') {
   for (const draft of parts) {
     for (const chapter of listOf(draft.chapters)) {
       if (!chapter || typeof chapter !== 'object') continue
-      const title = String(chapter.title ?? '').trim()
-      const previous = chapters[chapters.length - 1]
       const summary = Array.isArray(chapter.summary)
         ? [...chapter.summary]
         : chapter.summary != null
           ? [chapter.summary]
           : []
-      if (title && previous && previous.title === title) {
-        previous.summary = [...listOf(previous.summary), ...summary]
-      } else {
-        chapters.push({ ...chapter, summary })
-      }
+      // Keep one chapter object per part. Combining same-titled chapters across
+      // boundaries made a single claim cite several transcript slices and
+      // multiplied the independent verification calls.
+      chapters.push({ ...chapter, summary })
     }
   }
   const first = parts.find(draft => String(draft.title ?? '').trim())
@@ -412,26 +409,57 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     })
     const groups = new Map()
     for (const claim of prepared.claims) {
-      const indices = [
-        ...new Set(claim.evidence.map(item => chunkOfCaption.get(String(item.id))).filter(Number.isInteger)),
-      ]
-      const key = indices.length > 0 ? indices.join(',') : '0'
+      // Put a claim in the part that supplies most of its evidence. A model can
+      // cite a neighbouring part too; combining every cited part produced many
+      // tiny cross-product verifier calls and made one bad reply fatal to all.
+      const counts = new Map()
+      for (const item of claim.evidence) {
+        const chunk = chunkOfCaption.get(String(item.id))
+        if (Number.isInteger(chunk)) counts.set(chunk, (counts.get(chunk) ?? 0) + 1)
+      }
+      const key = String([...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0)
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key).push(claim)
     }
     const batches = []
     for (const [key, claims] of groups) {
-      const lines = key.split(',').flatMap(index => chunks[Number(index)]?.lines ?? [])
+      const chunk = chunks[Number(key)] ?? chunks[0]
+      const lines = chunk.lines
+      const allowed = new Set(chunk.captions.map(caption => String(caption.id)))
       for (let index = 0; index < claims.length; index += MINUTES_VERIFY_BATCH) {
+        const slice = claims.slice(index, index + MINUTES_VERIFY_BATCH).map(claim => ({
+          ...claim,
+          evidence: claim.evidence.filter(item => allowed.has(String(item.id))),
+          references: (claim.references ?? []).filter(item => allowed.has(String(item.id))),
+        }))
         batches.push({
-          prepared: { ...prepared, claims: claims.slice(index, index + MINUTES_VERIFY_BATCH) },
+          prepared: { ...prepared, claims: slice },
           lines,
         })
       }
     }
-    const parts = await mapLimited(batches, MINUTES_CONCURRENCY, async batch =>
-      verifyPrepared({ dir, captions, prepared: batch.prepared, lines: batch.lines, settings, ordinals }),
-    )
+    const parts = await mapLimited(batches, MINUTES_CONCURRENCY, async batch => {
+      let outcome = null
+      for (let attempt = 1; attempt <= 2 && outcome == null; attempt += 1) {
+        try {
+          outcome = await verifyPrepared({
+            dir,
+            captions,
+            prepared: batch.prepared,
+            lines: batch.lines,
+            settings,
+            ordinals,
+          })
+        } catch (error) {
+          log(`minutes verification attempt ${attempt} failed for ${dir}: ${error.message}`)
+        }
+      }
+      if (outcome != null) return outcome
+      // Do not lose all the other verified parts for one unavailable batch: keep
+      // its candidate claims in place with the normal needs-review annotations.
+      log(`minutes verification is unavailable for one part of ${dir}; marking its claims for review`)
+      return applyVerification(batch.prepared, null, captions, { ordinals, unavailable: true })
+    })
     const byId = new Map()
     for (const outcome of parts) for (const claim of outcome.claims) byId.set(claim.id, claim)
     const claims = prepared.claims.map(claim => byId.get(claim.id)).filter(Boolean)

@@ -29,4 +29,16 @@ assert.deepEqual(
   'a nested object cut before its first complete member is dropped whole',
 )
 
+assert.deepEqual(
+  parseJsonReply('{"verdicts":[{"claimId":"c001","reason":"他说"你好"，继续","status":"supported"}]}'),
+  { verdicts: [{ claimId: 'c001', reason: '他说"你好"，继续', status: 'supported' }] },
+  'unescaped inner quotes are repaired',
+)
+assert.deepEqual(
+  parseJsonReply('{"verdicts":[{"claimId":"c001","reason":"line one\nline two","status":"supported"}]}'),
+  { verdicts: [{ claimId: 'c001', reason: 'line one\nline two', status: 'supported' }] },
+  'literal newlines inside a string are repaired',
+)
+assert.equal(parseJsonReply('{"a": ]broken'), undefined, 'hopeless input still returns undefined')
+
 console.log('llm json: all checks passed')

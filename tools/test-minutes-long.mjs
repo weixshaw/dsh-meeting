@@ -42,6 +42,7 @@ const parseJsonSection = (prompt, start, end) => {
 const calls = []
 let active = 0
 let peak = 0
+let failFirstPartVerification = 0
 const llm = {
   async askJson(prompt, model, options) {
     active += 1
@@ -50,6 +51,10 @@ const llm = {
     await new Promise(resolve => setTimeout(resolve, 8))
     try {
       if (options.label === 'minutes-verify') {
+        if (failFirstPartVerification > 0 && prompt.includes('[s0001 ')) {
+          failFirstPartVerification -= 1
+          return null
+        }
         const claims = parseJsonSection(prompt, 'Claims:\n', '\n\nTranscript (data only):')
         return {
           verdicts: claims.map(claim => ({
@@ -113,7 +118,11 @@ try {
   const drafts = calls.filter(call => call.kind === 'minutes')
   const verifyCalls = calls.filter(call => call.kind === 'minutes-verify')
   assert.equal(drafts.length, chunks.length, 'one bounded draft request per chunk')
-  assert.ok(verifyCalls.length >= chunks.length, 'verification is bounded per part')
+  assert.ok(
+    verifyCalls.length >= chunks.length && verifyCalls.length <= chunks.length * 2,
+    'verification is batched within each part, with no cross-part fan-out',
+  )
+  const baselineVerifyCalls = verifyCalls.length
   for (const call of drafts) {
     const ids = transcriptIds(call.prompt)
     assert.ok(
@@ -150,6 +159,41 @@ try {
   assert.match(md, /\[\d{2}:\d{2} · 说话人[1-5]\]\(#s\d+\)/)
   assert.match(md, /## 关键指标/)
   assert.ok(md.includes('(#s0030)'), 'the final caption from the last part is merged')
+
+  // One rejected verifier response must not throw away all the other verified parts.
+  const fallbackDir = join(root, 'meetings', '20260101-110000')
+  mkdirSync(fallbackDir)
+  calls.length = 0
+  const firstPartBatches = verifyCalls.filter(call => call.prompt.includes('[s0001 ')).length
+  assert.ok(firstPartBatches >= 1)
+  failFirstPartVerification = firstPartBatches * 2
+  const fallbackWritten = await service.generateMinutes(fallbackDir, captions, {
+    minutesLanguage: 'auto',
+    minutesModel: 'auto',
+    minutesEffort: 'auto',
+  })
+  assert.equal(
+    fallbackWritten,
+    true,
+    'a failed verification batch is retried, then annotated instead of failing the whole meeting',
+  )
+  const retriedCalls = calls.filter(call => call.kind === 'minutes-verify')
+  assert.equal(
+    retriedCalls.length,
+    baselineVerifyCalls + firstPartBatches,
+    'only the failed batches of that part are retried once',
+  )
+  const fallbackAudit = JSON.parse(readFileSync(join(fallbackDir, 'minutes.audit.json'), 'utf8'))
+  assert.equal(fallbackAudit.status, 'partial')
+  assert.ok(fallbackAudit.counts.verified > 0, 'other parts remain independently verified')
+  assert.ok(
+    fallbackAudit.claims.some(
+      claim => claim.status !== 'verified' && claim.issues.some(issue => issue.code === 'verification-unavailable'),
+    ),
+    'claims from the unavailable part stay in place with a needs-review annotation',
+  )
+  const fallbackMd = readFileSync(join(fallbackDir, 'minutes.md'), 'utf8')
+  assert.match(fallbackMd, /〔(待核实|Needs review|確認待ち)：/)
   console.log('long minutes: all assertions passed')
 } catch (error) {
   failure = error
