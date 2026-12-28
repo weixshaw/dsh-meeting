@@ -298,6 +298,22 @@ try {
   const preflight = await request('/state', { method: 'OPTIONS', headers: { origin: 'https://evil.example' } })
   check('foreign preflight gets no CORS grant', preflight.headers.get('access-control-allow-origin') === null)
 
+  // Saving the metadata editor is a PATCH from the page; its preflight must
+  // allow the method and the bearer/content-type headers, or the save never
+  // reaches the engine and the page reports an unknown error.
+  const savePreflight = await request('/meetings/info', {
+    method: 'OPTIONS',
+    headers: { origin: 'http://127.0.0.1:3635', 'access-control-request-method': 'PATCH' },
+  })
+  check(
+    'the metadata editor PATCH passes a browser preflight',
+    savePreflight.status === 204 &&
+      (savePreflight.headers.get('access-control-allow-methods') ?? '').split(',').includes('PATCH') &&
+      (savePreflight.headers.get('access-control-allow-headers') ?? '').toLowerCase().includes('authorization') &&
+      savePreflight.headers.get('access-control-allow-origin') === 'http://127.0.0.1:3635',
+    `status=${savePreflight.status} methods=${savePreflight.headers.get('access-control-allow-methods')}`,
+  )
+
   // A dir outside the meetings tree must not be accepted as a re-cut target.
   const escape = await request('/recut', {
     method: 'POST',

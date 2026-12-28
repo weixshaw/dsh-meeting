@@ -5411,16 +5411,17 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       const MINUTES_SECTION_KEYS = [
         ['overview', /^(速览|Overview|概要)$/],
-        ['chapters', /^(章节|Chapters|章立て)$/],
+        ['chapters', /^(会议要点|章节|Meeting highlights|Chapters|会議の要点|章立て)$/],
         ['qa', /^(问答|Q&A|質疑応答)$/],
         ['metrics', /^(关键指标|Key figures|主要指標)$/],
       ]
+      const plainMinutesHeading = heading => heading.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim()
       function splitMinutesSections(markdown) {
         const parts = { overview: [], chapters: [], qa: [], metrics: [], rest: [] }
         let current = 'rest'
         for (const line of String(markdown ?? '').split('\n')) {
           if (line.startsWith('## ')) {
-            const heading = line.slice(3).trim()
+            const heading = plainMinutesHeading(line.slice(3))
             const hit = MINUTES_SECTION_KEYS.find(([, pattern]) => pattern.test(heading))
             current = hit ? hit[0] : 'rest'
           }

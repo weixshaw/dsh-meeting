@@ -142,7 +142,11 @@ try {
   assert.ok(peak >= 2 && peak <= 2, `bounded concurrency is used (peak ${peak})`)
   const audit = JSON.parse(readFileSync(join(dir, 'minutes.audit.json'), 'utf8'))
   assert.equal(audit.status, 'verified')
-  assert.equal(audit.counts.total, 1 + chunks.length * 6 + captions.length, 'merged claims from every part')
+  assert.equal(
+    audit.counts.total,
+    1 + chunks.length * 6,
+    'merged claims from every part; the duplicate per-caption summary is dropped',
+  )
   assert.ok(audit.counts.verified === audit.counts.total, 'every merged claim is verified')
   assert.equal(
     audit.claims.filter(claim => claim.section === 'overview-type').length,
@@ -158,7 +162,9 @@ try {
   const md = readFileSync(join(dir, 'minutes.md'), 'utf8')
   assert.match(md, /\[\d{2}:\d{2} · 说话人[1-5]\]\(#s\d+\)/)
   assert.match(md, /## 关键指标/)
-  assert.ok(md.includes('(#s0030)'), 'the final caption from the last part is merged')
+  const lastPartFirst = chunks[chunks.length - 1].captions[0].id
+  assert.ok(md.includes(`(#${lastPartFirst})`), 'the last part contributes its claims to the merged minutes')
+  assert.ok(!md.includes('(#s0030)'), 'the duplicate per-caption summary is not rendered')
 
   // One rejected verifier response must not throw away all the other verified parts.
   const fallbackDir = join(root, 'meetings', '20260101-110000')

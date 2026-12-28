@@ -110,6 +110,11 @@ assert.deepEqual(
   'overview and chapters come first, in the order the page shows them',
 )
 assert.equal(prepared.claims.filter(claim => claim.section === 'chapter').length, 3)
+assert.equal(
+  prepared.claims.filter(claim => claim.section === 'summary').length,
+  0,
+  'a model summary is dropped once chapters carry the detail',
+)
 const chapters = prepared.claims.filter(claim => claim.section === 'chapter')
 assert.deepEqual(
   chapters.map(claim => claim.fields.chapter),
@@ -155,13 +160,35 @@ const verdicts = supported(prepared.claims.map(claim => [claim.id, claim.evidenc
 const verified = applyVerification(prepared, verdicts, captions)
 const built = buildMinutes({ ...verified, title: prepared.title, language: 'zh' }, { writer: 'test' })
 const md = built.markdown
-assert.ok(md.includes('## 速览'), 'the overview heads the minutes')
+assert.ok(md.includes('## [速览](#s0001)'), 'the overview heading jumps to its first evidence')
 assert.ok(md.includes('这是一场面向投资人的线上一对多路演。'), 'type and participants are stated')
-assert.ok(md.includes('### 核心结论') && md.includes('### 下一步'), 'takeaways and next steps are small headings')
+assert.ok(
+  md.includes('### [核心结论](#s0002)') && md.includes('### [下一步](#s0004)'),
+  'takeaways and next steps are clickable headings',
+)
 assert.ok(!md.includes('## 概要'), 'the old brief paragraph gives way to the overview')
 assert.ok(md.includes('## 会议要点'), 'chapters follow')
-assert.ok(md.includes('### 01:05 项目与租户'), 'a chapter heading carries the time of its first evidence and its title')
-assert.ok(md.includes('### 06:40 估值与发行'), 'the second chapter starts at its own first evidence')
+assert.ok(
+  md.includes('### [01:05 项目与租户](#s0002)'),
+  'a chapter heading carries the time of its first evidence and jumps as a title',
+)
+assert.ok(md.includes('### [06:40 估值与发行](#s0003)'), 'the second chapter starts at its own first evidence')
+const overviewMd = md.slice(md.indexOf('## [速览]'), md.indexOf('## 会议要点'))
+assert.equal(
+  (overviewMd.match(/\[[^\]]+\]\(#s\d+\)/g) ?? []).length,
+  3,
+  'only the three overview titles jump; bullets carry no speaker links',
+)
+const chaptersMd = md.slice(md.indexOf('## 会议要点'), md.indexOf('## 问答'))
+assert.equal(
+  (chaptersMd.match(/\[[^\]]+\]\(#s\d+\)/g) ?? []).length,
+  2,
+  'only chapter titles jump; chapter bullets carry no speaker links',
+)
+assert.ok(
+  md.includes('- 合肥项目一半租给物流租户，一半租给宝马。\n'),
+  'a chapter bullet is plain text with its verification note only',
+)
 assert.ok(
   md.includes('## 问答') && md.includes('**问: 续租租金如何确定？**') && md.includes('答: 按市场价再打约九折。'),
   'Q&A pairs are rendered',
@@ -171,13 +198,15 @@ assert.ok(md.includes('| 估值单价 | 3700 元/㎡ |'), 'a metric shows its sc
 assert.ok(md.includes('| 发行规模 | 十点二六亿 |'), 'a metric without a display spelling shows the verbatim value')
 assert.ok(md.includes('| 出租率 | 100% |'), 'a flagged metric still renders, with its annotation in the evidence cell')
 assert.ok(
-  md.indexOf('## 速览') < md.indexOf('## 会议要点') &&
+  md.indexOf('## [速览]') < md.indexOf('## 会议要点') &&
     md.indexOf('## 会议要点') < md.indexOf('## 问答') &&
-    md.indexOf('## 问答') < md.indexOf('## 关键指标') &&
-    md.indexOf('## 关键指标') < md.indexOf('## 摘要'),
+    md.indexOf('## 问答') < md.indexOf('## 关键指标'),
   'sections keep their order',
 )
-assert.ok(md.includes('## 摘要') && md.includes('会议最后更新了时间表。'), 'the detailed record still follows')
+assert.ok(
+  !md.includes('## 摘要') && !md.includes('会议最后更新了时间表。'),
+  'the duplicate summary is not rendered when chapters carry the detail',
+)
 
 // A draft without the new sections renders exactly as before.
 const legacy = inspectDraft(
@@ -186,13 +215,20 @@ const legacy = inspectDraft(
     brief: {
       paragraph: [{ text: '合肥项目一半租给物流租户，一半租给宝马。', evidence: ev('s0002', '一半租给物流租户') }],
     },
-    summary: [],
+    summary: [{ text: '会议最后更新了时间表。', evidence: ev('s0004', '下周开始确认大会流程') }],
   },
   captions,
 )
 const legacyBuilt = buildMinutes(
   {
-    ...applyVerification(legacy, supported([['c001', 's0002', '一半租给物流租户']]), captions),
+    ...applyVerification(
+      legacy,
+      supported([
+        ['c001', 's0002', '一半租给物流租户'],
+        ['c002', 's0004', '下周开始确认大会流程'],
+      ]),
+      captions,
+    ),
     title: 't',
     language: 'zh',
   },
@@ -201,6 +237,10 @@ const legacyBuilt = buildMinutes(
 assert.ok(
   legacyBuilt.markdown.includes('## 概要') && !legacyBuilt.markdown.includes('## 速览'),
   'a legacy draft keeps its brief',
+)
+assert.ok(
+  legacyBuilt.markdown.includes('## 摘要') && legacyBuilt.markdown.includes('会议最后更新了时间表。'),
+  'a draft without chapters still renders its summary',
 )
 
 console.log('minutes sections: all checks passed')

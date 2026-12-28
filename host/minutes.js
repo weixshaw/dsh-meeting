@@ -76,7 +76,7 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, m
     ...(chunk
       ? [
           `This transcript is part ${chunk.index + 1} of ${chunk.total} of a longer meeting. Summarize ONLY this part; evidence and quotes must come from this part.`,
-          'For this part: 0–2 optional overview takeaways, 0–2 nextSteps, 1–4 chapters, at most 4 metrics. Each chapter must be detailed: usually 4–10 distinct claims according to how much this part covers. Include every real Q&A exchange in this part without shortening answers; leave qa empty only when this part has no questions. Later parts omit overview.type and overview.participants; only the first part supplies them.',
+          'For this part: 0–2 optional overview takeaways, 0–2 nextSteps, 1–2 chapters (usually 1), at most 4 metrics. Each chapter has 2–5 concise claims. Include every real Q&A exchange in this part without shortening answers; leave qa empty only when this part has no questions. Later parts omit overview.type and overview.participants; only the first part supplies them.',
           'Do not repeat or invent content from other parts. The program merges all parts into the final minutes.',
         ]
       : []),
@@ -92,7 +92,6 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, m
     '  "chapters": [{ "title": "short chapter title", "summary": [CLAIM, ...] }],',
     '  "qa": [{ "question": CLAIM, "answer": CLAIM }],',
     '  "metrics": [{ "label": "what the figure is", "value": "the figure with its unit, exactly as said", "display": "the same figure written the way a reader scans it: digits, sign, unit (10%, 3700 元/㎡, 10.26 亿)", "evidence": [EVIDENCE, ...] }],',
-    '  "summary": [CLAIM, ...],',
     '  "decisions": [CLAIM, ...],',
     '  "actions": [ACTION, ...],',
     '  "openQuestions": [CLAIM, ...]',
@@ -102,10 +101,10 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, m
     'EVIDENCE = { "id": "s0001", "quote": "an exact contiguous substring of the RAW text", "correctedQuote": "exact substring of that caption AI-CORRECTED text when a correction exists" }',
     'Rules for the JSON:',
     '- overview is the postcard: "type" names the kind of meeting (roadshow, review, interview, weekly, negotiation ...), "participants" says who took part, "takeaways" are 3–5 one-sentence conclusions, "nextSteps" are 0–3 things that happen next. Every item needs evidence.',
-    '- chapters are the main 会议要点 (meeting notes) section and must be comprehensive. Divide the meeting in time order into 3–8 chapters by topic. Each chapter title is a short topic noun phrase. Fill each chapter with as many distinct summary claims as the material requires (typically 3–10; never cap at one or two when more substantive points exist). Put concrete timelines, dates, numbers, calculations, causal chains, conditions, comparisons, examples and caveats in specific bullets rather than compressing them into a generic sentence. When one point has several consequential subpoints, express each as its own claim in order. Do not omit a substantive topic because it is late in the transcript.',
+    '- chapters are the main 会议要点 (meeting notes) section and are the detailed record of the meeting. Group the meeting into themes in time order; do not create a separate chapter for every narrow point. A single-part meeting has 3–5 chapters (2–4 for a short meeting); keep closely related subtopics inside one chapter. Each chapter title is a short topic noun phrase, and each chapter has 2–5 concise claims. Preserve the concrete timelines, dates, numbers, calculations, conditions, causal chains, comparisons, examples and caveats that matter, with one focused statement per claim rather than a long paragraph. Do not omit a substantive topic because it is late in the transcript.',
     '- qa is a required complete record of the actual question-and-answer exchanges in the transcript, not an optional sample. Include every distinct Q&A exchange in order; do not skip detailed questions. For each, "question" must be a clear self-contained restatement of the question asked and "answer" must fully restate the speaker\'s answer: preserve their reasoning, examples, numbers, conditions and conclusions. Never shorten a detailed answer to a one-line summary when it contains substantive detail. Both need evidence. Leave qa empty only when nobody asked a question.',
     '- metrics are the key figures a reader would look up: amounts, percentages, prices, areas, dates, durations. "value" must be copied exactly from a quote in its own evidence, unit as said; "display" rewrites that same figure with digits and a symbol unit, never a different number. Use at most 10, the most important ones.',
-    '- summary is a short optional chronological recap, not a replacement for the detailed chapters. Do not duplicate the chapter bullets here; it is fine to leave it empty when chapters cover the detail.',
+    '- Do not output a separate summary, recap or 摘要 field: the chapters are the detailed meeting notes and the Q&A is the complete record, so repeating them would only pad the minutes.',
     '- Brief topics are optional; use as many short topic claims as the meeting needs, without padding.',
     '- Every factual claim, decision, action, owner and due date needs evidence from the transcript.',
     '- RAW is the immutable record of what ASR produced. AI-CORRECTED is a proposed interpretation that can be more plausible in context (for example homophone, name, terminology or filler fixes). Do not always prefer RAW over AI-CORRECTED in a conflict, and do not treat a correction as automatically true.',
@@ -226,6 +225,7 @@ export function mergeMinutesDraftParts(drafts, meetingTitle = '') {
       3,
     ),
   }
+  const hasChapters = chapters.some(chapter => listOf(chapter.summary).length > 0)
   return {
     title: meetingTitle || first?.title || '',
     overview,
@@ -235,7 +235,9 @@ export function mergeMinutesDraftParts(drafts, meetingTitle = '') {
       parts.map(draft => listOf(draft.metrics)),
       10,
     ),
-    summary: parts.flatMap(draft => listOf(draft.summary)),
+    // Older drafts may still return summary bullets; when themed chapters
+    // exist they already carry the detail and the recap is pure duplication.
+    summary: hasChapters ? [] : parts.flatMap(draft => listOf(draft.summary)),
     decisions: parts.flatMap(draft => listOf(draft.decisions)),
     actions: parts.flatMap(draft => listOf(draft.actions ?? draft.actionItems)),
     openQuestions: parts.flatMap(draft => listOf(draft.openQuestions ?? draft.open_questions)),

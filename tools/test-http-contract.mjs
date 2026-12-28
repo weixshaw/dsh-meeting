@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import {
+  CORS_ALLOW_METHODS,
   allowedOrigin,
   corsHeadersFor,
   decodeSegment,
@@ -24,6 +25,12 @@ assert.deepEqual(corsHeadersFor(origin('dsh-app://localhost')), {
   'access-control-allow-origin': 'dsh-app://localhost',
   vary: 'origin',
 })
+assert.ok(
+  CORS_ALLOW_METHODS.split(',').includes('PATCH'),
+  'saving the meeting info editor is allowed through a browser preflight',
+)
+for (const method of ['GET', 'POST', 'PATCH', 'OPTIONS'])
+  assert.ok(CORS_ALLOW_METHODS.split(',').includes(method), `preflight allows ${method}`)
 
 assert.equal(decodeSegment('a%20b'), 'a b')
 assert.equal(decodeSegment('%E4%BC%9A%E8%AE%AE'), '会议')

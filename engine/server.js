@@ -21,7 +21,16 @@ import { segmentationAvailable } from './lib/recut.js'
 import { loadOrt, ortInstalled, recutSupported } from './lib/ort-runtime.js'
 import { DRAIN_TIMEOUT_MS, pcm16ToFloat } from './capture.js'
 import { parseTrackQuery } from './lib/tracks.js'
-import { allowedOrigin, bearerToken, corsHeadersFor, flattenRoutes, matchPattern, sameToken, sendJson } from './http.js'
+import {
+  CORS_ALLOW_METHODS,
+  allowedOrigin,
+  bearerToken,
+  corsHeadersFor,
+  flattenRoutes,
+  matchPattern,
+  sameToken,
+  sendJson,
+} from './http.js'
 import { createRuntime } from './runtime.js'
 import { killStaleSidecars } from './sidecars.js'
 import { statusRoutes } from './routes/status.js'
@@ -149,7 +158,7 @@ function handleRequest(req, res) {
     res.writeHead(204, {
       ...corsHeadersFor(req),
       'access-control-allow-headers': 'content-type, authorization',
-      'access-control-allow-methods': 'GET,POST,OPTIONS',
+      'access-control-allow-methods': CORS_ALLOW_METHODS,
     })
     return res.end()
   }

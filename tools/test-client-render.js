@@ -134,7 +134,7 @@ const originalId = '20261210-130000'
 const recutId = `${originalId}/recut`
 const wideId = '20261209-090000'
 const wideMinutes =
-  '# 分栏测试\n\n## 速览\n\n一句话总结。〔资料编号〕\n\n## 章节\n\n### 00:00 开场\n\n- 开场白。\n\n## 关键指标\n\n| 指标 | 数值 | 依据 |\n| --- | --- | --- |\n| 预算 | 100 万 〔待核实：单位〕 | 00:02 |\n\n## 待确认\n\n- 待定。〔Needs review: Date〕\n\n依据见[这里是引用](#s0002)。\n'
+  '# 分栏测试\n\n## [速览](#s0001)\n\n一句话总结。〔资料编号〕\n\n## [会议要点](#s0002)\n\n### [00:00 开场](#s0002)\n\n- 开场白。\n\n## 关键指标\n\n| 指标 | 数值 | 依据 |\n| --- | --- | --- |\n| 预算 | 100 万 〔待核实：单位〕 | 00:02 |\n\n## 待确认\n\n- 待定。〔Needs review: Date〕\n\n依据见[这里是引用](#s0002)。\n'
 const meetingList = [
   {
     id: originalId,

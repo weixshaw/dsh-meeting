@@ -77,6 +77,13 @@ export function sendJson(req, res, code, body) {
   res.end(JSON.stringify(body))
 }
 
+/**
+ * Methods the browser page may use cross-origin. PATCH saves the metadata
+ * editor (title, project, tags, notes); without it the preflight fails before
+ * the route is reached and the page reports an unknown error.
+ */
+export const CORS_ALLOW_METHODS = 'GET,POST,PATCH,OPTIONS'
+
 /** The largest request body the engine reads; the host posts caption batches, never more. */
 export const MAX_BODY_BYTES = 1024 * 1024
 
