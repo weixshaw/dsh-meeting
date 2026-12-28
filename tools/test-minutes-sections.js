@@ -159,7 +159,7 @@ assert.ok(md.includes('## 速览'), 'the overview heads the minutes')
 assert.ok(md.includes('这是一场面向投资人的线上一对多路演。'), 'type and participants are stated')
 assert.ok(md.includes('### 核心结论') && md.includes('### 下一步'), 'takeaways and next steps are small headings')
 assert.ok(!md.includes('## 概要'), 'the old brief paragraph gives way to the overview')
-assert.ok(md.includes('## 章节'), 'chapters follow')
+assert.ok(md.includes('## 会议要点'), 'chapters follow')
 assert.ok(md.includes('### 01:05 项目与租户'), 'a chapter heading carries the time of its first evidence and its title')
 assert.ok(md.includes('### 06:40 估值与发行'), 'the second chapter starts at its own first evidence')
 assert.ok(
@@ -171,8 +171,8 @@ assert.ok(md.includes('| 估值单价 | 3700 元/㎡ |'), 'a metric shows its sc
 assert.ok(md.includes('| 发行规模 | 十点二六亿 |'), 'a metric without a display spelling shows the verbatim value')
 assert.ok(md.includes('| 出租率 | 100% |'), 'a flagged metric still renders, with its annotation in the evidence cell')
 assert.ok(
-  md.indexOf('## 速览') < md.indexOf('## 章节') &&
-    md.indexOf('## 章节') < md.indexOf('## 问答') &&
+  md.indexOf('## 速览') < md.indexOf('## 会议要点') &&
+    md.indexOf('## 会议要点') < md.indexOf('## 问答') &&
     md.indexOf('## 问答') < md.indexOf('## 关键指标') &&
     md.indexOf('## 关键指标') < md.indexOf('## 摘要'),
   'sections keep their order',

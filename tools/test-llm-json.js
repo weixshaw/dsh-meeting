@@ -1,6 +1,6 @@
 /** The loose JSON reader for long structured replies (minutes, classification). */
 import assert from 'node:assert/strict'
-import { parseJsonReply } from '../host/llm.js'
+import { parseJsonReply, parseJsonReplyDetailed } from '../host/llm.js'
 
 assert.deepEqual(parseJsonReply('{"a": 1}'), { a: 1 })
 assert.deepEqual(parseJsonReply('{"a": 1,}'), { a: 1 }, 'trailing commas are forgiven')
@@ -40,5 +40,16 @@ assert.deepEqual(
   'literal newlines inside a string are repaired',
 )
 assert.equal(parseJsonReply('{"a": ]broken'), undefined, 'hopeless input still returns undefined')
+
+// Minutes drafts must distinguish a complete-but-malformed reply from a response
+// cut off at the token limit. The latter is salvaged for tolerant consumers but
+// is marked incomplete so it cannot be saved as if it were the whole minutes.
+assert.deepEqual(parseJsonReplyDetailed('{"a": 1}'), { value: { a: 1 }, complete: true })
+const cutDraft = parseJsonReplyDetailed('{"title":"t","summary":[{"text":"one"},{"text":"cut')
+assert.deepEqual(cutDraft.value, { title: 't', summary: [{ text: 'one' }] })
+assert.equal(cutDraft.complete, false, 'a draft cut at token limit is not complete')
+const malformedComplete = parseJsonReplyDetailed('{"a":"bad " quote","b":2}')
+assert.equal(malformedComplete.complete, true, 'a complete malformed reply is repairable')
+assert.deepEqual(malformedComplete.value, { a: 'bad " quote', b: 2 })
 
 console.log('llm json: all checks passed')

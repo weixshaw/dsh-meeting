@@ -65,7 +65,8 @@ const atomicWrite = (path, text) => {
 /** The generator only produces candidates. Structure and citations are checked here. */
 const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle, chunk = null }) =>
   [
-    'You write structured meeting minutes from a transcript.',
+    'You write complete, detailed meeting minutes from a transcript.',
+    "These are the reader's main record of what was said, not a short executive brief. Cover every substantive topic from start to finish and never stop early.",
     'Transcript lines normally look like: [s0001 00:12] 说话人1: text. Speaker numbers are consistent across the whole meeting.',
     'When an AI-corrected subtitle exists, the same caption is shown under one id as:',
     '  RAW: <what speech recognition recorded>',
@@ -75,7 +76,7 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, m
     ...(chunk
       ? [
           `This transcript is part ${chunk.index + 1} of ${chunk.total} of a longer meeting. Summarize ONLY this part; evidence and quotes must come from this part.`,
-          'For this part, these limits override the general counts below: 1–3 overview takeaways, 0–2 nextSteps, 1–3 chapters, at most 4 metrics. Later parts omit overview.type and overview.participants; only the first part supplies them.',
+          'For this part: 0–2 optional overview takeaways, 0–2 nextSteps, 1–4 chapters, at most 4 metrics. Each chapter must be detailed: usually 4–10 distinct claims according to how much this part covers. Include every real Q&A exchange in this part without shortening answers; leave qa empty only when this part has no questions. Later parts omit overview.type and overview.participants; only the first part supplies them.',
           'Do not repeat or invent content from other parts. The program merges all parts into the final minutes.',
         ]
       : []),
@@ -101,10 +102,10 @@ const minutesDraftPrompt = ({ lines, lengthMinutes, languageName, extraPrompt, m
     'EVIDENCE = { "id": "s0001", "quote": "an exact contiguous substring of the RAW text", "correctedQuote": "exact substring of that caption AI-CORRECTED text when a correction exists" }',
     'Rules for the JSON:',
     '- overview is the postcard: "type" names the kind of meeting (roadshow, review, interview, weekly, negotiation ...), "participants" says who took part, "takeaways" are 3–5 one-sentence conclusions, "nextSteps" are 0–3 things that happen next. Every item needs evidence.',
-    '- chapters divide the meeting in time order into 3–8 chapters by topic; each chapter title is a short noun phrase, each chapter has 1–3 summary claims with evidence from that part of the transcript.',
-    '- qa lists only real question-and-answer exchanges from the transcript: "question" restates a question someone asked, "answer" restates the answer given; both need evidence. Leave it empty when nobody asked anything.',
+    '- chapters are the main 会议要点 (meeting notes) section and must be comprehensive. Divide the meeting in time order into 3–8 chapters by topic. Each chapter title is a short topic noun phrase. Fill each chapter with as many distinct summary claims as the material requires (typically 3–10; never cap at one or two when more substantive points exist). Put concrete timelines, dates, numbers, calculations, causal chains, conditions, comparisons, examples and caveats in specific bullets rather than compressing them into a generic sentence. When one point has several consequential subpoints, express each as its own claim in order. Do not omit a substantive topic because it is late in the transcript.',
+    '- qa is a required complete record of the actual question-and-answer exchanges in the transcript, not an optional sample. Include every distinct Q&A exchange in order; do not skip detailed questions. For each, "question" must be a clear self-contained restatement of the question asked and "answer" must fully restate the speaker\'s answer: preserve their reasoning, examples, numbers, conditions and conclusions. Never shorten a detailed answer to a one-line summary when it contains substantive detail. Both need evidence. Leave qa empty only when nobody asked a question.',
     '- metrics are the key figures a reader would look up: amounts, percentages, prices, areas, dates, durations. "value" must be copied exactly from a quote in its own evidence, unit as said; "display" rewrites that same figure with digits and a symbol unit, never a different number. Use at most 10, the most important ones.',
-    '- summary is the detailed point-by-point record of the meeting, in order, one assertion per claim.',
+    '- summary is a short optional chronological recap, not a replacement for the detailed chapters. Do not duplicate the chapter bullets here; it is fine to leave it empty when chapters cover the detail.',
     '- Brief topics are optional; use as many short topic claims as the meeting needs, without padding.',
     '- Every factual claim, decision, action, owner and due date needs evidence from the transcript.',
     '- RAW is the immutable record of what ASR produced. AI-CORRECTED is a proposed interpretation that can be more plausible in context (for example homophone, name, terminology or filler fixes). Do not always prefer RAW over AI-CORRECTED in a conflict, and do not treat a correction as automatically true.',
@@ -276,7 +277,7 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
 
   /** JSON call with the minutes budget; `null` means no parsable reply. */
   const llmJson = (prompt, preferred, effort = 'auto', label = 'minutes', timeoutMs = MINUTES_TIMEOUT_MS) =>
-    llm.askJson(prompt, preferred, { effort, timeoutMs, label })
+    llm.askJson(prompt, preferred, { effort, timeoutMs, label, requireCompleteJson: true })
 
   /** Per meeting: attempts, backoff timestamp and whether minutes exist. */
   const minutesState = new Map()
@@ -299,8 +300,8 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     return record
   }
 
-  const MINUTES_CHUNK_CHARS = Math.max(200, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CHARS) || 10000)
-  const MINUTES_CHUNK_CAPTIONS = Math.max(10, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CAPTIONS) || 160)
+  const MINUTES_CHUNK_CHARS = Math.max(200, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CHARS) || 7000)
+  const MINUTES_CHUNK_CAPTIONS = Math.max(10, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CAPTIONS) || 120)
   const MINUTES_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.DSH_MEETING_MINUTES_CONCURRENCY) || 2))
   const MINUTES_VERIFY_BATCH = 24
 
@@ -363,13 +364,24 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
   }
 
   const draftWithRetry = async (prompt, settings, where = '') => {
-    let draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
-    // A long structured reply sometimes comes back unreadable; one more try
-    // with the same model saves the reader a dead button.
+    let lastError = null
+    const ask = async () => {
+      try {
+        return await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+      } catch (error) {
+        lastError = error
+        log(`minutes draft${where ? ` for ${where}` : ''} failed: ${error.message}`)
+        return null
+      }
+    }
+    let draft = await ask()
+    // A long structured reply sometimes comes back unreadable or times out;
+    // one more try with the same chunk saves the reader a dead button.
     if (!draft) {
       log(`minutes: the first draft${where ? ` for ${where}` : ''} was unreadable; asking once more`)
-      draft = await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+      draft = await ask()
     }
+    if (!draft && lastError) throw lastError
     return draft
   }
 

@@ -25,7 +25,8 @@ const openIterator = source => {
  * make a long structured reply fail: trailing commas, and a reply cut off
  * before its closing braces. Returns undefined when nothing parses.
  */
-export function parseJsonReply(text) {
+/** Parse a reply and also report whether the input ended as a complete JSON object. */
+export function parseJsonReplyDetailed(text) {
   const attempt = value => {
     try {
       const parsed = JSON.parse(value)
@@ -35,10 +36,21 @@ export function parseJsonReply(text) {
     }
   }
   const direct = attempt(text)
-  if (direct !== undefined) return direct
+  if (direct !== undefined) return { value: direct, complete: true }
   const noTrailingCommas = text.replace(/,\s*([}\]])/g, '$1')
   const fixed = attempt(noTrailingCommas)
-  if (fixed !== undefined) return fixed
+  if (fixed !== undefined) return { value: fixed, complete: true }
+  const trimmed = text.trim()
+  // A complete reply may need syntax repair (literal newlines or unescaped quotes).
+  // A truly truncated reply could be closed by repair too; the missing final brace
+  // is what distinguishes the two, because a draft cut at the token limit must
+  // never be accepted as a complete set of minutes.
+  if (trimmed.endsWith('}')) {
+    try {
+      const repaired = attempt(jsonrepair(text))
+      if (repaired !== undefined) return { value: repaired, complete: true }
+    } catch {}
+  }
   // Truncated: drop the unfinished trailing member, then close what is open.
   // The cut goes back to the last comma outside a string, so the member before
   // it survives whole; only when there is no comma does the last colon do, which
@@ -75,16 +87,21 @@ export function parseJsonReply(text) {
       else if (char === '}' || char === ']') closers.pop()
     }
     const closed = attempt(`${body}${closers.reverse().join('')}`)
-    if (closed !== undefined) return closed
+    if (closed !== undefined) return { value: closed, complete: false }
   }
   // Models sometimes emit literal newlines, unescaped quotes in reasons, or an
   // invalid escape inside an otherwise complete verdict. Repair those without
   // changing the fields; malformed JSON should not lose an entire verification.
   try {
     const repaired = attempt(jsonrepair(text))
-    if (repaired !== undefined) return repaired
+    if (repaired !== undefined) return { value: repaired, complete: false }
   } catch {}
-  return undefined
+  return { value: undefined, complete: false }
+}
+
+/** Backwards-compatible value-only reader used by non-critical JSON consumers. */
+export function parseJsonReply(text) {
+  return parseJsonReplyDetailed(text).value
 }
 
 export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
@@ -293,20 +310,27 @@ export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
       )
     }
     if (!json) return out.trim() || null
-    const start = out.indexOf('{')
-    const end = out.lastIndexOf('}')
+    const trimmed = out
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim()
+    const start = trimmed.indexOf('{')
+    const end = trimmed.lastIndexOf('}')
     if (start < 0 || end <= start) {
-      log(`translate: unparsable reply: ${out.slice(0, 160)}`)
+      log(`translate: unparsable reply: ${trimmed.slice(0, 160)}`)
       return null
     }
-    const parsed = parseJsonReply(out.slice(start, end + 1))
-    if (parsed === undefined) {
+    const candidate = trimmed.slice(start, end + 1)
+    const result = parseJsonReplyDetailed(candidate)
+    const complete = trimmed.startsWith('{') && trimmed.endsWith('}') && result.complete
+    if (result.value === undefined || (options.requireCompleteJson === true && !complete)) {
       log(
-        `llm${label ? ` ${label}` : ''}: unparsable JSON reply (${out.length} chars); tail: ${JSON.stringify(out.slice(-160))}`,
+        `llm${label ? ` ${label}` : ''}: ${result.value === undefined ? 'unparsable' : 'truncated'} JSON reply (${out.length} chars); tail: ${JSON.stringify(out.slice(-160))}`,
       )
       return null
     }
-    return parsed
+    return result.value
   }
 
   /** One call whose reply must be a JSON object; `null` when it cannot be read. */
