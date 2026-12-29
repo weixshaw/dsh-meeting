@@ -101,12 +101,22 @@ try {
     freshState.remoteMeeting === true,
     `remoteMeeting=${freshState.remoteMeeting}`,
   )
-  // The sandbox ships no helper, so the engine that now starts one on macOS reports it missing.
-  check(
-    'the state exposes the remote-audio readiness object',
-    freshState.remoteAudio?.status === 'unavailable' && freshState.remoteAudio?.reason === 'helper-missing',
-    `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
-  )
+  // The sandbox ships no helper. On macOS the engine starts remote audio when
+  // it is enabled and reports the missing helper; elsewhere remote capture is
+  // unsupported and stays off.
+  if (process.platform === 'darwin') {
+    check(
+      'the state reports the missing remote-audio helper on macOS',
+      freshState.remoteAudio?.status === 'unavailable' && freshState.remoteAudio?.reason === 'helper-missing',
+      `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
+    )
+  } else {
+    check(
+      'remote audio stays off where the helper is not supported',
+      freshState.remoteAudio?.status === 'off',
+      `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
+    )
+  }
   // Without --no-auto-models a startup fetch would write model files into the
   // same directory the TTL checks below mutate and race them.
   check(
