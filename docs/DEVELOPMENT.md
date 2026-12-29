@@ -4,7 +4,7 @@
 
 - Node.js 24 (the DSH runtime ships a compatible Node).
 - pnpm 11.28.5, pinned by `packageManager` and `pnpm-lock.yaml`.
-- The quality workflow runs on macOS: the engine, the Swift sidecars and the downloaded ONNX Runtime are macOS-only in this fork, and the model-bound checks that exercise the re-cut or speaker separation need the Apple Silicon runtime. The native bundles are built by the dedicated macOS workflow.
+- The model-free quality gate (`.github/workflows/quality.yml`) runs on hosted Linux: its checks are architecture-neutral. The same `pnpm check` runs on a hosted macOS runner nightly and on demand (`.github/workflows/macos-quality.yml`), so macOS coverage stays while a starved hosted macOS queue cannot block a pull request. The engine, the Swift sidecars and the downloaded ONNX Runtime are macOS-only at runtime in this fork, and the model-bound checks that exercise the re-cut or speaker separation need the Apple Silicon runtime. The native bundles are built by the dedicated macOS workflow.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -24,7 +24,7 @@ node tools/run-tests.mjs --models /path/to/models
 node tools/run-tests.mjs --only contracts
 ```
 
-Checks needing models declare `needs: ['models']`. Rehearsal scripts are intentionally outside the asserting runner: `tools/test-diarize.js` prints what a model heard from a recording and a model directory, and `tools/test-refine.js` rehearses the second-pass refinement against a running HTTP engine without writing anything (`ASR_BASE_URL=http://127.0.0.1:8000 node tools/test-refine.js <meeting-dir> [prompt]`; `ASR_MODEL` and `ASR_TIMEOUT_MS` are optional).
+Checks needing models declare `needs: ['models']`. Tests that spawn the engine pass `--no-auto-models` (or set `DSH_MEETING_NO_AUTO_MODELS=1`) so the startup model download never writes into a throwaway models directory. Rehearsal scripts are intentionally outside the asserting runner: `tools/test-diarize.js` prints what a model heard from a recording and a model directory, and `tools/test-refine.js` rehearses the second-pass refinement against a running HTTP engine without writing anything (`ASR_BASE_URL=http://127.0.0.1:8000 node tools/test-refine.js <meeting-dir> [prompt]`; `ASR_MODEL` and `ASR_TIMEOUT_MS` are optional).
 
 Test locations/roles:
 
@@ -48,6 +48,8 @@ Test locations/roles:
 | `tools/test-system-audio-state.mjs` | sidecar-owned remote-audio handshake, token revocation and helper readiness states |
 | `tools/test-macos-platform.mjs` | sidecar paths, macOS version gates, manifest protocol check and the Apple Silicon re-cut gate |
 | `tools/test-ort-runtime.mjs` | downloaded ONNX Runtime location and completeness check |
+| `tools/test-capability-cache.mjs` | `/state` capability probe cache: TTL reuse, expiry and explicit invalidation |
+| `tools/test-workflows.mjs` | workflow guardrails: Linux pull-request gate, scheduled macOS coverage and standard hosted runners only |
 | `tools/test-client-modules.mjs` | browser-free i18n, formatting, speaker-key and HTTP-boundary contracts |
 | `tools/test-client-bundle.mjs` | checked-in `client.js` equals a fresh build from `src/client.js` |
 | `tools/test-client.cjs`, `tools/test-client-render.js` | loader/wiring and offline rendered page regression |

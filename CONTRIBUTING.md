@@ -14,7 +14,7 @@ pnpm build:client
 pnpm check
 ```
 
-- `pnpm check` runs ESLint, Prettier and the model-free test suite. The workflow runs on macOS, the only platform this fork supports.
+- `pnpm check` runs ESLint, Prettier and the model-free test suite. The pull-request gate runs on hosted Linux; `.github/workflows/macos-quality.yml` runs the same check on a hosted macOS runner nightly and on demand, so a starved hosted macOS queue cannot block a change.
 - `pnpm test` may load local models when `models/` exists. Use `pnpm test:offline` when you want no model or native fixture dependency.
 - Change files under `src/client/`, then run `pnpm build:client`. The root `client.js` is generated and must not be edited by hand. `tools/test-client-bundle.mjs` rejects a stale bundle.
 

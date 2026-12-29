@@ -64,6 +64,10 @@ if (!TOKEN) {
   console.error('meeting-engine: --token or DSH_MEETING_TOKEN is required')
   process.exit(2)
 }
+// Automatic model download is a convenience for real installs. A test or any
+// other throwaway --models directory opts out, otherwise the background fetch
+// drops files into it while the test is mutating the same directory.
+const AUTO_MODELS = args['no-auto-models'] !== 'true' && process.env.DSH_MEETING_NO_AUTO_MODELS !== '1'
 
 /**
  * Where the engine keeps its own files rather than meeting data: settings.json and
@@ -323,7 +327,7 @@ async function ensureModels() {
     console.error('[engine] model download failed:', error.message)
   }
 }
-void ensureModels()
+if (AUTO_MODELS) void ensureModels()
 
 server.listen(PORT, ENGINE_HOST, () => {
   console.log(
@@ -388,6 +392,10 @@ async function shutdown() {
  *   --language <code>       ASR language hint                    [default auto]
  *   --segment-seconds <n>   longest segment before a forced cut     [default 12]
  *   --host-modules <dir>    where ws / sherpa live when the plugin ships none
+ *   --no-auto-models        do not fetch missing models at startup (also
+ *                           DSH_MEETING_NO_AUTO_MODELS=1); tests that point
+ *                           --models at a throwaway directory pass this so a
+ *                           background download cannot race their files
  *
  * @param {string[]} list
  * @returns {Record<string, string>}

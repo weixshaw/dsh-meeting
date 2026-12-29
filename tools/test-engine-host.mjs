@@ -42,6 +42,9 @@ const waitForHealth = async () => {
 }
 
 const engineLog = []
+// The sandbox models directory is empty on purpose: the spawned engine must not
+// start downloading models into it while the test inspects the contract.
+process.env.DSH_MEETING_NO_AUTO_MODELS = '1'
 const engine = createEngineProcess({
   root: ROOT,
   enginePath: join(ROOT, 'engine', 'server.js'),

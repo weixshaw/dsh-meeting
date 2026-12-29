@@ -1,0 +1,36 @@
+name: quality (macOS)
+
+# The same model-free gate on a hosted macOS runner, keeping real macOS
+# coverage without making mergeability depend on the hosted macOS pool. That
+# pool is routinely starved: GitHub cancels a job not acquired within about
+# fifteen minutes before any step runs, which made every push and pull-request
+# run red through no fault of the code. This workflow therefore triggers on a
+# nightly schedule and on demand only; quality.yml on Ubuntu is the gate for
+# pushes and pull requests.
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
