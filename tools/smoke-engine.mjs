@@ -252,6 +252,28 @@ try {
     `status=${refineNothing.status} body=${refineNothing.body}`,
   )
 
+  // A pasted screenshot is base64 inside the JSON body: allow the image route's
+  // own 10 MB image budget instead of the 1 MB default request body cap.
+  const screenshot = Buffer.alloc(1.5 * 1024 * 1024, 7).toString('base64')
+  const imageUpload = await request('/notes/image', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: originalId, mime: 'image/png', data: `data:image/png;base64,${screenshot}` }),
+  })
+  const imageName = imageUpload.status === 200 ? JSON.parse(imageUpload.body).name : ''
+  check(
+    'a 1.5 MB pasted screenshot is accepted into notes-assets',
+    imageUpload.status === 200 && /^notes-assets\/[a-z0-9-]+\.png$/.test(imageName),
+    `status=${imageUpload.status} body=${imageUpload.body.slice(0, 120)}`,
+  )
+  check(
+    'the uploaded screenshot is readable back',
+    imageName &&
+      existsSync(join(originalDir, imageName)) &&
+      readFileSync(join(originalDir, imageName)).length === Math.floor((1.5 * 1024 * 1024) / 3) * 3 &&
+      (await request(`/notes/image?name=${encodeURIComponent(imageName)}&meeting=${originalId}`)).status === 200,
+  )
+
   // Deleting the original takes the nested re-cut with it.
   const removed = await request('/meetings/delete', {
     method: 'POST',

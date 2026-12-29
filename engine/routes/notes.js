@@ -12,6 +12,8 @@ export const NOTES_ASSETS = 'notes-assets'
 const IMAGE_EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+/** Base64 inflates an image by about a third, so the JSON body cap must cover the encoded form. */
+const MAX_IMAGE_BODY_BYTES = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 64 * 1024
 const ASSET_NAME = /^notes-assets\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,79})\.(png|jpg|jpeg|webp|gif)$/
 
 /** The meeting a request means: an explicit id, or the current one. */
@@ -87,26 +89,31 @@ export const noteRoutes = [
     method: 'POST',
     pattern: '/notes/image',
     handler: (ctx, req, res) => {
-      readJsonBody(req, res, payload => {
-        const dir = dirFor(ctx, payload.id)
-        if (!dir) return sendJson(req, res, 404, { error: 'no-such-meeting' })
-        const extension = IMAGE_EXTENSIONS[String(payload.mime ?? '').toLowerCase()]
-        if (!extension) return sendJson(req, res, 400, { error: 'unsupported-image' })
-        const raw = String(payload.data ?? '').replace(/^data:[^;]+;base64,/, '')
-        let bytes
-        try {
-          bytes = Buffer.from(raw, 'base64')
-        } catch {
-          bytes = null
-        }
-        if (!bytes || bytes.length === 0) return sendJson(req, res, 400, { error: 'empty-image' })
-        if (bytes.length > MAX_IMAGE_BYTES) return sendJson(req, res, 413, { error: 'image-too-large' })
-        const folder = join(dir, NOTES_ASSETS)
-        mkdirSync(folder, { recursive: true })
-        const file = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e8).toString(36)}.${extension}`
-        writeFileSync(join(folder, file), bytes)
-        return sendJson(req, res, 200, { ok: true, name: `${NOTES_ASSETS}/${file}` })
-      })
+      readJsonBody(
+        req,
+        res,
+        payload => {
+          const dir = dirFor(ctx, payload.id)
+          if (!dir) return sendJson(req, res, 404, { error: 'no-such-meeting' })
+          const extension = IMAGE_EXTENSIONS[String(payload.mime ?? '').toLowerCase()]
+          if (!extension) return sendJson(req, res, 400, { error: 'unsupported-image' })
+          const raw = String(payload.data ?? '').replace(/^data:[^;]+;base64,/, '')
+          let bytes
+          try {
+            bytes = Buffer.from(raw, 'base64')
+          } catch {
+            bytes = null
+          }
+          if (!bytes || bytes.length === 0) return sendJson(req, res, 400, { error: 'empty-image' })
+          if (bytes.length > MAX_IMAGE_BYTES) return sendJson(req, res, 413, { error: 'image-too-large' })
+          const folder = join(dir, NOTES_ASSETS)
+          mkdirSync(folder, { recursive: true })
+          const file = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e8).toString(36)}.${extension}`
+          writeFileSync(join(folder, file), bytes)
+          return sendJson(req, res, 200, { ok: true, name: `${NOTES_ASSETS}/${file}` })
+        },
+        MAX_IMAGE_BODY_BYTES,
+      )
     },
   },
   {
