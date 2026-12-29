@@ -91,6 +91,7 @@ let restartCalls = 0
 let current = null
 
 process.env.DSH_MEETING_DATA = data
+process.env.DSH_MEETING_NO_AUTO_MODELS = '1'
 const engine = createEngineProcess({
   root: ROOT,
   enginePath: join(ROOT, 'engine', 'server.js'),

@@ -35,6 +35,11 @@ const child = spawn(
     sandbox,
     '--root',
     sandbox,
+    '--data',
+    sandbox,
+    '--cache',
+    sandbox,
+    '--no-auto-models',
     '--port',
     String(PORT),
     '--token',
@@ -96,11 +101,28 @@ try {
     freshState.remoteMeeting === true,
     `remoteMeeting=${freshState.remoteMeeting}`,
   )
-  // The sandbox ships no helper, so the engine that now starts one on macOS reports it missing.
+  // The sandbox ships no helper. On macOS the engine starts remote audio when
+  // it is enabled and reports the missing helper; elsewhere remote capture is
+  // unsupported and stays off.
+  if (process.platform === 'darwin') {
+    check(
+      'the state reports the missing remote-audio helper on macOS',
+      freshState.remoteAudio?.status === 'unavailable' && freshState.remoteAudio?.reason === 'helper-missing',
+      `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
+    )
+  } else {
+    check(
+      'remote audio stays off where the helper is not supported',
+      freshState.remoteAudio?.status === 'off',
+      `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
+    )
+  }
+  // Without --no-auto-models a startup fetch would write model files into the
+  // same directory the TTL checks below mutate and race them.
   check(
-    'the state exposes the remote-audio readiness object',
-    freshState.remoteAudio?.status === 'unavailable' && freshState.remoteAudio?.reason === 'helper-missing',
-    `remoteAudio=${JSON.stringify(freshState.remoteAudio)}`,
+    'the engine does not download models in the smoke sandbox',
+    freshState.download === null && !engineLog.includes('downloading missing models'),
+    `download=${JSON.stringify(freshState.download)}`,
   )
 
   // ——— a re-cut is one child directory, not a second history entry ———
@@ -450,6 +472,7 @@ try {
   check('a model that vanishes is not reported within the TTL', (await stateOf()).models.core === true)
   await sleep(CAPABILITY_TTL_MS + 250)
   check('and is reported gone once the TTL has passed', (await stateOf()).models.core === false)
+  check('nothing recreates the removed model file', !existsSync(senseModel) && !existsSync(`${senseModel}.part`))
 } finally {
   child.kill()
   await new Promise(resolve => child.on('exit', resolve))

@@ -84,6 +84,8 @@ const TESTS = [
   { name: 'system-audio-state', file: 'test-system-audio-state.mjs' },
   { name: 'stale-sidecars', file: 'test-stale-sidecars.mjs' },
   { name: 'ort-runtime', file: 'test-ort-runtime.mjs' },
+  { name: 'capability-cache', file: 'test-capability-cache.mjs' },
+  { name: 'workflows', file: 'test-workflows.mjs' },
   { name: 'macos-platform', file: 'test-macos-platform.mjs' },
   { name: 'pack-modes', file: 'test-pack-modes.mjs' },
   { name: 'minutes-target', file: 'test-minutes-target.js' },

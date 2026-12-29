@@ -180,6 +180,7 @@ const engine = spawn(
     String(port),
     '--token',
     TEST_TOKEN,
+    '--no-auto-models',
   ],
   { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
 )
