@@ -2,15 +2,17 @@ name: quality
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
-# One run per commit: a branch pushed beside main (or a PR opened for the same
-# head) shares the group, and the newer run cancels the earlier duplicate.
+# One run per pull request or branch: a newer push cancels the run for the
+# superseded head, and feature branches are checked through pull_request only,
+# so a commit never carries a cancelled duplicate check beside its real one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:

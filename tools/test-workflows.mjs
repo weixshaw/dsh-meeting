@@ -73,8 +73,18 @@ const timeoutOf = lines => {
 const quality = read('quality.yml')
 const qualityTriggers = triggerBlock(quality)
 assert.match(qualityTriggers, /^ {2}push:/m, 'quality runs on push')
+assert.match(
+  qualityTriggers,
+  /^ {2}push:\n {4}branches:\s*\[main\]$/m,
+  'pushes to feature branches are checked through pull_request only, not twice',
+)
 assert.match(qualityTriggers, /^ {2}pull_request:/m, 'quality runs on pull requests')
 assert.match(quality, /^\s+cancel-in-progress: true$/m, 'quality cancels superseded runs')
+assert.match(
+  quality,
+  /group: .*github\.event\.pull_request\.number \|\| github\.ref/,
+  'the concurrency group follows the PR or branch, not the head SHA',
+)
 const qualityJobs = jobsOf(quality)
 assert.deepEqual([...qualityJobs.keys()], ['check'], 'quality has one gate job')
 const qualityLines = qualityJobs.get('check')
