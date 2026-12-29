@@ -21,6 +21,7 @@ import { registerTools } from './host/tools.js'
 import { createTranslateLoop } from './host/translate-loop.js'
 import { resolveMeetingPaths } from './lib/paths.js'
 import { migrateLegacyData } from './host/data-migration.js'
+import { prepareMeetingsRoot } from './host/meetings-location.js'
 
 export const name = 'dsh-meeting-plugin'
 export const inject = ['tools', 'llm', 'webServer']
@@ -68,11 +69,23 @@ export function apply(ctx) {
     }
   }
   const resolved = resolveMeetingPaths()
+  // Build the logger from the state directory once per apply; its directory has
+  // to exist before the first line is written.
+  const logging = createLogging({ logDir: resolved.logs })
+  mkdirSync(resolved.dataRoot, { recursive: true })
+  mkdirSync(resolved.cacheRoot, { recursive: true })
+  // The whole meeting library can live in a notes vault; resolve (and move)
+  // that root before the engine is launched with it.
+  const meetingsLocation = prepareMeetingsRoot({
+    dataRoot: resolved.dataRoot,
+    defaultRoot: resolved.meetings,
+    log: logging.log,
+  })
   const paths = {
     root: ROOT,
     enginePath: join(ROOT, 'engine', 'server.js'),
     models: resolved.models,
-    meetings: resolved.meetings,
+    meetings: meetingsLocation.root,
     // User data, re-downloadable cache and disposable logs never live inside
     // the plugin directory: the next install replaces that directory.
     dataRoot: resolved.dataRoot,
@@ -81,11 +94,6 @@ export function apply(ctx) {
     overlay: sidecars.overlay,
     systemAudio,
   }
-  // Build the logger from the state directory once per apply; its directory has
-  // to exist before the first line is written.
-  const logging = createLogging({ logDir: resolved.logs })
-  mkdirSync(paths.dataRoot, { recursive: true })
-  mkdirSync(paths.cacheRoot, { recursive: true })
   // Copy before creating the destination directories: a pre-created empty
   // meetings/ directory must not hide the legacy one from the migration.
   migrateLegacyData({ root: ROOT, paths, legacyDataRoot: resolved.dataRoot, log: logging.log })

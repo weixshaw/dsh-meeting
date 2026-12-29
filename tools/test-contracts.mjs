@@ -93,6 +93,7 @@ assert.deepEqual(Object.keys(DEFAULT_SETTINGS), [
   'asrTimeoutSeconds',
   'autoDiarize',
   'minutesDir',
+  'meetingsDir',
   'autoClassify',
 ])
 assert.equal(Object.isFrozen(DEFAULT_SETTINGS), true)

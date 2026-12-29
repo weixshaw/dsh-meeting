@@ -4809,11 +4809,11 @@ window.__ModuleLoader__.load({
       targets,
       onToggleTarget,
     }) {
-      const pickFolder = async () => {
+      const pickFolder = async key => {
         const picker = hostCtx && hostCtx.uiWorkspace && hostCtx.uiWorkspace.pickDirectory
         if (typeof picker !== 'function') return
         const picked = await picker.call(hostCtx.uiWorkspace)
-        if (typeof picked === 'string' && picked) void onPatch({ minutesDir: picked })
+        if (typeof picked === 'string' && picked) void onPatch({ [key]: picked })
       }
       return h(
         React.Fragment,
@@ -4887,6 +4887,36 @@ window.__ModuleLoader__.load({
         ),
         section(t('folderSection')),
         settingRow(
+          t('meetingsDirLabel'),
+          h(
+            'div',
+            { style: { display: 'flex', gap: space.xs, alignItems: 'center', flex: 1, minWidth: 0 } },
+            h('input', {
+              type: 'text',
+              defaultValue: settings.meetingsDir || '',
+              placeholder: t('meetingsDirPlaceholder'),
+              'aria-label': t('meetingsDirLabel'),
+              spellCheck: false,
+              onBlur: event => {
+                const value = event.target.value.trim()
+                if (value !== (settings.meetingsDir || '')) void onPatch({ meetingsDir: value })
+              },
+              style: { ...field(), flex: 1, minWidth: 0 },
+            }),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                style: btnSecondary(),
+                onClick: () => void pickFolder('meetingsDir'),
+              },
+              t('pickDirectory'),
+            ),
+          ),
+        ),
+        h('div', { style: hint() }, t('meetingsDirHint')),
+        settingRow(
           t('minutesDirLabel'),
           h(
             'div',
@@ -4905,7 +4935,12 @@ window.__ModuleLoader__.load({
             }),
             h(
               'button',
-              { type: 'button', className: 'dshm-btn', style: btnSecondary(), onClick: () => void pickFolder() },
+              {
+                type: 'button',
+                className: 'dshm-btn',
+                style: btnSecondary(),
+                onClick: () => void pickFolder('minutesDir'),
+              },
               t('pickDirectory'),
             ),
           ),

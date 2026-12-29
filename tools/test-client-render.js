@@ -111,6 +111,7 @@ const settingsPayload = {
   minutesModel: 'auto',
   minutesEffort: 'auto',
   minutesLanguage: 'auto',
+  meetingsDir: '',
   autoMinutes: false,
   refine: false,
   refineMaxMinutes: 30,
@@ -1407,6 +1408,16 @@ try {
   tree = render()
   await settle()
   tree = render()
+
+  // The meeting library folder is chosen next to the exported minutes folder.
+  const dataDirField = controls(tree, node => node.props?.placeholder === 'meetingsDirPlaceholder')[0]
+  assert.ok(dataDirField, 'the meeting data folder field is on the general page')
+  dataDirField.props.onBlur({ target: { value: '/Users/me/Vault/会议数据' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  tree = render()
+  await settle()
+  tree = render()
+  assert.equal(settingsPayload.meetingsDir, '/Users/me/Vault/会议数据', 'the meeting data folder is saved on blur')
 
   // Picking a remote model in Settings sets its engine and model together.
   settingsRecognition(tree).props.onChange({ target: { value: 'remote:qwen3-asr' } })

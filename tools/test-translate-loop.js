@@ -296,9 +296,11 @@ writeFileSync(
 writeFileSync(join(hostDir, 'index.js'), patched)
 // The entry point is the only file imported, but it now wires the modules in host/,
 // so the throwaway host needs that tree as well - and lib/, the vocabulary the host
-// and the engine share.
+// and the engine share, plus the engine settings reader used to resolve the
+// meetings root.
 cpSync(join(ROOT, 'host'), join(hostDir, 'host'), { recursive: true })
 cpSync(join(ROOT, 'lib'), join(hostDir, 'lib'), { recursive: true })
+cpSync(join(ROOT, 'engine'), join(hostDir, 'engine'), { recursive: true })
 symlinkSync(join(ROOT, 'node_modules'), join(hostDir, 'node_modules'), 'junction')
 
 const poisoned = new Map()

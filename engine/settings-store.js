@@ -228,6 +228,7 @@ function normalizeValues(stored, platform = process.platform) {
     asrTimeoutSeconds: normalizeInteger(merged.asrTimeoutSeconds, defaults.asrTimeoutSeconds, 5, 600),
     autoDiarize: normalizeBoolean(merged.autoDiarize, defaults.autoDiarize),
     minutesDir: normalizeAbsoluteDir(merged.minutesDir, defaults.minutesDir),
+    meetingsDir: normalizeAbsoluteDir(merged.meetingsDir, defaults.meetingsDir),
     autoClassify: normalizeBoolean(merged.autoClassify, defaults.autoClassify),
   }
 }

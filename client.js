@@ -69,6 +69,7 @@
     asrTimeoutSeconds: 60,
     autoDiarize: true,
     minutesDir: '',
+    meetingsDir: '',
     autoClassify: true,
   })
 
@@ -699,7 +700,11 @@
       tabRecognitionAdvanced: '识别（高级）',
       downloadMissing: '下载缺失模型',
       meetingLanguageHint: '多语会议选「自动」逐句识别；单语会议锁定后更稳',
-      folderSection: '纪要目录',
+      folderSection: '数据与纪要目录',
+      meetingsDirLabel: '会议数据目录',
+      meetingsDirPlaceholder: '留空则使用 DSH 数据目录',
+      meetingsDirHint:
+        '录音、笔记与图片、转写和纪要都保存在这里；修改后需重启 DSH 生效，启动时会自动把已有会议迁到新目录',
       minutesDirLabel: '另存到',
       minutesDirPlaceholder: '留空则只保存在会议目录内',
       minutesDirHint: '填写后，纪要生成时自动另存为 Markdown，按项目分文件夹；已有会议可在会议库里「同步到纪要目录」',
@@ -1180,7 +1185,11 @@
       downloadMissing: 'Download missing model',
       meetingLanguageHint:
         '“Auto” detects per line for mixed-language meetings; locking one language is steadier for a single-language one',
-      folderSection: 'Minutes folder',
+      folderSection: 'Data and minutes folders',
+      meetingsDirLabel: 'Meeting data folder',
+      meetingsDirPlaceholder: 'empty uses the DSH data folder',
+      meetingsDirHint:
+        'Recordings, notes and images, transcripts and minutes live here. Takes effect after restarting DSH; existing meetings move to the new folder on startup',
       minutesDirLabel: 'Save copies to',
       minutesDirPlaceholder: 'empty keeps minutes inside the meeting folder',
       minutesDirHint:
@@ -1670,7 +1679,11 @@
       tabRecognitionAdvanced: '認識（上級）',
       downloadMissing: '不足モデルをダウンロード',
       meetingLanguageHint: '多言語の会議は「自動」で行ごとに判定、単一言語なら固定した方が安定します',
-      folderSection: '議事録フォルダ',
+      folderSection: 'データ・議事録フォルダ',
+      meetingsDirLabel: '会議データフォルダ',
+      meetingsDirPlaceholder: '空欄なら DSH のデータフォルダ',
+      meetingsDirHint:
+        '録音、メモと画像、文字起こし、議事録をここに保存します。変更は DSH の再起動後に有効になり、起動時に既存の会議を新しいフォルダへ自動で移します',
       minutesDirLabel: '保存先',
       minutesDirPlaceholder: '空欄なら会議フォルダ内のみ',
       minutesDirHint:
@@ -8593,11 +8606,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         targets,
         onToggleTarget,
       }) {
-        const pickFolder = async () => {
+        const pickFolder = async key => {
           const picker = hostCtx && hostCtx.uiWorkspace && hostCtx.uiWorkspace.pickDirectory
           if (typeof picker !== 'function') return
           const picked = await picker.call(hostCtx.uiWorkspace)
-          if (typeof picked === 'string' && picked) void onPatch({ minutesDir: picked })
+          if (typeof picked === 'string' && picked) void onPatch({ [key]: picked })
         }
         return h(
           React.Fragment,
@@ -8679,6 +8692,36 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           ),
           section(t('folderSection')),
           settingRow(
+            t('meetingsDirLabel'),
+            h(
+              'div',
+              { style: { display: 'flex', gap: space2.xs, alignItems: 'center', flex: 1, minWidth: 0 } },
+              h('input', {
+                type: 'text',
+                defaultValue: settings.meetingsDir || '',
+                placeholder: t('meetingsDirPlaceholder'),
+                'aria-label': t('meetingsDirLabel'),
+                spellCheck: false,
+                onBlur: event => {
+                  const value = event.target.value.trim()
+                  if (value !== (settings.meetingsDir || '')) void onPatch({ meetingsDir: value })
+                },
+                style: { ...field(), flex: 1, minWidth: 0 },
+              }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  style: btnSecondary2(),
+                  onClick: () => void pickFolder('meetingsDir'),
+                },
+                t('pickDirectory'),
+              ),
+            ),
+          ),
+          h('div', { style: hint2() }, t('meetingsDirHint')),
+          settingRow(
             t('minutesDirLabel'),
             h(
               'div',
@@ -8697,7 +8740,12 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               }),
               h(
                 'button',
-                { type: 'button', className: 'dshm-btn', style: btnSecondary2(), onClick: () => void pickFolder() },
+                {
+                  type: 'button',
+                  className: 'dshm-btn',
+                  style: btnSecondary2(),
+                  onClick: () => void pickFolder('minutesDir'),
+                },
                 t('pickDirectory'),
               ),
             ),

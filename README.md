@@ -16,6 +16,7 @@
 | 导入录音 | 选一个或多个音频文件（mp3 / m4a / wav 等），页面里解码重采样后排队导入，每个都走和麦克风录音相同的流程：识别、自动分离、对话记录、纪要 |
 | 自动分类 | 录完或导入后，模型读对话记录自动起标题、定项目和标签（你填过的不覆盖）；配合「纪要目录」按项目分文件夹归档 |
 | 纪要目录 | 设置一个本地文件夹（如 Obsidian 库），纪要生成时自动另存为带 front matter 的 Markdown，按项目分文件夹；已有会议可一键同步 |
+| 会议数据目录 | 录音、笔记与图片、转写等整个会议库默认在 DSH 数据目录，可改到 Obsidian 库等自定义文件夹；修改后重启 DSH 生效，启动时自动把已有会议迁过去 |
 | 外部识别引擎 | 可把实时字幕、精切与精修的识别改接到本机任意 OpenAI 兼容转写服务（如 omlx、LM Studio、vLLM 上的 Qwen3-ASR），只需在 `settings.json` 设置 `asrEngine`、`asrBaseUrl`、`asrModel`；分段仍用本地 Silero VAD，其余功能不变 |
 | AI校正（实验） | 默认关闭。原始转写先显示，再由所选模型按会议提示词异步校正，删除与新增内容以红绿 diff 显示；原文保留，翻译开启时校正与翻译合并为一次调用；纪要同时参考原文与校正文本并按语境核实 |
 | 翻译 | 默认关闭；快捷栏和设置页均可开启。开启后每条字幕可翻译为多种语言，按语言标注；支持设置模型、思考档位和上文参考 |
@@ -88,7 +89,7 @@ dsh plugin --profile web add https://github.com/weixshaw/dsh-meeting.git#main
 
 想用自己部署的语音模型时，在快捷栏或设置页的「识别模型」里选本机 SenseVoice、服务发现的模型，或「配置远程 API」后填写 `asrBaseUrl` 与 `asrModel`。地址可写服务根地址（例如 `http://127.0.0.1:8000`）、`/v1` 地址或完整转写端点，查询参数会保留；`asrModel` 填模型名或留空由 `{API}/models` 自动发现。服务需提供 OpenAI 风格的转写接口。此模式下「语音识别（必需）」只下载 2 MB 的 VAD 分段模型，精修与实时字幕走同一台服务器；设置页的「测试连接」会列出服务提供的模型以及将会选用哪一个。
 
-会议库的标题、项目、标签和备注保存在各会议目录的 `meeting.json`。历史会议、设置、名字簿、模型缓存和日志存放在 DSH home 下的独立数据目录，不随插件升级被替换。会议目录结构、设置迁移和旧版数据迁移见[数据格式](docs/DATA_FORMATS.md)。可通过 `DSH_MEETING_DATA`、`DSH_MEETING_CACHE`、`DSH_MEETING_STATE` 调整根目录。
+会议库的标题、项目、标签和备注保存在各会议目录的 `meeting.json`。历史会议默认存放在 DSH home 下的独立数据目录（不随插件升级被替换），设置 `meetingsDir` 可把整个会议库放到 Obsidian 库等自定义文件夹，重启 DSH 时自动迁移；设置、名字簿、模型缓存和日志仍在 DSH home。设置页的「会议数据目录」即对应 `meetingsDir`。会议目录结构、设置迁移和旧版数据迁移见[数据格式](docs/DATA_FORMATS.md)。可通过 `DSH_MEETING_DATA`、`DSH_MEETING_CACHE`、`DSH_MEETING_STATE` 调整根目录。
 
 ## 注意事项
 

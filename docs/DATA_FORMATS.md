@@ -66,3 +66,7 @@ Older installations stored meetings, settings, the speaker name book and models 
 An upgrade that replaces the old plugin directory removes the source before migration can run. Back up `meetings/`, `settings.json` and `speakers.json` from that directory before upgrading; include `models/` only when an offline copy is needed.
 
 The engine exposes the corresponding locations with `--data`, `--models`/`--cache` and `--root`. The host reads `DSH_MEETING_DATA`, `DSH_MEETING_CACHE` and `DSH_MEETING_STATE` for its three roots.
+
+## Custom meetings root
+
+The whole meeting library can live outside the DSH data directory: set the `meetingsDir` setting (Settings → 会议数据目录) to an absolute folder such as a notes vault. The engine is launched with `--root <meetingsDir>`, so a change takes effect on the next DSH start. Before the engine starts, the host resolves the root and moves the existing library there: `.meetings-location.json` in the data root remembers the root used last, so changing the setting again moves from that folder; an empty destination directory is replaced, while a non-empty destination is never overwritten and the current library stays in use. A one-time `meetings-move.json` (`{"to":"<absolute path>"}`) in the data root requests the same move and is consumed after it succeeds, writing `meetingsDir` into `settings.json`. The minute export under `minutesDir` remains a separate Markdown copy and is not the storage root.

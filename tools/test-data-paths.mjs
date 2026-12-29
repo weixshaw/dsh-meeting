@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveMeetingPaths } from '../lib/paths.js'
 import { MIGRATION_MARKER, migrateLegacyData, readMigrationMarker } from '../host/data-migration.js'
+import { MEETINGS_MOVE_REQUEST, prepareMeetingsRoot, readMeetingsLocation } from '../host/meetings-location.js'
 
 const sandbox = mkdtempSync(join(tmpdir(), 'dsh-meeting-paths-'))
 try {
@@ -120,6 +121,68 @@ try {
   const none = migrateLegacyData({ root: join(sandbox, 'empty-plugin'), paths: migratedPaths })
   assert.equal(none.ran, false)
   assert.equal(none.reason, 'already-migrated')
+
+  // —— Configurable meeting library folder: startup relocation ——
+  const relocateData = join(sandbox, 'relocate-data')
+  const relocatePaths = resolveMeetingPaths({ env: { DSH_MEETING_DATA: relocateData }, home })
+  const oldMeeting = join(relocatePaths.meetings, '20261229-092101')
+  mkdirSync(oldMeeting, { recursive: true })
+  writeFileSync(join(oldMeeting, 'notes.md'), '- 会议笔记')
+  writeFileSync(join(oldMeeting, 'audio.wav'), 'audio')
+  const vault = join(sandbox, 'vault', '会议数据')
+  // A one-time move request is applied on startup and reflected into settings.
+  writeFileSync(join(relocateData, MEETINGS_MOVE_REQUEST), JSON.stringify({ to: vault }))
+  const firstLocation = prepareMeetingsRoot({ dataRoot: relocateData, defaultRoot: relocatePaths.meetings })
+  assert.equal(firstLocation.root, vault)
+  assert.equal(firstLocation.moved, true)
+  assert.equal(readFileSync(join(vault, '20261229-092101', 'notes.md'), 'utf8'), '- 会议笔记')
+  assert.equal(existsSync(relocatePaths.meetings), false, 'the old library root is gone after the move')
+  assert.equal(JSON.parse(readFileSync(join(relocateData, 'settings.json'), 'utf8')).meetingsDir, vault)
+  assert.equal(existsSync(join(relocateData, MEETINGS_MOVE_REQUEST)), false, 'the request is consumed')
+  assert.equal(readMeetingsLocation(relocateData), vault)
+
+  // A later startup stays on the remembered root without moving again.
+  const again = prepareMeetingsRoot({ dataRoot: relocateData, defaultRoot: relocatePaths.meetings })
+  assert.equal(again.root, vault)
+  assert.equal(again.moved, false)
+  assert.equal(readFileSync(join(vault, '20261229-092101', 'notes.md'), 'utf8'), '- 会议笔记')
+
+  // Changing the setting moves the library to the new root on the next start.
+  const nextVault = join(sandbox, 'vault2', '会议数据')
+  const relocateSettings = join(relocateData, 'settings.json')
+  const storedRelocate = JSON.parse(readFileSync(relocateSettings, 'utf8'))
+  writeFileSync(relocateSettings, JSON.stringify({ ...storedRelocate, meetingsDir: nextVault }))
+  const moved = prepareMeetingsRoot({ dataRoot: relocateData, defaultRoot: relocatePaths.meetings })
+  assert.equal(moved.root, nextVault)
+  assert.equal(moved.moved, true)
+  assert.equal(readFileSync(join(nextVault, '20261229-092101', 'notes.md'), 'utf8'), '- 会议笔记')
+  assert.equal(existsSync(vault), false)
+
+  // A non-empty destination is never overwritten: keep using the current library.
+  const busyData = join(sandbox, 'relocate-busy')
+  const busyPaths = resolveMeetingPaths({ env: { DSH_MEETING_DATA: busyData }, home })
+  mkdirSync(join(busyPaths.meetings, '20261229-092102'), { recursive: true })
+  writeFileSync(join(busyPaths.meetings, '20261229-092102', 'notes.md'), 'keep me')
+  const occupied = join(sandbox, 'occupied')
+  mkdirSync(occupied, { recursive: true })
+  writeFileSync(join(occupied, 'existing.txt'), 'do not overwrite')
+  writeFileSync(join(busyData, 'settings.json'), JSON.stringify({ meetingsDir: occupied }))
+  const busy = prepareMeetingsRoot({ dataRoot: busyData, defaultRoot: busyPaths.meetings })
+  assert.equal(busy.root, busyPaths.meetings, 'a failed switch keeps the current library')
+  assert.equal(readFileSync(join(busyPaths.meetings, '20261229-092102', 'notes.md'), 'utf8'), 'keep me')
+  assert.equal(readFileSync(join(occupied, 'existing.txt'), 'utf8'), 'do not overwrite')
+
+  // An empty destination directory is allowed and replaced by the library.
+  const emptyData = join(sandbox, 'relocate-empty')
+  const emptyPaths = resolveMeetingPaths({ env: { DSH_MEETING_DATA: emptyData }, home })
+  mkdirSync(join(emptyPaths.meetings, '20261229-092103'), { recursive: true })
+  writeFileSync(join(emptyPaths.meetings, '20261229-092103', 'notes.md'), 'moved')
+  const emptyTarget = join(sandbox, 'empty-target')
+  mkdirSync(emptyTarget)
+  writeFileSync(join(emptyData, 'settings.json'), JSON.stringify({ meetingsDir: emptyTarget }))
+  const emptyMoved = prepareMeetingsRoot({ dataRoot: emptyData, defaultRoot: emptyPaths.meetings })
+  assert.equal(emptyMoved.root, emptyTarget)
+  assert.equal(readFileSync(join(emptyTarget, '20261229-092103', 'notes.md'), 'utf8'), 'moved')
 
   console.log('data paths and legacy migration: all checks passed')
 } finally {
