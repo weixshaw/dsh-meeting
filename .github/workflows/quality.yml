@@ -2,24 +2,28 @@ name: quality
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
-# One run per commit: a branch pushed beside main (or a PR opened for the same
-# head) shares the group, and the newer run cancels the earlier duplicate.
+# One run per pull request or branch: a newer push cancels the run for the
+# superseded head, and feature branches are checked through pull_request only,
+# so a commit never carries a cancelled duplicate check beside its real one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    # The arm64 hosted-runner queue can starve for longer than the job timeout;
-    # the checks are architecture-neutral, so use the same Intel runner as the
-    # sidecar build.
-    runs-on: macos-15-intel
-    timeout-minutes: 40
+    # The model-free checks are architecture-neutral, so the pull-request gate
+    # runs on hosted Linux, where a runner is available immediately. The hosted
+    # macOS pool can go unacquired for longer than GitHub's queue timeout and
+    # have the job cancelled before its first step; see macos-quality.yml for
+    # the macOS coverage, which runs on its own schedule instead.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

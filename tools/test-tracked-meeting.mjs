@@ -45,6 +45,7 @@ const child = spawn(
     '4',
     '--token',
     '',
+    '--no-auto-models',
   ],
   { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
 )
