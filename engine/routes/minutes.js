@@ -53,6 +53,31 @@ export const minuteRoutes = [
     },
   },
   {
+    // The page's stop button. The host notices the flag while running, aborts
+    // its in-flight model calls and finishes the run as cancelled.
+    method: 'POST',
+    pattern: '/minutes/cancel',
+    handler: (ctx, req, res) => {
+      readJsonBody(req, res, () => {
+        const cancelling = ctx.minutes.requestCancel()
+        ctx.broadcast({ type: 'minutes', ...ctx.minutes.view() })
+        return sendJson(req, res, 200, { cancelling })
+      })
+    },
+  },
+  {
+    // Bounded progress for the generating button: which stage and how many parts.
+    method: 'POST',
+    pattern: '/minutes/progress',
+    handler: (ctx, req, res) => {
+      readJsonBody(req, res, payload => {
+        const progress = ctx.minutes.setProgress(payload)
+        ctx.broadcast({ type: 'minutes', ...ctx.minutes.view() })
+        return sendJson(req, res, 200, { progress })
+      })
+    },
+  },
+  {
     method: 'POST',
     pattern: '/minutes/generate',
     handler: (ctx, req, res) => {

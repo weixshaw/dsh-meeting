@@ -4,7 +4,14 @@ import { sep } from 'node:path'
 import { createMinutesService } from '../engine/minutes-state.js'
 
 const service = createMinutesService()
-assert.deepEqual(service.view(), { request: 0, requestDir: null, generating: false, error: null })
+assert.deepEqual(service.view(), {
+  request: 0,
+  requestDir: null,
+  generating: false,
+  error: null,
+  cancelling: false,
+  progress: null,
+})
 assert.equal(service.isGenerating(), false)
 
 assert.equal(service.setGenerating(true), true)
@@ -68,6 +75,22 @@ assert.equal(service.view().error.dir, dir)
 service.forgetMeeting(dir)
 assert.equal(service.view().requestDir, null)
 assert.equal(service.view().error, null)
+
+// Cancellation clears only after the host unwinds; progress stays bounded.
+service.request(dir)
+assert.equal(service.requestCancel(), true)
+assert.equal(service.view().cancelling, true)
+assert.equal(service.isGenerating(), true, 'cancel waits for the host to unwind')
+assert.deepEqual(service.setProgress({ stage: 'draft', done: 1, total: 3 }), { stage: 'draft', done: 1, total: 3 })
+assert.deepEqual(service.view().progress, { stage: 'draft', done: 1, total: 3 })
+assert.equal(service.setProgress({ stage: 'verify', done: 9, total: 2 }).done, 2, 'progress is bounded')
+service.recordGenerated({ dir, currentDir: dir, cancelled: true })
+assert.equal(service.view().generating, false)
+assert.equal(service.view().cancelling, false)
+assert.equal(service.view().progress, null)
+assert.equal(service.view().error, null)
+assert.equal(service.requestCancel(), false, 'cancelling an idle service is a no-op')
+assert.equal(service.setProgress({ stage: 'draft', done: 1, total: 1 }), null)
 
 // Separate runtimes do not share handshake state.
 const another = createMinutesService()

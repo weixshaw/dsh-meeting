@@ -26,6 +26,16 @@ through the engine and replaced atomically:
 - `project` and `tag` filter on exact values (`tag` ignoring case). `from`/`to` compare `startedAt` against inclusive `YYYY-MM-DD` calendar dates in the engine’s local time zone.
 - → `{ meetings: Hit[], facets: { projects: string[], tags: string[] } }`, `Hit = Summary & { matches: number, snippet: string|null }`, newest first, at most `limit` (1-200, default 50). `snippet` is the first caption containing `q` with about 40 characters on each side. `facets` lists the distinct projects and tags across all saved meetings for the filter controls. A request without any filter lists meetings without hit counts.
 
+## Minutes generation handshake
+
+| Route | Shape |
+|---|---|
+| `POST /minutes/generate` | body `{ id?: string }` → 202 `{ requested: true, dir }`; 409 `already-generating` while a run is pending; 404 `no-such-meeting`. Marks `minutesGenerating` immediately and `minutesRequest` increments |
+| `POST /minutes/generating` | body `{ generating: boolean }` → `{ generating }`; the host sets it around its run, and setting false also clears cancelling/progress |
+| `POST /minutes/progress` | body `{ stage: 'draft' \| 'verify', done, total }` → `{ progress }`; bounded progress for the generating button, exposed as `minutesProgress` in `/state` and ignored when no run is generating |
+| `POST /minutes/cancel` | empty body → `{ cancelling }`; sets `minutesCancelling` while a run is generating. The host aborts its in-flight model calls and reports `/minutes/generated` with `{ dir, cancelled: true }`, which clears generating/cancelling/progress without recording an error |
+| `POST /minutes/generated` | body `{ dir?, error?, cancelled? }` → `{ ok: true }`; consumes the matching manual request, records an error or clears it on success/cancellation, and exports fresh minutes to the notes folder |
+
 ## Minutes folder and classification
 
 | Route | Shape |

@@ -37,17 +37,37 @@ export const timeoutSignal = ms => {
   return undefined
 }
 
-/** Resolve after `ms`, or settle `TIMED_OUT` so a stalled stream cannot hang a call. */
-export const withDeadline = (value, ms) =>
+/**
+ * Resolve after `ms`, or settle `TIMED_OUT` so a stalled stream cannot hang a call.
+ * An optional AbortSignal ends the wait at once and clears the deadline timer, so
+ * a cancelled model call leaves no minutes-long timer behind.
+ */
+export const withDeadline = (value, ms, signal) =>
   new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(TIMED_OUT), ms)
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(signal?.reason ?? new Error('aborted'))
+    }
+    const timer = setTimeout(() => {
+      cleanup()
+      resolve(TIMED_OUT)
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
     Promise.resolve(value).then(
       result => {
-        clearTimeout(timer)
+        cleanup()
         resolve(result)
       },
       error => {
-        clearTimeout(timer)
+        cleanup()
         reject(error)
       },
     )

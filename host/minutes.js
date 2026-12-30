@@ -19,6 +19,33 @@ import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { LANG_NAME } from './llm.js'
 import { backoff } from './util.js'
 
+/** A cancellation stop requested from the page; never mistaken for a model failure. */
+const cancelledError = () => {
+  const error = new Error('minutes generation cancelled')
+  error.code = 'cancelled'
+  return error
+}
+const throwIfCancelled = signal => {
+  if (signal?.aborted) throw cancelledError()
+}
+
+/**
+ * Parallel model calls for long meetings. A local Splash model serves one
+ * generation at a time; sending two chunks at once makes the second wait in
+ * the server queue and hit the 300 s call timeout, so it runs one part at a
+ * time. Remote providers keep the default of two, and an explicit
+ * `DSH_MEETING_MINUTES_CONCURRENCY` always wins.
+ *
+ * @param {string} model configured `provider|model`
+ * @param {string} [configured] environment override
+ * @returns {number}
+ */
+export const minutesConcurrencyFor = (model, configured = process.env.DSH_MEETING_MINUTES_CONCURRENCY) => {
+  const explicit = Number(configured)
+  if (Number.isFinite(explicit) && explicit > 0) return Math.max(1, Math.min(4, Math.floor(explicit)))
+  return /splash\//i.test(String(model ?? '')) ? 1 : 2
+}
+
 /**
  * One transcript line: `[s0001 00:12] 说话人1: text`, or the speaker's own
  * name when the meeting has one. Shared by the minutes prompt and the transcript
@@ -278,8 +305,14 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
   const MINUTES_TIMEOUT_MS = Math.max(30000, Number(process.env.DSH_MEETING_MINUTES_TIMEOUT_MS) || 300000)
 
   /** JSON call with the minutes budget; `null` means no parsable reply. */
-  const llmJson = (prompt, preferred, effort = 'auto', label = 'minutes', timeoutMs = MINUTES_TIMEOUT_MS) =>
-    llm.askJson(prompt, preferred, { effort, timeoutMs, label, requireCompleteJson: true })
+  const llmJson = (prompt, preferred, effort = 'auto', label = 'minutes', timeoutMs = MINUTES_TIMEOUT_MS, signal) =>
+    llm.askJson(prompt, preferred, {
+      effort,
+      timeoutMs,
+      label,
+      requireCompleteJson: true,
+      ...(signal ? { signal } : {}),
+    })
 
   /** Per meeting: attempts, backoff timestamp and whether minutes exist. */
   const minutesState = new Map()
@@ -304,21 +337,26 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
 
   const MINUTES_CHUNK_CHARS = Math.max(200, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CHARS) || 7000)
   const MINUTES_CHUNK_CAPTIONS = Math.max(10, Number(process.env.DSH_MEETING_MINUTES_CHUNK_CAPTIONS) || 120)
-  const MINUTES_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.DSH_MEETING_MINUTES_CONCURRENCY) || 2))
   const MINUTES_VERIFY_BATCH = 24
 
   /** Ask the independent verifier for one transcript slice and apply its bounded verdicts. */
-  const verifyPrepared = async ({ dir, captions, prepared, lines, settings, ordinals }) => {
+  const verifyPrepared = async ({ dir, captions, prepared, lines, settings, ordinals, signal }) => {
     let verdicts = null
+    let failureCode = 'verification-unavailable'
     try {
+      throwIfCancelled(signal)
       verdicts = await llmJson(
         verificationPrompt(prepared, lines),
         settings.minutesModel,
         settings.minutesEffort,
         'minutes-verify',
+        MINUTES_TIMEOUT_MS,
+        signal,
       )
       if (!verdicts) log(`minutes verification returned no JSON for ${dir}`)
     } catch (error) {
+      if (error?.code === 'cancelled') throw error
+      if (error?.code === 'timeout') failureCode = 'timeout'
       log(`minutes verification failed for ${dir}: ${error.message}`)
     }
     if (verdicts == null) {
@@ -327,7 +365,7 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
       // unverified one, and the automatic path then marked the meeting done.
       // Leave every file untouched and let the caller retry / report failure.
       const error = new Error('the independent verification model was unavailable; no minutes were written')
-      error.code = 'verification-unavailable'
+      error.code = failureCode
       throw error
     }
     const outcome = applyVerification(prepared, verdicts, captions, { ordinals })
@@ -344,13 +382,17 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
    * Check a structured draft, get an independent verdict and build both files.
    * The verifier sees the transcript again, never the generator's reasoning.
    */
-  const verifiedMinutes = async ({ dir, captions, draft, settings, writer }) => {
+  const verifiedMinutes = async ({ dir, captions, draft, settings, writer, signal, onProgress }) => {
+    throwIfCancelled(signal)
     const prepared = inspectDraft(draft, captions)
     if (prepared.claims.length === 0) return null
     const language = minutesLanguageFor(captions, settings)
     const ordinals = speakerOrdinals(captions)
     const lines = captions.map(caption => formatCaption(caption, ordinals))
-    const outcome = await verifyPrepared({ dir, captions, prepared, lines, settings, ordinals })
+    onProgress?.({ stage: 'verify', done: 0, total: 1 })
+    const outcome = await verifyPrepared({ dir, captions, prepared, lines, settings, ordinals, signal })
+    throwIfCancelled(signal)
+    onProgress?.({ stage: 'verify', done: 1, total: 1 })
     const built = buildMinutes(
       { ...outcome, title: prepared.title, language },
       { meetingId: meetingIdFor(dir), writer, captions },
@@ -365,21 +407,33 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     atomicWrite(join(dir, MINUTES_FILE), built.markdown)
   }
 
-  const draftWithRetry = async (prompt, settings, where = '') => {
+  const draftWithRetry = async (prompt, settings, where = '', signal) => {
     let lastError = null
     const ask = async () => {
+      throwIfCancelled(signal)
       try {
-        return await llmJson(prompt, settings.minutesModel, settings.minutesEffort, 'minutes')
+        return await llmJson(
+          prompt,
+          settings.minutesModel,
+          settings.minutesEffort,
+          'minutes',
+          MINUTES_TIMEOUT_MS,
+          signal,
+        )
       } catch (error) {
+        if (error?.code === 'cancelled') throw error
         lastError = error
         log(`minutes draft${where ? ` for ${where}` : ''} failed: ${error.message}`)
         return null
       }
     }
     let draft = await ask()
-    // A long structured reply sometimes comes back unreadable or times out;
-    // one more try with the same chunk saves the reader a dead button.
+    // A reply that came back unreadable is worth one more ask. A timeout is
+    // not: the model is still busy on the server, and asking again would queue
+    // another slow call and double the wait without freeing the first.
     if (!draft) {
+      if (lastError?.code === 'timeout') throw lastError
+      throwIfCancelled(signal)
       log(`minutes: the first draft${where ? ` for ${where}` : ''} was unreadable; asking once more`)
       draft = await ask()
     }
@@ -397,9 +451,17 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
     languageName,
     extraPrompt,
     meetingTitle,
+    signal,
+    onProgress,
   }) => {
-    log(`minutes: long meeting split into ${chunks.length} parts for generation and verification`)
-    const drafts = await mapLimited(chunks, MINUTES_CONCURRENCY, async (chunk, index) => {
+    const concurrency = minutesConcurrencyFor(settings.minutesModel)
+    log(
+      `minutes: long meeting split into ${chunks.length} parts for generation and verification (concurrency ${concurrency})`,
+    )
+    onProgress?.({ stage: 'draft', done: 0, total: chunks.length })
+    let drafted = 0
+    const drafts = await mapLimited(chunks, concurrency, async (chunk, index) => {
+      throwIfCancelled(signal)
       const prompt = minutesDraftPrompt({
         lines: chunk.lines,
         lengthMinutes,
@@ -408,10 +470,13 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
         meetingTitle,
         chunk: { index, total: chunks.length },
       })
-      const draft = await draftWithRetry(prompt, settings, `part ${index + 1}/${chunks.length}`)
+      const draft = await draftWithRetry(prompt, settings, `part ${index + 1}/${chunks.length}`, signal)
       if (!draft) throw new Error(`minutes draft part ${index + 1}/${chunks.length} returned nothing`)
+      drafted += 1
+      onProgress?.({ stage: 'draft', done: drafted, total: chunks.length })
       return draft
     })
+    throwIfCancelled(signal)
     const merged = mergeMinutesDraftParts(drafts, meetingTitle)
     const prepared = inspectDraft(merged, captions, { ordinals })
     if (prepared.claims.length === 0) return false
@@ -452,9 +517,13 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
         })
       }
     }
-    const parts = await mapLimited(batches, MINUTES_CONCURRENCY, async batch => {
+    onProgress?.({ stage: 'verify', done: 0, total: batches.length })
+    let verifiedBatches = 0
+    const parts = await mapLimited(batches, concurrency, async batch => {
+      throwIfCancelled(signal)
       let outcome = null
       for (let attempt = 1; attempt <= 2 && outcome == null; attempt += 1) {
+        throwIfCancelled(signal)
         try {
           outcome = await verifyPrepared({
             dir,
@@ -463,17 +532,25 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
             lines: batch.lines,
             settings,
             ordinals,
+            signal,
           })
         } catch (error) {
+          if (error?.code === 'cancelled') throw error
           log(`minutes verification attempt ${attempt} failed for ${dir}: ${error.message}`)
+          if (error?.code === 'timeout') break
         }
       }
-      if (outcome != null) return outcome
-      // Do not lose all the other verified parts for one unavailable batch: keep
-      // its candidate claims in place with the normal needs-review annotations.
-      log(`minutes verification is unavailable for one part of ${dir}; marking its claims for review`)
-      return applyVerification(batch.prepared, null, captions, { ordinals, unavailable: true })
+      if (outcome == null) {
+        // Do not lose all the other verified parts for one unavailable batch: keep
+        // its candidate claims in place with the normal needs-review annotations.
+        log(`minutes verification is unavailable for one part of ${dir}; marking its claims for review`)
+        outcome = applyVerification(batch.prepared, null, captions, { ordinals, unavailable: true })
+      }
+      verifiedBatches += 1
+      onProgress?.({ stage: 'verify', done: verifiedBatches, total: batches.length })
+      return outcome
     })
+    throwIfCancelled(signal)
     const byId = new Map()
     for (const outcome of parts) for (const claim of outcome.claims) byId.set(claim.id, claim)
     const claims = prepared.claims.map(claim => byId.get(claim.id)).filter(Boolean)
@@ -490,12 +567,15 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
       },
       { meetingId: meetingIdFor(dir), writer: 'automatic', captions },
     )
+    throwIfCancelled(signal)
     writeVerified(dir, built)
     log(`minutes written for ${dir}: ${verified} verified, ${pending} needs review, ${repaired} repaired`)
     return true
   }
 
-  const generateMinutes = async (dir, captions, settings) => {
+  const generateMinutes = async (dir, captions, settings, options = {}) => {
+    const { signal, onProgress } = options
+    throwIfCancelled(signal)
     const ordinals = speakerOrdinals(captions)
     const lines = captions.map(caption => formatCaption(caption, ordinals))
     const lengthMinutes = captions.length > 0 ? Math.max(1, Math.round(captions[captions.length - 1].t1 / 60)) : 0
@@ -519,12 +599,18 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
         languageName,
         extraPrompt,
         meetingTitle,
+        signal,
+        onProgress,
       })
+    onProgress?.({ stage: 'draft', done: 0, total: 1 })
     const prompt = minutesDraftPrompt({ lines, lengthMinutes, languageName, extraPrompt, meetingTitle })
-    const draft = await draftWithRetry(prompt, settings)
+    const draft = await draftWithRetry(prompt, settings, '', signal)
     if (!draft) return false
-    const built = await verifiedMinutes({ dir, captions, draft, settings, writer: 'automatic' })
+    throwIfCancelled(signal)
+    onProgress?.({ stage: 'draft', done: 1, total: 1 })
+    const built = await verifiedMinutes({ dir, captions, draft, settings, writer: 'automatic', signal, onProgress })
     if (!built) return false
+    throwIfCancelled(signal)
     writeVerified(dir, built)
     const { verified, pending, repaired } = built.audit.counts
     log(`minutes written for ${dir}: ${verified} verified, ${pending} needs review, ${repaired} repaired`)
@@ -647,15 +733,45 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
         log(`manual minutes request for ${dir}`)
       }
       await client.api('/minutes/generating', { generating: true })
+      const controller = new AbortController()
+      const reportProgress = progress => {
+        void client
+          .api('/minutes/progress', progress)
+          .catch(error => logThrottled('minutes-progress', `could not report minutes progress: ${error.message}`))
+      }
+      // The engine owns the button's stop flag; watch it while the run is in
+      // flight so a click aborts the model stream instead of waiting out its
+      // five-minute timeout.
+      const cancelPoll = setInterval(() => {
+        if (controller.signal.aborted) return
+        void client
+          .status()
+          .then(live => {
+            if (live.minutesCancelling === true) controller.abort()
+          })
+          .catch(() => {})
+      }, 750)
+      if (typeof cancelPoll.unref === 'function') cancelPoll.unref()
       let written = false
       let failure = ''
+      let cancelled = false
       try {
-        written = await generateMinutes(dir, captions, settings)
+        written = await generateMinutes(dir, captions, settings, {
+          signal: controller.signal,
+          onProgress: reportProgress,
+        })
         if (!written) failure = 'the model returned nothing'
       } catch (error) {
-        failure = String(error && error.message ? error.message : error)
+        if (error?.code === 'cancelled' || controller.signal.aborted) cancelled = true
+        else failure = String(error && error.message ? error.message : error)
+      } finally {
+        clearInterval(cancelPoll)
       }
-      if (written) {
+      if (cancelled) {
+        // The user asked to stop; do not immediately auto-generate again.
+        record.done = true
+        log(`minutes generation cancelled for ${dir}`)
+      } else if (written) {
         record.done = true
         record.attempts = 0
         record.retryAt = 0
@@ -668,10 +784,16 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
           `auto minutes failed for ${dir} (attempt ${record.attempts}), retry in ${Math.round((record.retryAt - Date.now()) / 1000)}s`,
         )
       }
-      // Report an error before clearing the busy state so the waiting page sees
-      // the failure in the same refresh instead of briefly seeing "done" first.
+      // Report the outcome before clearing the busy state so the waiting page
+      // sees an error or a cancellation in the same refresh instead of briefly
+      // seeing "done" first.
       try {
-        if (manual) await client.api('/minutes/generated', { dir, ...(failure ? { error: failure } : {}) })
+        if (manual || cancelled) {
+          await client.api('/minutes/generated', {
+            dir,
+            ...(cancelled ? { cancelled: true } : failure ? { error: failure } : {}),
+          })
+        }
       } finally {
         await client.api('/minutes/generating', { generating: false })
       }

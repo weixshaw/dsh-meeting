@@ -504,6 +504,11 @@
       generateMinutes: '生成纪要',
       regenerateMinutes: '重新生成纪要',
       minutesGenerating: '生成中…',
+      stopMinutes: '停止生成',
+      minutesStopping: '正在停止…',
+      minutesDrafting: '生成中 {done}/{total}',
+      minutesVerifying: '核实中 {done}/{total}',
+      minutesCancelFailed: '停止失败，请重试',
       minutesFailed: '生成纪要失败，请稍后重试',
       minutesTimeout: '生成超时，请稍后重试（长会议需要更久）',
       minutesVerified: '引用已核实 · {n} 条',
@@ -981,6 +986,11 @@
       generateMinutes: 'Generate minutes',
       regenerateMinutes: 'Regenerate minutes',
       minutesGenerating: 'Generating…',
+      stopMinutes: 'Stop generating',
+      minutesStopping: 'Stopping…',
+      minutesDrafting: 'Generating {done}/{total}',
+      minutesVerifying: 'Verifying {done}/{total}',
+      minutesCancelFailed: 'Could not stop generation; try again',
       minutesFailed: 'Could not generate minutes; try again later.',
       minutesTimeout: 'Generation timed out; try again later (long meetings take longer).',
       minutesVerified: 'Citations verified · {n} items',
@@ -1477,6 +1487,11 @@
       generateMinutes: '議事録を生成',
       regenerateMinutes: '議事録を再生成',
       minutesGenerating: '生成中…',
+      stopMinutes: '生成を停止',
+      minutesStopping: '停止中…',
+      minutesDrafting: '生成中 {done}/{total}',
+      minutesVerifying: '検証中 {done}/{total}',
+      minutesCancelFailed: '停止に失敗しました。もう一度お試しください',
       minutesFailed: '議事録の生成に失敗しました。後でもう一度お試しください。',
       minutesTimeout: '生成がタイムアウトしました。後でもう一度お試しください（長い会議ほど時間がかかります）。',
       minutesVerified: '引用を検証済み · {n} 件',
@@ -6000,6 +6015,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         onCopy,
         busy = false,
         onGenerate,
+        onCancel,
+        cancelling = false,
+        progress = null,
         meetingKey = null,
       }) {
         const source = viewing ? viewing.minutes : minutes
@@ -6033,7 +6051,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           if (active !== key) pending.reset()
           setSection(key)
         }
-        const generateLabel = busy ? t('minutesGenerating') : hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
+        const generateLabel = hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
+        const progressText =
+          busy && progress && Number(progress.total) > 0
+            ? progress.stage === 'verify'
+              ? t('minutesVerifying', { done: progress.done ?? 0, total: progress.total })
+              : t('minutesDrafting', { done: progress.done ?? 0, total: progress.total })
+            : busy
+              ? t('minutesGenerating')
+              : ''
         const actionButtonStyle = {
           ...btnSecondary2(),
           height: 28,
@@ -6115,20 +6141,45 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   minWidth: 0,
                 },
               },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dshm-btn',
-                  onClick: () => {
-                    if (onGenerate) onGenerate()
-                  },
-                  disabled: busy,
-                  'aria-label': generateLabel,
-                  style: { ...actionButtonStyle, ...(busy ? disabledStyle2 : {}) },
-                },
-                generateLabel,
-              ),
+              busy
+                ? h(
+                    'span',
+                    {
+                      role: 'status',
+                      'aria-live': 'polite',
+                      style: { ...label22(), color: T2.label2, flexShrink: 0 },
+                    },
+                    progressText,
+                  )
+                : null,
+              busy
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dshm-btn',
+                      onClick: () => {
+                        if (onCancel && !cancelling) onCancel()
+                      },
+                      disabled: cancelling,
+                      'aria-label': cancelling ? t('minutesStopping') : t('stopMinutes'),
+                      style: { ...actionButtonStyle, ...(cancelling ? disabledStyle2 : {}) },
+                    },
+                    cancelling ? t('minutesStopping') : t('stopMinutes'),
+                  )
+                : h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dshm-btn',
+                      onClick: () => {
+                        if (onGenerate) onGenerate()
+                      },
+                      'aria-label': generateLabel,
+                      style: actionButtonStyle,
+                    },
+                    generateLabel,
+                  ),
               h(
                 'button',
                 {
@@ -7345,6 +7396,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         targets,
         hasMinutes,
         minutesBusy,
+        minutesCancelling,
+        onCancelMinutes,
         onDiarize,
         onMatchVoiceprints,
         onAskDeleteDiarization,
@@ -7440,13 +7493,18 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             )
         } else if (tab === 'minutes') {
           const generatingMinutes = minutesBusy === true || state.minutesGenerating === true
-          buttons.push(
-            btn(generatingMinutes ? t('minutesGenerating') : t('generateMinutes'), onRequestMinutes, {
-              key: 'generate',
-              disabled: generatingMinutes,
-              reason: generatingMinutes ? t('reasonGenerating') : void 0,
-            }),
-          )
+          const stoppingMinutes = minutesCancelling === true || state.minutesCancelling === true
+          if (generatingMinutes) {
+            buttons.push(
+              btn(stoppingMinutes ? t('minutesStopping') : t('stopMinutes'), onCancelMinutes, {
+                key: 'generate',
+                disabled: stoppingMinutes,
+                reason: stoppingMinutes ? t('minutesStopping') : void 0,
+              }),
+            )
+          } else {
+            buttons.push(btn(t('generateMinutes'), onRequestMinutes, { key: 'generate' }))
+          }
           buttons.push(btn(t('refresh'), onRefreshMinutes, { key: 'refresh' }))
           buttons.push(
             btn(t('copyMinutes'), onCopyMinutes, {
@@ -9792,6 +9850,27 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             requestLock.current = false
           }
         }, [viewing, minutes, state.dir, pushNotice, clearNotice])
+        const cancelMinutes = React.useCallback(async () => {
+          try {
+            const response = await engineRequest('/minutes/cancel', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            })
+            const body = await response.json().catch(() => ({}))
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            if (body.cancelling !== true) {
+              setPending(null)
+              refreshMinutes()
+            }
+          } catch (error) {
+            pushNotice(
+              eventNotice('minutesHint', t('minutesCancelFailed'), 'error', {
+                meetingId: viewing ? viewing.id : meetingKeyOf(state.dir),
+              }),
+            )
+          }
+        }, [t, viewing, state.dir, pushNotice, refreshMinutes])
         const copyMinutes = () => {
           const source = viewing ? viewing.minutes : minutes
           void writeClipboard(String(source || ''))
@@ -9863,8 +9942,11 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           audit,
           loadMinutes,
           requestMinutes,
+          cancelMinutes,
           refreshMinutes,
           copyMinutes,
+          cancelling: state.minutesCancelling === true,
+          progress: state.minutesProgress ?? null,
           busy: Boolean(pending) || state.minutesGenerating === true,
         }
       }
@@ -11203,6 +11285,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   targets: config.targets,
                   hasMinutes,
                   minutesBusy: minutes.busy,
+                  minutesCancelling: minutes.cancelling,
+                  onCancelMinutes: minutes.cancelMinutes,
                   onDiarize: speakers.diarizeNow,
                   onMatchVoiceprints: speakers.matchVoiceprints,
                   onAskDeleteDiarization: () => speakers.setConfirmDiarizeDelete(true),
@@ -11428,6 +11512,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         onCopy: text => void writeClipboard(text),
                         busy: minutes.busy,
                         onGenerate: () => void minutes.requestMinutes(),
+                        onCancel: () => void minutes.cancelMinutes(),
+                        cancelling: minutes.cancelling,
+                        progress: minutes.progress,
                         meetingKey,
                       },
                       notesProps: {

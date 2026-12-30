@@ -31,7 +31,14 @@ const diarization = createDiarization({})
 assert.deepEqual(diarization.view(), { active: false, dir: null, revision: 0, progress: null })
 assert.equal(diarization.isActive(), false)
 assert.equal('diarizing' in first, false, 'speaker-separation job state is owned by its service')
-for (const field of ['minutesRequest', 'minutesRequestDir', 'minutesGenerating', 'minutesError']) {
+for (const field of [
+  'minutesRequest',
+  'minutesRequestDir',
+  'minutesGenerating',
+  'minutesCancelling',
+  'minutesProgress',
+  'minutesError',
+]) {
   assert.equal(field in first, false, `${field} is owned by the minutes service`)
 }
 for (const field of ['refining', 'refineDir', 'refineRev', 'refineSkipped', 'progress']) {
@@ -159,6 +166,8 @@ assert.deepEqual(Object.keys(view), [
   'remoteExpectedSpeakers',
   'minutesRequest',
   'minutesGenerating',
+  'minutesCancelling',
+  'minutesProgress',
   'minutesError',
   'minutesRequestDir',
   'translateModel',
@@ -211,6 +220,8 @@ assert.deepEqual(view.retranslate, retranslate)
 assert.equal(view.translationRev, undefined, 'internal revision stays out of the visible snapshot')
 assert.equal(view.remoteAudioToken, 'secret')
 assert.equal(view.minutesGenerating, false)
+assert.equal(view.minutesCancelling, false)
+assert.equal(view.minutesProgress, null)
 assert.equal(view.support.overlay, true)
 assert.equal(view.overlayLines, 3)
 assert.deepEqual(view.overlay, { status: 'running', pid: 4242 }, 'the caption overlay state is projected explicitly')

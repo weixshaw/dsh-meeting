@@ -414,16 +414,53 @@ try {
     body: JSON.stringify({ id: recutOnlyId }),
   })
   check('a second minutes request is refused while the first is pending', duplicateMinutes.status === 409)
-  await request('/minutes/generating', {
+
+  const progress = await request('/minutes/progress', {
     method: 'POST',
     headers: minutesHeaders,
-    body: JSON.stringify({ generating: false }),
+    body: JSON.stringify({ stage: 'draft', done: 1, total: 3 }),
   })
-  await request('/minutes/generated', { method: 'POST', headers: minutesHeaders, body: '{}' })
-  await sleep(100)
   check(
-    'finishing minutes clears the busy state for the next click',
-    JSON.parse((await request('/state')).body).minutesGenerating === false,
+    'POST /minutes/progress reports bounded stage progress',
+    progress.status === 200 &&
+      JSON.stringify(JSON.parse(progress.body).progress) === '{"stage":"draft","done":1,"total":3}',
+    `status=${progress.status} body=${progress.body}`,
+  )
+  check(
+    'the page reads the progress from /state',
+    JSON.stringify(JSON.parse((await request('/state')).body).minutesProgress) ===
+      '{"stage":"draft","done":1,"total":3}',
+  )
+
+  const cancelled = await request('/minutes/cancel', {
+    method: 'POST',
+    headers: minutesHeaders,
+    body: '{}',
+  })
+  check(
+    'POST /minutes/cancel flags the generation in flight',
+    cancelled.status === 200 && JSON.parse(cancelled.body).cancelling === true,
+    `status=${cancelled.status} body=${cancelled.body}`,
+  )
+  const cancellingState = JSON.parse((await request('/state')).body)
+  check(
+    'the page sees cancelling while the host unwinds',
+    cancellingState.minutesCancelling === true && cancellingState.minutesGenerating === true,
+  )
+  await request('/minutes/generated', {
+    method: 'POST',
+    headers: minutesHeaders,
+    body: JSON.stringify({ dir: recutOnlyDir, cancelled: true }),
+  })
+  await sleep(100)
+  const clearedState = JSON.parse((await request('/state')).body)
+  check(
+    'a cancelled generation clears the busy state without an error',
+    clearedState.minutesGenerating === false &&
+      clearedState.minutesCancelling === false &&
+      clearedState.minutesProgress === null &&
+      clearedState.minutesError === null,
+    `state=${JSON.stringify({ g: clearedState.minutesGenerating, c: clearedState.minutesCancelling, p: clearedState.minutesProgress, e: clearedState.minutesError })}`,
   )
   minuteSocket.close()
 

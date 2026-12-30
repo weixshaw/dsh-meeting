@@ -361,6 +361,7 @@ const fakeFetch = async (url, options = {}) => {
     const detail = detailFor(decodeURIComponent(path.slice('/meetings/'.length)))
     return detail ? json(detail) : { ok: false, status: 404, json: async () => ({ error: 'no-such-meeting' }) }
   }
+  if (path === '/minutes/cancel') return json({ cancelling: true })
   if (path.startsWith('/minutes')) return json({ minutes: '', dir: engineState.dir })
   if (path.startsWith('/speakers/registry')) return json({ names: [] })
   // A pasted image: the engine stores it and answers the asset name.
@@ -826,20 +827,23 @@ try {
   const pendingMinutesButton = buttons(tree).find(item => item.props?.key === 'generate')
   assert.ok(pendingMinutesButton, 'the clicked minutes button keeps its slot')
   assert.ok(
-    textOf(pendingMinutesButton).includes('minutesGenerating'),
-    'the clicked minutes button switches label before the engine poll catches up',
+    textOf(pendingMinutesButton).includes('stopMinutes'),
+    'the clicked minutes button becomes a stop control before the engine poll catches up',
   )
-  assert.equal(pendingMinutesButton.props['aria-disabled'], 'true', 'local pending disables it immediately')
   const minutesPostsBefore = fetchBodies.filter(call => call.path === '/minutes/generate').length
   pendingMinutesButton.props.onClick({
-    currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
+    currentTarget: { getCurrentTarget: undefined, getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
     target: {},
   })
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(
     fetchBodies.filter(call => call.path === '/minutes/generate').length,
     minutesPostsBefore,
-    'a disabled minutes button posts nothing',
+    'the stop control does not post another generation',
+  )
+  assert.ok(
+    fetchBodies.some(call => call.path === '/minutes/cancel'),
+    'the stop control asks the engine to cancel the run',
   )
   tree = render()
 
@@ -2432,9 +2436,18 @@ try {
   )
   tree = render()
   assert.ok(
-    buttons(tree).some(item => textOf(item).trim() === 'minutesGenerating'),
-    'while generating, the control reads as in progress',
+    buttons(tree).some(item => textOf(item).trim() === 'stopMinutes'),
+    'while generating, the pane offers a stop control',
   )
+  const cancelBefore = fetchBodies.filter(call => call.path === '/minutes/cancel').length
+  click(tree, 'stopMinutes')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(
+    fetchBodies.filter(call => call.path === '/minutes/cancel').length,
+    cancelBefore + 1,
+    'stop asks the engine to cancel the run',
+  )
+  tree = render()
   // A long generation polls the saved meeting. Refresh must be silent: the old
   // minutes stay readable until the response arrives instead of flashing empty.
   let releaseMinutesPoll

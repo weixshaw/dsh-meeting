@@ -2217,6 +2217,9 @@ window.__ModuleLoader__.load({
       onCopy,
       busy = false,
       onGenerate,
+      onCancel,
+      cancelling = false,
+      progress = null,
       meetingKey = null,
     }) {
       const source = viewing ? viewing.minutes : minutes
@@ -2250,7 +2253,15 @@ window.__ModuleLoader__.load({
         if (active !== key) pending.reset()
         setSection(key)
       }
-      const generateLabel = busy ? t('minutesGenerating') : hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
+      const generateLabel = hasMinutes ? t('regenerateMinutes') : t('generateMinutes')
+      const progressText =
+        busy && progress && Number(progress.total) > 0
+          ? progress.stage === 'verify'
+            ? t('minutesVerifying', { done: progress.done ?? 0, total: progress.total })
+            : t('minutesDrafting', { done: progress.done ?? 0, total: progress.total })
+          : busy
+            ? t('minutesGenerating')
+            : ''
       const actionButtonStyle = {
         ...btnSecondary(),
         height: 28,
@@ -2332,20 +2343,45 @@ window.__ModuleLoader__.load({
                 minWidth: 0,
               },
             },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dshm-btn',
-                onClick: () => {
-                  if (onGenerate) onGenerate()
-                },
-                disabled: busy,
-                'aria-label': generateLabel,
-                style: { ...actionButtonStyle, ...(busy ? disabledStyle : {}) },
-              },
-              generateLabel,
-            ),
+            busy
+              ? h(
+                  'span',
+                  {
+                    role: 'status',
+                    'aria-live': 'polite',
+                    style: { ...label2(), color: T.label2, flexShrink: 0 },
+                  },
+                  progressText,
+                )
+              : null,
+            busy
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dshm-btn',
+                    onClick: () => {
+                      if (onCancel && !cancelling) onCancel()
+                    },
+                    disabled: cancelling,
+                    'aria-label': cancelling ? t('minutesStopping') : t('stopMinutes'),
+                    style: { ...actionButtonStyle, ...(cancelling ? disabledStyle : {}) },
+                  },
+                  cancelling ? t('minutesStopping') : t('stopMinutes'),
+                )
+              : h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dshm-btn',
+                    onClick: () => {
+                      if (onGenerate) onGenerate()
+                    },
+                    'aria-label': generateLabel,
+                    style: actionButtonStyle,
+                  },
+                  generateLabel,
+                ),
             h(
               'button',
               {
@@ -3557,6 +3593,8 @@ window.__ModuleLoader__.load({
       targets,
       hasMinutes,
       minutesBusy,
+      minutesCancelling,
+      onCancelMinutes,
       onDiarize,
       onMatchVoiceprints,
       onAskDeleteDiarization,
@@ -3652,13 +3690,18 @@ window.__ModuleLoader__.load({
           )
       } else if (tab === 'minutes') {
         const generatingMinutes = minutesBusy === true || state.minutesGenerating === true
-        buttons.push(
-          btn(generatingMinutes ? t('minutesGenerating') : t('generateMinutes'), onRequestMinutes, {
-            key: 'generate',
-            disabled: generatingMinutes,
-            reason: generatingMinutes ? t('reasonGenerating') : undefined,
-          }),
-        )
+        const stoppingMinutes = minutesCancelling === true || state.minutesCancelling === true
+        if (generatingMinutes) {
+          buttons.push(
+            btn(stoppingMinutes ? t('minutesStopping') : t('stopMinutes'), onCancelMinutes, {
+              key: 'generate',
+              disabled: stoppingMinutes,
+              reason: stoppingMinutes ? t('minutesStopping') : undefined,
+            }),
+          )
+        } else {
+          buttons.push(btn(t('generateMinutes'), onRequestMinutes, { key: 'generate' }))
+        }
         buttons.push(btn(t('refresh'), onRefreshMinutes, { key: 'refresh' }))
         buttons.push(
           btn(t('copyMinutes'), onCopyMinutes, {
@@ -5975,6 +6018,27 @@ window.__ModuleLoader__.load({
           requestLock.current = false
         }
       }, [viewing, minutes, state.dir, pushNotice, clearNotice])
+      const cancelMinutes = React.useCallback(async () => {
+        try {
+          const response = await engineRequest('/minutes/cancel', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          if (body.cancelling !== true) {
+            setPending(null)
+            refreshMinutes()
+          }
+        } catch (error) {
+          pushNotice(
+            eventNotice('minutesHint', t('minutesCancelFailed'), 'error', {
+              meetingId: viewing ? viewing.id : meetingKeyOf(state.dir),
+            }),
+          )
+        }
+      }, [t, viewing, state.dir, pushNotice, refreshMinutes])
       const copyMinutes = () => {
         const source = viewing ? viewing.minutes : minutes
         void writeClipboard(String(source || ''))
@@ -6046,8 +6110,11 @@ window.__ModuleLoader__.load({
         audit,
         loadMinutes,
         requestMinutes,
+        cancelMinutes,
         refreshMinutes,
         copyMinutes,
+        cancelling: state.minutesCancelling === true,
+        progress: state.minutesProgress ?? null,
         busy: Boolean(pending) || state.minutesGenerating === true,
       }
     }
@@ -7385,6 +7452,8 @@ window.__ModuleLoader__.load({
                 targets: config.targets,
                 hasMinutes,
                 minutesBusy: minutes.busy,
+                minutesCancelling: minutes.cancelling,
+                onCancelMinutes: minutes.cancelMinutes,
                 onDiarize: speakers.diarizeNow,
                 onMatchVoiceprints: speakers.matchVoiceprints,
                 onAskDeleteDiarization: () => speakers.setConfirmDiarizeDelete(true),
@@ -7610,6 +7679,9 @@ window.__ModuleLoader__.load({
                       onCopy: text => void writeClipboard(text),
                       busy: minutes.busy,
                       onGenerate: () => void minutes.requestMinutes(),
+                      onCancel: () => void minutes.cancelMinutes(),
+                      cancelling: minutes.cancelling,
+                      progress: minutes.progress,
                       meetingKey,
                     },
                     notesProps: {

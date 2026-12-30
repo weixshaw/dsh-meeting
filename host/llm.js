@@ -16,6 +16,18 @@ const openIterator = source => {
   throw new Error('llm.stream did not return an iterable')
 }
 
+const timeoutFailure = ms => {
+  const error = new Error(`llm timeout after ${ms}ms`)
+  error.code = 'timeout'
+  return error
+}
+
+const cancelledFailure = () => {
+  const error = new Error('llm call cancelled')
+  error.code = 'cancelled'
+  return error
+}
+
 /**
  * @param {{ctx: *, client: *, lifecycle: {disposed: boolean}, log: (message: string) => void,
  *          logThrottled: (key: string, message: string) => void}} options
@@ -243,17 +255,20 @@ export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
    *
    * @param {string} prompt
    * @param {string} preferred `provider|model`, or whatever `resolveRoute` accepts
-   * @param {{effort?: string, label?: string, timeoutMs?: number, json?: boolean, reasoning?: boolean}} [options]
+   * @param {{effort?: string, label?: string, timeoutMs?: number, json?: boolean, reasoning?: boolean, signal?: AbortSignal}} [options]
    * @returns {Promise<string|object|null>} the reply text, the parsed JSON, or null
    */
   const streamText = async (prompt, preferred, options = {}) => {
-    const { effort = 'auto', label = '', timeoutMs = LLM_TIMEOUT_MS, json = false, reasoning = false } = options
+    const { effort = 'auto', label = '', timeoutMs = LLM_TIMEOUT_MS, json = false, reasoning = false, signal } = options
+    if (signal?.aborted) throw cancelledFailure()
     const picked = await resolveRoute(preferred)
+    if (signal?.aborted) throw cancelledFailure()
     if (!picked) {
       if (reasoning) log('no llm route available; translation skipped')
       return null
     }
     const chosen = await effortFor(picked.provider, picked.model, effort)
+    if (signal?.aborted) throw cancelledFailure()
     let out = ''
     let reasoningChars = 0
     let firstTextAt = 0
@@ -270,10 +285,17 @@ export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
     )
     try {
       while (true) {
+        if (signal?.aborted) throw cancelledFailure()
         const remaining = deadline - Date.now()
-        if (remaining <= 0) throw new Error(`llm timeout after ${timeoutMs}ms`)
-        const step = await withDeadline(iterator.next(), remaining)
-        if (step === TIMED_OUT) throw new Error(`llm timeout after ${timeoutMs}ms`)
+        if (remaining <= 0) throw timeoutFailure(timeoutMs)
+        let step
+        try {
+          step = await withDeadline(iterator.next(), remaining, signal)
+        } catch (error) {
+          if (signal?.aborted) throw cancelledFailure()
+          throw error
+        }
+        if (step === TIMED_OUT) throw timeoutFailure(timeoutMs)
         if (step.done) break
         const chunk = step.value
         if (!chunk) continue

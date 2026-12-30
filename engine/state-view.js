@@ -66,6 +66,8 @@ export function buildStateView({
     remoteExpectedSpeakers: Number(settings.remoteExpectedSpeakers ?? 0),
     minutesRequest: minutes.request,
     minutesGenerating: minutes.generating === true,
+    minutesCancelling: minutes.cancelling === true,
+    minutesProgress: minutes.progress ?? null,
     minutesError: minutes.error ?? null,
     minutesRequestDir: minutes.requestDir ?? null,
     translateModel: settings.translateModel ?? 'auto',

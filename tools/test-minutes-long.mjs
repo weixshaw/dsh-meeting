@@ -1,9 +1,9 @@
 /** Long meetings: bounded draft and verification calls, merged signed citations, shared speaker numbers. */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createMinutes, splitMinutesCaptions } from '../host/minutes.js'
+import { createMinutes, minutesConcurrencyFor, splitMinutesCaptions } from '../host/minutes.js'
 import { minuteSpeakerLabel } from '../lib/minutes-verify.js'
 import { speakerOrdinals } from '../lib/speaker-labels.js'
 
@@ -23,6 +23,17 @@ const captions = Array.from({ length: 30 }, (_, index) => ({
   source: 'remote',
   speaker: (index % 5) + 1,
 }))
+assert.equal(
+  minutesConcurrencyFor('magpie|splash/unsloth/Qwen4-35B-A3B-GGUF', null),
+  1,
+  'a local Splash model runs one part at a time instead of queueing behind itself',
+)
+assert.equal(minutesConcurrencyFor('magpie|zhipu/glm-5.3-flash', null), 2, 'remote models can run two parts at once')
+assert.equal(
+  minutesConcurrencyFor('magpie|splash/unsloth/Qwen4-35B-A3B-GGUF', '3'),
+  3,
+  'an explicit concurrency override still wins',
+)
 const ordinals = speakerOrdinals(captions)
 const chunks = splitMinutesCaptions(captions, ordinals, { maxChars: 900, maxCaptions: 160 })
 assert.ok(chunks.length >= 2, `fixture should exercise multiple chunks, got ${chunks.length}`)
@@ -43,6 +54,8 @@ const calls = []
 let active = 0
 let peak = 0
 let failFirstPartVerification = 0
+let hangDrafts = false
+let timeoutOneDraft = false
 const llm = {
   async askJson(prompt, model, options) {
     active += 1
@@ -50,6 +63,25 @@ const llm = {
     calls.push({ kind: options.label, prompt })
     await new Promise(resolve => setTimeout(resolve, 8))
     try {
+      if (options.label === 'minutes') {
+        if (hangDrafts) {
+          return await new Promise((resolve, reject) => {
+            const cancel = () => {
+              const error = new Error('minutes generation cancelled')
+              error.code = 'cancelled'
+              reject(error)
+            }
+            if (options.signal?.aborted) return cancel()
+            options.signal?.addEventListener('abort', cancel, { once: true })
+          })
+        }
+        if (timeoutOneDraft) {
+          timeoutOneDraft = false
+          const error = new Error('llm timeout after 300000ms')
+          error.code = 'timeout'
+          throw error
+        }
+      }
       if (options.label === 'minutes-verify') {
         if (failFirstPartVerification > 0 && prompt.includes('[s0001 ')) {
           failFirstPartVerification -= 1
@@ -200,6 +232,43 @@ try {
   )
   const fallbackMd = readFileSync(join(fallbackDir, 'minutes.md'), 'utf8')
   assert.match(fallbackMd, /〔(待核实|Needs review|確認待ち)：/)
+
+  // A stop request aborts in-flight drafts and writes nothing over the old minutes.
+  const cancelDir = join(root, 'meetings', '20260101-120000')
+  mkdirSync(cancelDir)
+  hangDrafts = true
+  const controller = new AbortController()
+  const cancelledRun = service.generateMinutes(
+    cancelDir,
+    captions,
+    { minutesLanguage: 'auto', minutesModel: 'auto', minutesEffort: 'auto' },
+    { signal: controller.signal },
+  )
+  await new Promise(resolve => setTimeout(resolve, 30))
+  controller.abort()
+  await assert.rejects(cancelledRun, error => error.code === 'cancelled')
+  assert.equal(existsSync(join(cancelDir, 'minutes.md')), false, 'a cancelled run writes no minutes')
+  hangDrafts = false
+
+  // A timeout fails the run without immediately queueing the same slow call again.
+  const timeoutDir = join(root, 'meetings', '20260101-130000')
+  mkdirSync(timeoutDir)
+  calls.length = 0
+  timeoutOneDraft = true
+  await assert.rejects(
+    service.generateMinutes(timeoutDir, captions, {
+      minutesLanguage: 'auto',
+      minutesModel: 'auto',
+      minutesEffort: 'auto',
+    }),
+    error => error.code === 'timeout',
+  )
+  assert.equal(
+    calls.filter(call => call.kind === 'minutes').length,
+    chunks.length,
+    'a timed-out part is not retried, so the slow model is not queued twice',
+  )
+  assert.equal(existsSync(join(timeoutDir, 'minutes.md')), false, 'a timed-out run writes no minutes')
   console.log('long minutes: all assertions passed')
 } catch (error) {
   failure = error

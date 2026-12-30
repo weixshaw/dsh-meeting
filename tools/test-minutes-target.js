@@ -45,6 +45,7 @@ const prompts = []
 const generated = []
 const detailIds = []
 let correcting = true
+let hangDraft = false
 
 const client = {
   status: async () => state,
@@ -84,6 +85,17 @@ const client = {
 const llm = {
   askJson: async (prompt, _model, options) => {
     prompts.push(prompt)
+    if (options.label === 'minutes' && hangDraft) {
+      await new Promise((resolve, reject) => {
+        const cancel = () => {
+          const error = new Error('minutes generation cancelled')
+          error.code = 'cancelled'
+          reject(error)
+        }
+        if (options.signal?.aborted) return cancel()
+        options.signal?.addEventListener('abort', cancel, { once: true })
+      })
+    }
     if (options.label === 'minutes-verify') {
       return {
         verdicts: [
@@ -197,6 +209,32 @@ try {
     generated.some(body => body.error === 'no-target'),
     'the targetless request is answered as an error',
   )
+
+  // A stop request is noticed by the host loop, aborts the draft, clears the
+  // engine state and does not write or overwrite minutes.
+  hangDraft = true
+  const promptsBeforeCancel = prompts.length
+  state.minutesRequest += 1
+  state.minutesRequestDir = recutDir
+  state.minutesGenerating = true
+  assert.ok(await waitFor(() => prompts.length > promptsBeforeCancel, 6000), 'the run starts a draft call')
+  const promptsAtCancel = prompts.length
+  state.minutesCancelling = true
+  assert.ok(
+    await waitFor(() => generated.some(body => body.cancelled === true && body.dir === recutDir), 6000),
+    'the host reports the cancelled run for the requested meeting',
+  )
+  await sleep(200)
+  assert.equal(existsSync(join(recutDir, 'minutes.md')), false, 'a cancelled run writes no minutes file')
+  assert.equal(prompts.length, promptsAtCancel, 'a cancelled run starts no further model calls')
+  assert.equal(state.minutesGenerating, false, 'cancelling clears the generating state')
+  assert.equal(
+    generated.some(body => body.cancelled === true && body.error),
+    false,
+    'a cancellation is not reported as a model failure',
+  )
+  state.minutesCancelling = false
+  hangDraft = false
 
   console.log('minutes target: all assertions passed')
 } catch (error) {
