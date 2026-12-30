@@ -6026,6 +6026,14 @@ window.__ModuleLoader__.load({
             body: '{}',
           })
           const body = await response.json().catch(() => ({}))
+          if (response.status === 404) {
+            pushNotice(
+              eventNotice('minutesHint', t('minutesCancelNeedsRestart'), 'error', {
+                meetingId: viewing ? viewing.id : meetingKeyOf(state.dir),
+              }),
+            )
+            return
+          }
           if (!response.ok) throw new Error(`HTTP ${response.status}`)
           if (body.cancelling !== true) {
             setPending(null)
@@ -6038,7 +6046,7 @@ window.__ModuleLoader__.load({
             }),
           )
         }
-      }, [t, viewing, state.dir, pushNotice, refreshMinutes])
+      }, [t, viewing, state.dir, pushNotice, refreshMinutes, meetingKeyOf])
       const copyMinutes = () => {
         const source = viewing ? viewing.minutes : minutes
         void writeClipboard(String(source || ''))

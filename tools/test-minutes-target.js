@@ -236,6 +236,26 @@ try {
   state.minutesCancelling = false
   hangDraft = false
 
+  // A stop pressed before the host starts the run clears the queued request.
+  const promptsBeforeQueuedCancel = prompts.length
+  const cancelledBeforeQueued = generated.filter(body => body.cancelled === true && body.dir === recutDir).length
+  state.minutesRequest += 1
+  state.minutesRequestDir = recutDir
+  state.minutesGenerating = true
+  state.minutesCancelling = true
+  assert.ok(
+    await waitFor(
+      () => generated.filter(body => body.cancelled === true && body.dir === recutDir).length > cancelledBeforeQueued,
+      8000,
+    ),
+    'a queued stop is acknowledged without a run',
+  )
+  await sleep(200)
+  assert.equal(state.minutesGenerating, false, 'a queued stop clears the generating state')
+  assert.equal(prompts.length, promptsBeforeQueuedCancel, 'a queued stop starts no model call')
+  assert.equal(existsSync(join(recutDir, 'minutes.md')), false, 'a queued stop writes no minutes')
+  state.minutesCancelling = false
+
   console.log('minutes target: all assertions passed')
 } catch (error) {
   failure = error

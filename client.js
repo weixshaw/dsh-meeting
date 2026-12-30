@@ -509,6 +509,7 @@
       minutesDrafting: '生成中 {done}/{total}',
       minutesVerifying: '核实中 {done}/{total}',
       minutesCancelFailed: '停止失败，请重试',
+      minutesCancelNeedsRestart: '引擎尚未更新，请完全退出并重新打开 DSH 后再停止',
       minutesFailed: '生成纪要失败，请稍后重试',
       minutesTimeout: '生成超时，请稍后重试（长会议需要更久）',
       minutesVerified: '引用已核实 · {n} 条',
@@ -991,6 +992,7 @@
       minutesDrafting: 'Generating {done}/{total}',
       minutesVerifying: 'Verifying {done}/{total}',
       minutesCancelFailed: 'Could not stop generation; try again',
+      minutesCancelNeedsRestart: 'The engine is still the old version; quit and reopen DSH before stopping',
       minutesFailed: 'Could not generate minutes; try again later.',
       minutesTimeout: 'Generation timed out; try again later (long meetings take longer).',
       minutesVerified: 'Citations verified · {n} items',
@@ -1492,6 +1494,7 @@
       minutesDrafting: '生成中 {done}/{total}',
       minutesVerifying: '検証中 {done}/{total}',
       minutesCancelFailed: '停止に失敗しました。もう一度お試しください',
+      minutesCancelNeedsRestart: 'エンジンが旧版のままです。DSH を完全に終了して開き直してから停止してください',
       minutesFailed: '議事録の生成に失敗しました。後でもう一度お試しください。',
       minutesTimeout: '生成がタイムアウトしました。後でもう一度お試しください（長い会議ほど時間がかかります）。',
       minutesVerified: '引用を検証済み · {n} 件',
@@ -9858,6 +9861,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               body: '{}',
             })
             const body = await response.json().catch(() => ({}))
+            if (response.status === 404) {
+              pushNotice(
+                eventNotice('minutesHint', t('minutesCancelNeedsRestart'), 'error', {
+                  meetingId: viewing ? viewing.id : meetingKeyOf(state.dir),
+                }),
+              )
+              return
+            }
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             if (body.cancelling !== true) {
               setPending(null)
@@ -9870,7 +9881,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               }),
             )
           }
-        }, [t, viewing, state.dir, pushNotice, refreshMinutes])
+        }, [t, viewing, state.dir, pushNotice, refreshMinutes, meetingKeyOf])
         const copyMinutes = () => {
           const source = viewing ? viewing.minutes : minutes
           void writeClipboard(String(source || ''))

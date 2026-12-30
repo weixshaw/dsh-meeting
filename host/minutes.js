@@ -675,6 +675,19 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
       // presence is the target signal; the counter alone can reset when the
       // engine restarts without the host.
       const manual = Boolean(state.minutesRequestDir) || request > lastMinutesRequest
+      // A stop pressed while the request is still waiting (another job running,
+      // or before this tick started it) must not leave the generating flag set.
+      // Clear it here instead of waiting for a run that never starts.
+      if (state.minutesCancelling === true) {
+        if (manual) lastMinutesRequest = request
+        const target = state.minutesRequestDir ?? null
+        try {
+          await client.api('/minutes/generated', { dir: target, cancelled: true })
+        } finally {
+          await client.api('/minutes/generating', { generating: false })
+        }
+        return
+      }
       // Do not consume a manual request until the engine is idle and every live
       // AI revision in flight has been stored. This freezes one consistent
       // raw+corrected evidence snapshot for both generation and verification.
