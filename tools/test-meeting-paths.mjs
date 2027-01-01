@@ -4,10 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import {
+  countJsonl,
   listMeetingIds,
   meetingAudioFile,
   meetingIdOf,
   meetingSourceDir,
+  meetingSummary,
+  readJsonl,
   readMeetingCaptions,
   readMeetingMeta,
   readSpeakerReport,
@@ -100,6 +103,14 @@ try {
 
   writeFileSync(join(dir, 'meta.json'), JSON.stringify({ startedAt: '2026-01-01T00:00:00.000Z', captions: 2 }))
   assert.equal(readMeetingMeta(root, id).captions, 2)
+  // The summary counts records the way readJsonl keeps them, without parsing.
+  writeFileSync(
+    join(dir, 'transcript.jsonl'),
+    '{"id":"s0001"}\n\n{"id":"s0002"}\r\n   \n{"id":"s0003"}\n{"id":"s0004"}',
+  )
+  assert.equal(meetingSummary(root, id).captions, 4, 'blank lines are skipped, an unterminated last record counts')
+  assert.equal(countJsonl(join(root, 'missing.jsonl')), 0)
+  assert.equal(readJsonl(join(dir, 'transcript.jsonl')).length, 4, 'and it agrees with what the reader keeps')
   assert.deepEqual(readMeetingMeta(root, 'missing'), {})
   assert.equal(readSpeakerReport(dir), null)
   assert.deepEqual(listMeetingIds(root), [id], 'only timestamp-named directories are meetings')

@@ -49,6 +49,37 @@ export function readJsonl(path) {
 }
 
 /**
+ * The number of records in a JSONL file, counted without decoding or parsing
+ * it. The library lists every meeting on each request and shows this count for
+ * each; reading 160,000 captions to count them was most of that request's time.
+ * The same blank lines `readJsonl` skips are skipped here; only a torn tail
+ * line, which it would also drop for failing to parse, is counted.
+ *
+ * @param {string} path
+ * @returns {number}
+ */
+export function countJsonl(path) {
+  let buffer
+  try {
+    buffer = readFileSync(path)
+  } catch {
+    return 0
+  }
+  let count = 0
+  let content = false
+  for (let i = 0; i < buffer.length; i++) {
+    const byte = buffer[i]
+    if (byte === 10) {
+      if (content) count++
+      content = false
+    } else if (byte !== 32 && byte !== 9 && byte !== 13) {
+      content = true
+    }
+  }
+  return content ? count + 1 : count
+}
+
+/**
  * Saved captions are the union of raw and final transcripts. Final wins for the
  * fields it carries, but it is allowed to be a partial projection; the raw log
  * remains the source of the complete caption sequence.
@@ -248,7 +279,7 @@ export function meetingSummary(root, id) {
     info,
     startedAt: meta.startedAt ?? id,
     durationSeconds: meta.durationSeconds ?? null,
-    captions: readJsonl(join(dir, MEETING_FILES.transcript)).length,
+    captions: countJsonl(join(dir, MEETING_FILES.transcript)),
     minutes: hasMinutes,
     // The re-cut's own minutes: the history badge lights for either version.
     recutMinutes: recutHasMinutes,
