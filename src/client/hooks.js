@@ -101,22 +101,29 @@ export function createHooks({
     }
     const streamOne = async file => {
       try {
-        const AudioContextClass = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
-        const Offline = typeof window !== 'undefined' && window.OfflineAudioContext
-        if (!AudioContextClass || !Offline) throw new Error('this page cannot decode audio')
-        const context = new AudioContextClass()
+        const Offline =
+          typeof window !== 'undefined' && (window.OfflineAudioContext || window.webkitOfflineAudioContext)
+        if (!Offline || typeof Offline.prototype.decodeAudioData !== 'function')
+          throw new Error('this page cannot decode audio')
+        // Decode straight to the recogniser's rate: the browser resamples as it
+        // decodes, so the full-length buffer it holds is 16 kHz rather than the
+        // file's 44.1 or 48 kHz — for a two-hour stereo file that is gigabytes
+        // less at the peak. A mono file at that rate needs no second pass at all;
+        // anything wider is mixed down once, and the wide buffer is let go
+        // before the first byte is sent.
+        let decoded = await new Offline(1, 1, 16000).decodeAudioData(await file.arrayBuffer())
         let samples
-        try {
-          const decoded = await context.decodeAudioData(await file.arrayBuffer())
-          const offline = new Offline(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000)
-          const source = offline.createBufferSource()
+        if (decoded.numberOfChannels === 1 && Math.abs(decoded.sampleRate - 16000) < 1) {
+          samples = decoded.getChannelData(0)
+        } else {
+          const mixer = new Offline(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000)
+          const source = mixer.createBufferSource()
           source.buffer = decoded
-          source.connect(offline.destination)
+          source.connect(mixer.destination)
           source.start(0)
-          samples = (await offline.startRendering()).getChannelData(0)
-        } finally {
-          void context.close()
+          samples = (await mixer.startRendering()).getChannelData(0)
         }
+        decoded = null
         await startMeeting()
         const token = await getEngineToken()
         const socket = new WebSocket(`${WS_ORIGIN}/ingest?token=${encodeURIComponent(token)}`)

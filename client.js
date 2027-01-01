@@ -4785,22 +4785,23 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       }
       const streamOne = async file => {
         try {
-          const AudioContextClass = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
-          const Offline = typeof window !== 'undefined' && window.OfflineAudioContext
-          if (!AudioContextClass || !Offline) throw new Error('this page cannot decode audio')
-          const context = new AudioContextClass()
+          const Offline =
+            typeof window !== 'undefined' && (window.OfflineAudioContext || window.webkitOfflineAudioContext)
+          if (!Offline || typeof Offline.prototype.decodeAudioData !== 'function')
+            throw new Error('this page cannot decode audio')
+          let decoded = await new Offline(1, 1, 16e3).decodeAudioData(await file.arrayBuffer())
           let samples
-          try {
-            const decoded = await context.decodeAudioData(await file.arrayBuffer())
-            const offline = new Offline(1, Math.max(1, Math.ceil(decoded.duration * 16e3)), 16e3)
-            const source = offline.createBufferSource()
+          if (decoded.numberOfChannels === 1 && Math.abs(decoded.sampleRate - 16e3) < 1) {
+            samples = decoded.getChannelData(0)
+          } else {
+            const mixer = new Offline(1, Math.max(1, Math.ceil(decoded.duration * 16e3)), 16e3)
+            const source = mixer.createBufferSource()
             source.buffer = decoded
-            source.connect(offline.destination)
+            source.connect(mixer.destination)
             source.start(0)
-            samples = (await offline.startRendering()).getChannelData(0)
-          } finally {
-            void context.close()
+            samples = (await mixer.startRendering()).getChannelData(0)
           }
+          decoded = null
           await startMeeting()
           const token = await getEngineToken()
           const socket = new WebSocket(`${WS_ORIGIN}/ingest?token=${encodeURIComponent(token)}`)

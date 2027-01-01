@@ -2536,16 +2536,24 @@ try {
     }
     close() {}
   }
-  globalThis.window.AudioContext = class {
-    async decodeAudioData() {
-      return { duration: 3 }
-    }
-    async close() {}
-  }
+  // The import decodes through an offline context at the recogniser's rate. A
+  // mono file at that rate is streamed as decoded; a wider one is mixed down once.
+  let channels = 1
+  const offlineContexts = []
   globalThis.window.OfflineAudioContext = class {
-    constructor(channels, length, rate) {
+    constructor(count, length, rate) {
+      this.count = count
       this.length = length
       this.rate = rate
+      offlineContexts.push(this)
+    }
+    async decodeAudioData() {
+      return {
+        duration: 3,
+        numberOfChannels: channels,
+        sampleRate: this.rate,
+        getChannelData: () => new Float32Array(48000),
+      }
     }
     createBufferSource() {
       return { connect() {}, start() {} }
@@ -2592,8 +2600,42 @@ try {
     0,
     'no second import is offered while one is streaming',
   )
+  assert.deepEqual(
+    offlineContexts.map(context => [context.count, context.length, context.rate]),
+    [[1, 1, 16000]],
+    "a mono file is decoded at the recogniser's rate and needs no second pass, so no full-length buffer at the file's rate is ever held",
+  )
+  // A stereo file is mixed down once at the same rate and streamed the same way.
+  await new Promise(resolve => setTimeout(resolve, 1800))
+  tree = render()
+  await settle()
+  channels = 2
+  importFrames.length = 0
+  const stereoInput = controls(tree, node => node.props?.type === 'file')[0]
+  assert.ok(stereoInput, 'the import is offered again once the first file is done')
+  stereoInput.props.onChange({
+    target: { files: [{ name: 'stereo.m4a', arrayBuffer: async () => new ArrayBuffer(16) }], value: 'x' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  await settle()
+  importSocket.onmessage({ data: JSON.stringify({ type: 'flow', running: true }) })
+  await new Promise(resolve => setTimeout(resolve, 200))
+  await settle()
+  assert.deepEqual(
+    offlineContexts.slice(1).map(context => [context.count, context.length, context.rate]),
+    [
+      [1, 1, 16000],
+      [1, 48000, 16000],
+    ],
+    'decoded at 16 kHz, then mixed down to three seconds of mono at 16 kHz',
+  )
+  assert.deepEqual(
+    importFrames.filter(frame => frame === 32000).length,
+    3,
+    'and the mix is streamed as the same three seconds of PCM16',
+  )
+  assert.deepEqual(importFrames.at(-1), { type: 'stop' })
   globalThis.WebSocket = undefined
-  delete globalThis.window.AudioContext
   delete globalThis.window.OfflineAudioContext
 
   console.log('client render: all assertions passed')
