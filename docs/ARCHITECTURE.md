@@ -49,7 +49,7 @@ Other shared modules:
 
 | Service | Responsibility |
 |---|---|
-| `capture` | microphone/remote PCM ingest, the serial caption queue, live captions, final transcript, and the optional second-pass refinement (`engine/lib/refine.js`) |
+| `capture` | microphone/remote PCM ingest, the serial caption queue (bounded to `MAX_PENDING_SECONDS` of audio waiting for the recogniser), live captions, final transcript, and the optional second-pass refinement (`engine/lib/refine.js`) |
 | `translate` | translation and live AI-correction queue, retries, automatic backfill window, stale-result guard and manual retranslation job state |
 | `diarization` | background pyannote community-1 frame-level separation per source track, owns separation activity/progress, and applies aligned caption speaker reports |
 | `voiceprints` | explicitly enrolled local speaker profiles, WeSpeaker embedding worker, opt-in low-priority newest-first live matching, and a separate match step for speakers already separated by diarization |
@@ -70,7 +70,8 @@ a second boundary; they are not authentication. `host/engine-client.js` and
 WebSocket use a query token because browser WebSocket clients cannot set a
 header. The browser fetches the capability from the authenticated DSH route,
 refreshes it once after a 401, and keeps it out of ordinary HTTP URLs. The token
-reaches the engine through its child environment, not argv.
+reaches the engine and the overlay through their child environment
+(`DSH_MEETING_TOKEN`), not argv.
 
 Concurrency rules:
 
@@ -85,7 +86,7 @@ Concurrency rules:
 
 `engine/lib/recognition.js` is the engine-aware readiness the start gate, `/state` and the download plan read (`recognitionStatus`), while `modelStatus().core` stays a report about the SenseVoice files for the Models tab. `engine/lib/vad-availability.js` answers the one question both engines share, kept free of the download imports so a worker can ask it.
 
-The live pass queues segments in `capture.submit` and transcribes them one after another, so an HTTP server that answers out of order cannot reorder captions, and `stop` drains the queue before sealing the meeting. The re-cut worker receives a `recognizerConfig` snapshot through `workerData` and builds the same recogniser.
+The live pass queues segments in `capture.submit` and transcribes them one after another, so captions stay in the order the VAD produced them and the recogniser is never asked for two segments at once. The audio waiting there is bounded (`MAX_PENDING_SECONDS`): a live recording gives up its oldest waiting segments past it — `/state` carries the count as `droppedCaptions`, and the recording keeps every word for a re-cut — while an import is asked over its own socket to stop sending (`{type: 'flow', running: false}` on `/ingest`) until the recogniser has caught up, so a file streamed faster than it transcribes never piles up. `stop` drains the queue before sealing the meeting — within `DRAIN_TIMEOUT_MS` for a live recording, and for an import until three recogniser failures in a row — and whatever still waits is given up on rather than appended to a meeting that is already being finalized. The re-cut worker receives a `recognizerConfig` snapshot through `workerData` and builds the same recogniser.
 
 `engine/lib/refine.js` is the post-meeting second pass: every caption's audio span (±0.2 s) is recognised again through the same recogniser, one request per caption, with `refinePrompt` as the standing prompt and the previous line as context. `refineAvailable` requires a ready `openai-http` engine, so under SenseVoice the capability is false and `/state` reports `refine: false`. `assignRefined` attaches the surviving candidates as `refined` beside the untouched `text` after the boilerplate/hallucination and length-ratio filters, and the candidates are also written to `transcript.whisper.jsonl` (the file name is kept for compatibility).
 

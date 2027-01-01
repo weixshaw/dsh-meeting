@@ -4802,10 +4802,43 @@ window.__ModuleLoader__.load({
             socket.onopen = resolve
             socket.onerror = () => reject(new Error('the engine refused the audio stream'))
           })
+          // The engine asks the sender to wait while the recogniser is behind,
+          // so a file streamed faster than it can transcribe does not pile up
+          // inside the engine. Everything else this socket carries is a caption
+          // broadcast the import has no use for.
+          let sending = true
+          let resume = null
+          const waitForGoAhead = () =>
+            new Promise(resolve => {
+              resume = resolve
+            })
+          const wake = () => {
+            const waiting = resume
+            resume = null
+            if (waiting) waiting()
+          }
+          socket.onmessage = event => {
+            let message
+            try {
+              message = JSON.parse(String(event.data))
+            } catch {
+              return
+            }
+            if (!message || message.type !== 'flow') return
+            sending = message.running !== false
+            if (sending) wake()
+          }
+          // A socket that closes while the sender waits must not wait forever.
+          socket.onclose = () => {
+            sending = true
+            wake()
+          }
           socket.send(JSON.stringify({ type: 'meta', name: file.name }))
           const chunk = 16000
           const bytes = new Int16Array(chunk)
           for (let at = 0; at < samples.length; at += chunk) {
+            while (!sending) await waitForGoAhead()
+            if (socket.readyState !== 1) throw new Error('the engine closed the audio stream')
             const slice = samples.subarray(at, Math.min(samples.length, at + chunk))
             for (let i = 0; i < slice.length; i++) {
               bytes[i] = Math.max(-32768, Math.min(32767, Math.round(slice[i] * 32767)))
@@ -7116,6 +7149,17 @@ window.__ModuleLoader__.load({
           tone: skipped.code === 'failed' ? 'error' : 'info',
           text: t('skipped', { reason: skippedReason(t, skipped) }),
           signature: `skipped:${skipped.code}:${skipped.minutes ?? ''}:${skipped.max ?? ''}:${skipped.dir ?? ''}:${state.refineRev ?? 0}`,
+        })
+      }
+      // The engine gives up its oldest waiting captions when the recogniser
+      // cannot keep up with a live microphone; the count belongs to this session.
+      const droppedCount = Number(state.droppedCaptions) || 0
+      if (droppedCount > 0 && onLiveMeeting) {
+        entries.push({
+          key: 'droppedCaptions',
+          tone: 'error',
+          text: t('captionsDropped', { n: droppedCount }),
+          signature: `dropped:${droppedCount}:${state.dir ?? ''}`,
         })
       }
       if (!recording && onLiveMeeting && failedTranslations > 0) {

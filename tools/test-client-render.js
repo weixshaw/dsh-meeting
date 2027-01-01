@@ -2490,14 +2490,24 @@ try {
   // ── importing a recording: decoded here, streamed to /ingest like a microphone ──
   const importFrames = []
   let importSocketUrl = null
+  let importSocket = null
   globalThis.WebSocket = class {
     constructor(url) {
       importSocketUrl = url
+      importSocket = this
       this.bufferedAmount = 0
+      this.readyState = 1
       setTimeout(() => this.onopen && this.onopen(), 0)
     }
     send(data) {
       importFrames.push(typeof data === 'string' ? JSON.parse(data) : data.byteLength)
+      // After the first second of audio the engine reports that its
+      // recogniser is behind; the sender must hold the rest until it recovers.
+      if (importFrames.length === 2)
+        setTimeout(
+          () => this.onmessage && this.onmessage({ data: JSON.stringify({ type: 'flow', running: false }) }),
+          0,
+        )
     }
     close() {}
   }
@@ -2537,15 +2547,19 @@ try {
     importSocketUrl && importSocketUrl.includes('/ingest?token='),
     'the audio streams over the ingest socket with the token',
   )
+  await new Promise(resolve => setTimeout(resolve, 60))
   assert.deepEqual(
-    importFrames[0],
-    { type: 'meta', name: 'memo.mp3' },
-    'the file name travels first, for the meeting metadata',
+    importFrames,
+    [{ type: 'meta', name: 'memo.mp3' }, 32000],
+    'the file name travels first, for the meeting metadata, and the sender waits when the engine says the recogniser is behind',
   )
+  importSocket.onmessage({ data: JSON.stringify({ type: 'flow', running: true }) })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  await settle()
   assert.deepEqual(
     importFrames.slice(1, -1),
     [32000, 32000, 32000],
-    'three seconds of 16 kHz PCM16, one second per frame',
+    'three seconds of 16 kHz PCM16, one second per frame, all of them sent once the engine is ready',
   )
   assert.deepEqual(importFrames.at(-1), { type: 'stop' }, 'the import stops the meeting when the audio ends')
   assert.equal(

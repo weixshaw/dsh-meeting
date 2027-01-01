@@ -89,6 +89,8 @@ export function buildStateView({
     micDeviceId: settings.micDeviceId ?? '',
     llmRoutes: state.llmRoutes,
     speakers: state.speakerCount,
+    // Segments the recogniser never got to in this session; the page says so.
+    droppedCaptions: state.droppedCaptions ?? 0,
     captions: state.captions.slice(-caps.stateCaptionWindow),
     // The same captions as dialogue: one entry per speaker turn.
     turns: buildTurns(state.captions.slice(-caps.stateCaptionWindow)),

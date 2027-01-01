@@ -240,8 +240,9 @@ function onIngestFrame(socket, data, isBinary, trackInfo = { legacy: true, track
     try {
       const message = JSON.parse(data.toString())
       if (message.type === 'stop') void runtime.capture.stop()
-      // An import names its file before streaming; the meeting remembers it.
-      if (message.type === 'meta' && typeof message.name === 'string') runtime.capture.noteImport(message.name)
+      // An import names its file before streaming; the meeting remembers it,
+      // and the socket is the one the engine later asks to wait.
+      if (message.type === 'meta' && typeof message.name === 'string') runtime.capture.noteImport(message.name, socket)
       if (message.type === 'start') runtime.capture.start()
       if (message.type === 'stats') {
         state.clientStats = message
@@ -285,8 +286,9 @@ function onIngestFrame(socket, data, isBinary, trackInfo = { legacy: true, track
 
 runtime.capture.loadLatestMeeting()
 migrateMinutes(ROOT)
-// An engine killed hard cannot run shutdown(), and Windows does not reap a child
-// with its parent, so a previous overlay can still be on screen here.
+// An engine killed hard cannot run shutdown(), and a LaunchServices-launched
+// helper is not reaped with its parent, so a previous overlay can still be on
+// screen here.
 killStaleSidecars(PORT)
 
 /**
@@ -333,9 +335,9 @@ server.listen(PORT, ENGINE_HOST, () => {
   console.log(
     `[engine] listening on http://${ENGINE_HOST}:${PORT} (models=${MODELS}, data=${DATA_ROOT}, cache=${CACHE_ROOT}, meetings=${ROOT}, host_modules=${hostModulesDir() || 'none'})`,
   )
-  // macOS keeps the helper warm while the setting is on (it is opt-in there).
-  // Then a meeting starts on two tracks without waiting for a cold helper or a
-  // first-use permission prompt. Windows keeps its on-demand start at record time.
+  // macOS keeps the helper warm while the setting is on, so a meeting starts
+  // on two tracks without waiting for a cold helper or a first-use permission
+  // prompt.
   if (process.platform === 'darwin' && runtime.settings.remoteMeeting === true) {
     runtime.sidecars.ensureSystemAudio(true)
   }

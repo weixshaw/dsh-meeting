@@ -15,6 +15,8 @@ export function createRecordingState() {
     captions: [],
     seq: 0,
     tracks: [],
+    /** Segments this session gave up on; every `start` resets it. */
+    droppedCaptions: 0,
   }
 }
 

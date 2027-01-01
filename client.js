@@ -838,6 +838,7 @@
       segments: '{n} 段',
       translatingPending: '翻译补全中 · 还剩 {n} 条',
       translatingFailed: '翻译失败 {n} 条',
+      captionsDropped: '识别服务跟不上实时进度，已跳过 {n} 段字幕；录音完整，会后可用「精切」补回',
       retryTranslate: '重试失败',
       retranslate: '重新翻译',
       retranslateRunning: '重译中 {done}/{total}',
@@ -1340,6 +1341,8 @@
       segments: '{n} captions',
       translatingPending: 'Translating · {n} left',
       translatingFailed: '{n} translations failed',
+      captionsDropped:
+        'The recogniser fell behind: {n} captions were skipped. The recording is complete; a re-cut recovers them.',
       retryTranslate: 'Retry failed',
       retranslate: 'Retranslate',
       retranslateRunning: 'Retranslating {done}/{total}',
@@ -1834,6 +1837,7 @@
       segments: '{n} 件',
       translatingPending: '翻訳を補完中 · 残り {n} 件',
       translatingFailed: '翻訳に失敗 {n} 件',
+      captionsDropped: '認識が追いつかず {n} 件の字幕をスキップしました。録音は完全なので、後から再分割で補えます。',
       retryTranslate: '失敗を再試行',
       retranslate: '再翻訳',
       retranslateRunning: '再翻訳中 {done}/{total}',
@@ -8617,10 +8621,38 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               socket.onopen = resolve
               socket.onerror = () => reject(new Error('the engine refused the audio stream'))
             })
+            let sending = true
+            let resume = null
+            const waitForGoAhead = () =>
+              new Promise(resolve => {
+                resume = resolve
+              })
+            const wake = () => {
+              const waiting = resume
+              resume = null
+              if (waiting) waiting()
+            }
+            socket.onmessage = event => {
+              let message
+              try {
+                message = JSON.parse(String(event.data))
+              } catch {
+                return
+              }
+              if (!message || message.type !== 'flow') return
+              sending = message.running !== false
+              if (sending) wake()
+            }
+            socket.onclose = () => {
+              sending = true
+              wake()
+            }
             socket.send(JSON.stringify({ type: 'meta', name: file.name }))
             const chunk = 16e3
             const bytes = new Int16Array(chunk)
             for (let at = 0; at < samples.length; at += chunk) {
+              while (!sending) await waitForGoAhead()
+              if (socket.readyState !== 1) throw new Error('the engine closed the audio stream')
               const slice = samples.subarray(at, Math.min(samples.length, at + chunk))
               for (let i = 0; i < slice.length; i++) {
                 bytes[i] = Math.max(-32768, Math.min(32767, Math.round(slice[i] * 32767)))
@@ -10950,6 +10982,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             tone: skipped.code === 'failed' ? 'error' : 'info',
             text: t('skipped', { reason: skippedReason(t, skipped) }),
             signature: `skipped:${skipped.code}:${skipped.minutes ?? ''}:${skipped.max ?? ''}:${skipped.dir ?? ''}:${state.refineRev ?? 0}`,
+          })
+        }
+        const droppedCount = Number(state.droppedCaptions) || 0
+        if (droppedCount > 0 && onLiveMeeting) {
+          entries.push({
+            key: 'droppedCaptions',
+            tone: 'error',
+            text: t('captionsDropped', { n: droppedCount }),
+            signature: `dropped:${droppedCount}:${state.dir ?? ''}`,
           })
         }
         if (!recording && onLiveMeeting && failedTranslations > 0) {

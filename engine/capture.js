@@ -55,8 +55,22 @@ export function pcm16ToFloat(buf) {
 /** Mic audio is 16 kHz mono; the byte-to-second conversion lives here. */
 const SAMPLE_RATE = 16000
 
-/** How long `stop` waits for queued captions before sealing the meeting anyway. */
+/**
+ * How long `stop` waits for queued captions before sealing the meeting anyway.
+ * `caps.drainTimeoutMs` overrides it, which is how a test shortens the wait.
+ */
 export const DRAIN_TIMEOUT_MS = 30_000
+/**
+ * The audio that may wait for the recogniser at once, in seconds (about 64 KB
+ * each). A microphone cannot pause: a live meeting drops its oldest waiting
+ * segments beyond it, because captions minutes behind are not captions any
+ * more, and the recording keeps every word for a re-cut. An import is never
+ * cut short; its sender is asked to wait instead, so a file streamed faster
+ * than the recogniser can transcribe cannot pile up inside the engine.
+ */
+export const MAX_PENDING_SECONDS = 60
+/** Recogniser failures in a row after which the rest of the queue is abandoned. */
+export const FAILURE_LIMIT = 3
 
 /** The old worklet's limiter, kept for the compatibility mix written beside source tracks. */
 function softLimit(value) {
@@ -77,30 +91,146 @@ export function createCapture(runtime) {
   let tracked = null
   let warnedTrackMismatch = false
   /**
-   * The caption queue. A recogniser may answer out of order (an HTTP server
-   * with several segments in flight) and captions may not land so: every
-   * segment is transcribed after the previous one has been appended, which
-   * also keeps `state.seq` and `transcript.jsonl` in one order.
+   * The caption queue. Every segment is transcribed after the previous one has
+   * been appended, so captions land in the order the VAD produced them, the
+   * recogniser is never asked for two segments at once, and `state.seq` and
+   * `transcript.jsonl` share one order. A recogniser slower than the audio
+   * arrives would let the chain grow without end, so the audio waiting in it
+   * is kept under `MAX_PENDING_SECONDS` (see `keepBounded`).
    */
   let queue = Promise.resolve()
+  /** Segments queued but not yet handed to the recogniser, oldest first. */
+  const waiting = new Set()
+  /** Seconds of audio in `waiting`. */
+  let waitingSeconds = 0
+  /** The entry being transcribed, if any. */
+  let active = null
+  /** The meeting the queue accepts captions for; null once that meeting is sealed. */
+  let accepting = null
   /** The in-flight `stop()`, so a second request joins it instead of racing. */
   let stopping = null
   /** The recogniser's configuration key; a settings change rebuilds it on the next caption. */
   let recognizerKey = ''
   /** The file an import streams from, kept for meta.json; null for a live recording. */
   let importName = null
+  /** The socket an import streams from, and whether it has been asked to wait. */
+  let importSocket = null
+  let importPaused = false
+  /** Recogniser failures in a row; a success resets it. */
+  let failures = 0
 
   /** An import names its source file; it is written into the meeting's meta.json. */
-  service.noteImport = name => {
+  service.noteImport = (name, socket = null) => {
     importName = String(name).trim().slice(0, 200) || null
+    importSocket = importName ? (socket ?? null) : null
+  }
+
+  /** Whether an entry may still become a caption: not given up on, and its meeting still open. */
+  const isCurrent = entry => !entry.dropped && entry.dir !== null && accepting === entry.dir
+
+  /** Forget one waiting segment; its audio stays in the recording for a re-cut. */
+  function drop(entry) {
+    if (!waiting.delete(entry)) return false
+    waitingSeconds -= entry.seconds
+    entry.dropped = true
+    const { state } = runtime
+    state.droppedCaptions = (state.droppedCaptions ?? 0) + 1
+    return true
+  }
+
+  /** Tell an import whether to keep sending; only its own socket is asked. */
+  function sendFlow(running) {
+    const socket = importSocket
+    if (!socket || socket.readyState !== (runtime.webSocket?.OPEN ?? 1)) return
+    try {
+      socket.send(JSON.stringify({ type: 'flow', running }))
+    } catch {
+      /* an import that went away ends on its own */
+    }
+  }
+
+  /** Pause an import while more than the bound waits; let it continue once half caught up. */
+  function updateFlow() {
+    if (!importSocket) return
+    if (!importPaused && waitingSeconds > MAX_PENDING_SECONDS) {
+      importPaused = true
+      sendFlow(false)
+      console.log(`[engine] import asked to wait: ${Math.round(waitingSeconds)}s of audio queued for the recogniser`)
+    } else if (importPaused && waitingSeconds <= MAX_PENDING_SECONDS / 2) {
+      importPaused = false
+      sendFlow(true)
+    }
+  }
+
+  /**
+   * Keep the waiting audio under the bound. A live recording cannot pause a
+   * microphone, so its oldest waiting segments go; an import is asked to wait.
+   */
+  function keepBounded() {
+    if (importSocket) return updateFlow()
+    for (const entry of waiting) {
+      if (waitingSeconds <= MAX_PENDING_SECONDS) break
+      if (drop(entry)) {
+        console.warn(`[engine] caption skipped: the recogniser is ${Math.round(waitingSeconds)}s behind`)
+      }
+    }
+  }
+
+  /**
+   * Give up on every segment still waiting. A meeting sealed with captions
+   * still queued closes the queue, so none lands in a file that has already
+   * been finalized; repeated recogniser failures only clear what waits, since
+   * the rest would fail one timeout at a time.
+   *
+   * @param {string} reason for the log
+   * @param {{close?: boolean}} [options] `close` also stops accepting captions
+   */
+  function abandon(reason, { close = true } = {}) {
+    if (close) accepting = null
+    let count = 0
+    for (const entry of waiting) if (drop(entry)) count++
+    // Its request may still come back; `emit` checks the flag before committing.
+    if (close && active && !active.dropped) {
+      active.dropped = true
+      runtime.state.droppedCaptions = (runtime.state.droppedCaptions ?? 0) + 1
+      count++
+    }
+    if (count > 0) console.error(`[engine] ${count} caption(s) not transcribed: ${reason}`)
+    failures = 0
+  }
+
+  /** The entry's turn: it is no longer waiting, and may have been given up on. */
+  function takeTurn(entry) {
+    if (waiting.delete(entry)) waitingSeconds -= entry.seconds
+    updateFlow()
+    return isCurrent(entry)
   }
 
   /** Queue one segment; captions land in the order the VAD produced them. */
   function submit(segment) {
+    const entry = { segment, dir: accepting, seconds: segment.samples.length / SAMPLE_RATE }
+    if (isCurrent(entry)) {
+      waiting.add(entry)
+      waitingSeconds += entry.seconds
+      keepBounded()
+    } else if (segment.samples.length > 0) {
+      runtime.state.droppedCaptions = (runtime.state.droppedCaptions ?? 0) + 1
+    }
     queue = queue
-      .then(() => service.emit(segment))
+      .then(async () => {
+        if (!takeTurn(entry)) return
+        active = entry
+        try {
+          await service.emit(segment, entry)
+          failures = 0
+        } finally {
+          active = null
+        }
+      })
       .catch(error => {
         console.error('[engine] caption failed:', error?.message ?? error)
+        if (++failures >= FAILURE_LIMIT)
+          abandon(`the recogniser failed ${FAILURE_LIMIT} times in a row`, { close: false })
       })
     return queue
   }
@@ -166,6 +296,11 @@ export function createCapture(runtime) {
     mkdirSync(dir, { recursive: true })
     state.status = 'recording'
     state.dir = dir
+    // Segments queued for an earlier meeting carry its directory and are
+    // skipped when their turn comes, so they can never land in this one.
+    accepting = dir
+    failures = 0
+    state.droppedCaptions = 0
     state.startedAt = Date.now()
     state.captions = []
     state.seq = 0
@@ -244,6 +379,9 @@ export function createCapture(runtime) {
     tail.sort((a, b) => a.t0 - b.t0)
     for (const segment of tail) submit(segment)
     await drainQueue()
+    // Whatever still waits is given up on here, not transcribed later into a
+    // meeting whose files are already being finalized.
+    abandon(importName ? 'the import was sealed' : 'the meeting was sealed')
     runtime.wavWriter?.close()
     runtime.wavWriter = null
     if (tracked) {
@@ -283,6 +421,8 @@ export function createCapture(runtime) {
     }
     state.status = 'idle'
     importName = null
+    importSocket = null
+    importPaused = false
     runtime.voiceprints?.resetLive()
     // The only window in which the host may still fill gaps on its own. It is
     // bounded, and it is not re-opened by a restart: a restored meeting has no
@@ -324,20 +464,53 @@ export function createCapture(runtime) {
   }
 
   /**
-   * Wait for every queued caption. The wait is bounded: a server that accepts
-   * requests and never answers would otherwise hold the stop for one timeout
-   * per queued segment, and those captions are lost either way.
+   * Wait for every queued caption.
+   *
+   * For a live recording the wait is bounded: a server that accepts requests
+   * and never answers would otherwise hold the stop for one timeout per queued
+   * segment, and those captions are lost either way. An import is not sealed
+   * on a clock — its sender waited for the recogniser, so what is left is
+   * bounded — and the failure limit is what ends a dead server.
    */
   async function drainQueue() {
+    if (importName) return queue
     let timer
     const cap = new Promise(resolve => {
       timer = setTimeout(() => {
         console.error('[engine] caption queue did not drain in time; the last captions may be missing')
         resolve()
-      }, DRAIN_TIMEOUT_MS)
+      }, runtime.caps?.drainTimeoutMs ?? DRAIN_TIMEOUT_MS)
     })
     await Promise.race([queue, cap])
     clearTimeout(timer)
+  }
+
+  /**
+   * Take back captions already committed: a microphone echo whose remote
+   * original was transcribed later. The state, the transcript file and the
+   * page all lose them together.
+   */
+  const withdrawCaptions = ids => {
+    const dropIds = new Set(ids)
+    const { state } = runtime
+    for (let i = state.captions.length - 1; i >= 0; i--) {
+      if (dropIds.has(state.captions[i].id)) state.captions.splice(i, 1)
+    }
+    try {
+      const path = join(state.dir, MEETING_FILES.transcript)
+      const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
+      const kept = lines.filter(line => {
+        try {
+          return !dropIds.has(JSON.parse(line).id)
+        } catch {
+          return true
+        }
+      })
+      writeFileSync(path, kept.length > 0 ? `${kept.join('\n')}\n` : '')
+    } catch (error) {
+      console.warn(`[engine] could not rewrite the transcript: ${error?.message ?? error}`)
+    }
+    runtime.broadcast({ type: 'caption', removed: ids })
   }
 
   /**
@@ -353,36 +526,11 @@ export function createCapture(runtime) {
    * retranslation of the saved meeting will see it.
    *
    * @param {{samples: Float32Array, t0: number, t1: number}} segment
+   * @param {{dir: string|null, dropped: boolean}} [entry] the queue's record of
+   *   this segment; a request that comes back after its meeting was sealed, or
+   *   for a meeting that has moved on, is not committed
    */
-  /**
-   * Take back captions already committed: a microphone echo whose remote
-   * original was transcribed later. The state, the transcript file and the
-   * page all lose them together.
-   */
-  const withdrawCaptions = ids => {
-    const drop = new Set(ids)
-    const { state } = runtime
-    for (let i = state.captions.length - 1; i >= 0; i--) {
-      if (drop.has(state.captions[i].id)) state.captions.splice(i, 1)
-    }
-    try {
-      const path = join(state.dir, MEETING_FILES.transcript)
-      const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
-      const kept = lines.filter(line => {
-        try {
-          return !drop.has(JSON.parse(line).id)
-        } catch {
-          return true
-        }
-      })
-      writeFileSync(path, kept.length > 0 ? `${kept.join('\n')}\n` : '')
-    } catch (error) {
-      console.warn(`[engine] could not rewrite the transcript: ${error?.message ?? error}`)
-    }
-    runtime.broadcast({ type: 'caption', removed: ids })
-  }
-
-  service.emit = async segment => {
+  service.emit = async (segment, entry = null) => {
     const { state, settings } = runtime
     if (!state.dir) return
     const lockedLanguage = lockedMeetingLanguage(settings)
@@ -394,6 +542,7 @@ export function createCapture(runtime) {
       return
     }
     const result = await recognizer.transcribe(segment.samples, lockedLanguage ?? runtime.language)
+    if (entry && !isCurrent(entry)) return
     if (!result.text) return
     // The VAD can pass a noise burst; drop captions that carry no words or sit near silence.
     if (!isMeaningfulText(result.text)) {

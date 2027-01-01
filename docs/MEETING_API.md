@@ -45,7 +45,7 @@ through the engine and replaced atomically:
 
 ## Import
 
-The page streams an uploaded audio file over `/ingest` as 16 kHz PCM16 frames after `POST /start`, first sending the control frame `{type: 'meta', name}`; the engine records `name` as `importedFrom` in `meta.json`, which `meetingSummary` returns, and the library shows it as an 导入 badge. Nothing else differs from a microphone recording.
+The page streams an uploaded audio file over `/ingest` as 16 kHz PCM16 frames after `POST /start`, first sending the control frame `{type: 'meta', name}`; the engine records `name` as `importedFrom` in `meta.json`, which `meetingSummary` returns, and the library shows it as an 导入 badge. The engine answers on the same socket with `{type: 'flow', running: false}` when more than a minute of the file is waiting for the recogniser and `{type: 'flow', running: true}` once half of it is transcribed; the sender holds its frames in between, so an import is never cut short the way a live recording drops its oldest waiting captions. Nothing else differs from a microphone recording.
 
 ## Turns
 

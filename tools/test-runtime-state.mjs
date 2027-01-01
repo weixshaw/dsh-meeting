@@ -189,6 +189,7 @@ assert.deepEqual(Object.keys(view), [
   'micDeviceId',
   'llmRoutes',
   'speakers',
+  'droppedCaptions',
   'captions',
   'turns',
   // notes and AI questions kept beside the meeting

@@ -105,6 +105,8 @@ export function createRuntime(options) {
 
     // Every `/ingest` connection; the caption events go back out over them.
     sockets: new Set(),
+    // The `ws` class, read for its OPEN constant by everything that sends.
+    webSocket: options.webSocket,
 
     /** Caps and limits the routes and the services share. */
     caps: {
