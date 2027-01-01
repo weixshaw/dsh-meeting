@@ -14,6 +14,7 @@ import {
   field,
   label2,
   mono,
+  READ_WIDTH,
   space,
   T,
   textButton,
@@ -56,20 +57,12 @@ export function createMasthead({
     )
   }
 
-  function MeetingActionBar({ context, actions, search }) {
-    return h(
-      'div',
-      {
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          gap: space.xs + 2,
-          flexWrap: 'wrap',
-          padding: `${space.xs + 2}px ${space.lg}px`,
-          borderBottom: `1px solid ${T.border1}`,
-          minWidth: 0,
-        },
-      },
+  /**
+   * `sheet` lines the bar's content up with a reading column below it (the
+   * library's); the rule under the bar still spans the page.
+   */
+  function MeetingActionBar({ context, actions, search, sheet = false }) {
+    const row = [
       ...context,
       // `actions` is one element (a tab's action component) or an array (the
       // library batch), so it is rendered as a child rather than spread.
@@ -94,6 +87,18 @@ export function createMasthead({
             search,
           )
         : null,
+    ]
+    const line = {
+      display: 'flex',
+      alignItems: 'center',
+      gap: space.xs + 2,
+      flexWrap: 'wrap',
+      minWidth: 0,
+    }
+    return h(
+      'div',
+      { style: { ...line, padding: `${space.xs + 2}px ${space.lg}px`, borderBottom: `1px solid ${T.border1}` } },
+      sheet ? h('div', { style: { ...line, flex: 1, maxWidth: READ_WIDTH, marginInline: 'auto' } }, ...row) : row,
     )
   }
 

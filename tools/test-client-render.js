@@ -759,6 +759,31 @@ try {
   tree = render()
   await settleAll()
   assert.equal(listNode.scrollTop, 5000, 'a reader within 48 px of the end is followed to the tail')
+  // While captions keep arriving, a reader who has scrolled up is offered the
+  // way back to the newest caption; a finished meeting is not nagged.
+  engineState.status = 'recording'
+  scrollTo(100)
+  tree = render()
+  await settle()
+  const backToLatest = buttons(tree).find(item => item.props?.['data-back-to-latest'] === 'true')
+  assert.ok(
+    backToLatest && textOf(backToLatest).includes('backToLatest'),
+    'while recording, the way back to the newest caption appears',
+  )
+  backToLatest.props.onClick()
+  tree = render()
+  await settle()
+  assert.equal(listNode.scrollTop, 5000, 'the button returns the reader to the tail')
+  assert.ok(!buttons(tree).some(item => item.props?.['data-back-to-latest'] === 'true'), 'and goes away once there')
+  engineState.status = 'idle'
+  scrollTo(100)
+  tree = render()
+  await settle()
+  assert.ok(
+    !buttons(tree).some(item => item.props?.['data-back-to-latest'] === 'true'),
+    'a finished meeting is not offered a follow it does not have',
+  )
+  scrollTo(5000)
   engineState.captions = captionsBefore
   scrollBox.current = null
   tree = render()

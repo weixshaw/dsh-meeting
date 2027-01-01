@@ -83,6 +83,14 @@ export const mono = Object.freeze({ fontVariantNumeric: 'tabular-nums' })
 export const space = Object.freeze({ xs: 4, sm: 8, md: 12, lg: 16, xl: 24 })
 export const radius = Object.freeze({ sm: 6, md: 10, lg: 12 })
 
+/**
+ * The widest a single reading column gets. A list or a document that fills a
+ * wide main panel puts its actions a screen away from its titles; past this
+ * width the column is centred and the margins stay empty. The two-column
+ * meeting view is not capped: both columns are under it already.
+ */
+export const READ_WIDTH = 1040
+
 /** The one animation: a gentle pulse on the recording dot, plus the static rules inline styles cannot express. */
 export const PULSE_ID = 'dsh-meeting-pulse'
 export const PAGE_CLASS = 'dsh-meeting-page'

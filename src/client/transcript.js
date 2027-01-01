@@ -295,6 +295,14 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
     play()
   }
 
+  /**
+   * The time column of a turn's later paragraphs. A paragraph that opens with
+   * its own time gets that time in a fixed gutter, so a wrapped line starts
+   * under the text, not under the time; the turn's first paragraph, which has
+   * no time of its own, leaves the gutter empty so the text edges line up.
+   */
+  const TIME_GUTTER = 48
+
   function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, onPlayText, speakerNumbers, captionsById }) {
     const paragraphs = turnParagraphs(turn, captionsById)
     const playText = onPlayText ?? onPlay
@@ -305,6 +313,8 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
     const translations = Object.entries(turn.translations ?? {}).filter(
       ([, line]) => typeof line === 'string' && line.trim(),
     )
+    const timeOf = para => (para.first && para.captionId && para.t0 != null ? para : null)
+    const timed = paragraphs.some((para, index) => index > 0 && timeOf(para))
     return h(
       'div',
       {
@@ -348,8 +358,9 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
           ? h('span', { style: { fontSize: type.xs, color: T.label2 } }, t('turnCount', { n: turn.count }))
           : null,
       ),
-      ...paragraphs.map((para, index) =>
-        h(
+      ...paragraphs.map((para, index) => {
+        const time = index > 0 ? timeOf(para) : null
+        return h(
           'p',
           {
             key: `${para.captionId ?? 'p'}${index}`,
@@ -364,26 +375,32 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
               boxShadow: para.captionId === playingId ? `inset 2px 0 0 ${ACCENT}` : undefined,
               borderRadius: radius.sm,
               scrollMarginBlock: 48,
+              ...(timed ? { display: 'flex', alignItems: 'baseline', columnGap: space.xs } : {}),
             },
           },
-          index > 0 && para.first && para.captionId && para.t0 != null
+          timed
             ? h(
-                'button',
-                {
-                  type: 'button',
-                  onClick: () => onPlay({ id: para.captionId, t0: para.t0, t1: para.t1, source: para.source }),
-                  title: `${playingId === para.captionId ? t('stopClip') : t('playClip')} · ${para.captionId}`,
-                  'aria-label': `${t('playClip')} ${fmtTime(para.t0)}`,
-                  style: {
-                    ...textButton(),
-                    ...mono,
-                    color: playingId === para.captionId ? ACCENT : T.label2,
-                    padding: 0,
-                    marginRight: space.xs,
-                    fontSize: type.xs,
-                  },
-                },
-                fmtTime(para.t0),
+                'span',
+                { style: { flex: `0 0 ${TIME_GUTTER}px`, whiteSpace: 'nowrap' } },
+                time
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        onClick: () => onPlay({ id: time.captionId, t0: time.t0, t1: time.t1, source: time.source }),
+                        title: `${playingId === time.captionId ? t('stopClip') : t('playClip')} · ${time.captionId}`,
+                        'aria-label': `${t('playClip')} ${fmtTime(time.t0)}`,
+                        style: {
+                          ...textButton(),
+                          ...mono,
+                          color: playingId === time.captionId ? ACCENT : T.label2,
+                          padding: 0,
+                          fontSize: type.xs,
+                        },
+                      },
+                      fmtTime(time.t0),
+                    )
+                  : null,
               )
             : null,
           h(
@@ -410,12 +427,17 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
                 }),
               ),
               className: 'dshm-hover-soft',
-              style: { cursor: 'pointer', borderRadius: radius.sm, outlineOffset: 2 },
+              style: {
+                cursor: 'pointer',
+                borderRadius: radius.sm,
+                outlineOffset: 2,
+                ...(timed ? { flex: '1 1 auto', minWidth: 0 } : {}),
+              },
             },
             markText(para.text, query),
           ),
-        ),
-      ),
+        )
+      }),
       translations.length > 0
         ? h(
             'div',
@@ -428,6 +450,8 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
               className: 'dshm-hover-soft',
               style: {
                 marginTop: space.xs,
+                // Under the text column, past the gutter.
+                paddingLeft: timed ? TIME_GUTTER + space.xs : 0,
                 fontSize: type.sm,
                 lineHeight: 1.6,
                 color: T.label2,
@@ -639,8 +663,8 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
     return when.fallback ? String(when.date ?? '') : [when.date, when.time].filter(Boolean).join(' ')
   }
 
-  function BackToPlayback({ t, view }) {
-    if (!view.playbackAway || !view.playingId) return null
+  /** A bar over the player with one way back: to the playing sentence, or to the newest one. */
+  function ReturnBar({ label, hint, marker, onReturn }) {
     return h(
       'div',
       {
@@ -658,9 +682,9 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
         {
           type: 'button',
           className: 'dshm-btn',
-          'data-back-to-playback': 'true',
-          title: t('backToPlaybackHint'),
-          onClick: view.returnToPlayback,
+          [marker]: 'true',
+          title: hint,
+          onClick: onReturn,
           style: {
             ...btnSecondary(),
             height: 26,
@@ -672,9 +696,32 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
             whiteSpace: 'nowrap',
           },
         },
-        `↓ ${t('backToPlayback')}`,
+        `↓ ${label}`,
       ),
     )
+  }
+
+  function BackToPlayback({ t, view }) {
+    if (!view.playbackAway || !view.playingId) return null
+    return h(ReturnBar, {
+      label: t('backToPlayback'),
+      hint: t('backToPlaybackHint'),
+      marker: 'data-back-to-playback',
+      onReturn: view.returnToPlayback,
+    })
+  }
+
+  /**
+   * While captions keep arriving, a reader who scrolled up has lost the
+   * follow; nothing else on the page says so or brings them back.
+   */
+  function BackToLatest({ t, onReturn }) {
+    return h(ReturnBar, {
+      label: t('backToLatest'),
+      hint: t('backToLatestHint'),
+      marker: 'data-back-to-latest',
+      onReturn,
+    })
   }
 
   function TranscriptSplitPane({
@@ -694,6 +741,9 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
     onCopyTranscript,
     listRef,
     onListScroll,
+    // The follow was lost while captions keep arriving; the bar is the way back.
+    away,
+    onReturnLatest,
   }) {
     const total = durationSeconds ?? (captions.length > 0 ? captions[captions.length - 1].t1 : 0)
     const transcriptTags = Array.isArray(tags)
@@ -867,10 +917,21 @@ export function createTranscript({ React, h, memo, renderCaptionText, serifTitle
               onToggleRefined: view.toggleRefined,
             }),
       ),
+      // Playback is the stronger claim on the reader's place: while audio plays,
+      // the way back is to the playing sentence, not to the tail.
+      away && !view.playingId ? h(BackToLatest, { t, onReturn: onReturnLatest }) : null,
       h(BackToPlayback, { t, view }),
       h(PlayerBar, { t, player, total }),
     )
   }
 
-  return { BackToPlayback, DialogueView, PlayerBar, TranscriptSplitPane, TranscriptView, dateLabelText }
+  return {
+    BackToLatest,
+    BackToPlayback,
+    DialogueView,
+    PlayerBar,
+    TranscriptSplitPane,
+    TranscriptView,
+    dateLabelText,
+  }
 }

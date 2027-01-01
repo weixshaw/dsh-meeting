@@ -17,6 +17,7 @@ import {
   label2,
   mono,
   optionStyle,
+  READ_WIDTH,
   SERIF,
   space,
   T,
@@ -486,7 +487,9 @@ export function createLibrary({ React, actionButton, h, highlightMatches, serifT
       )
     return h(
       'div',
-      null,
+      // One centred sheet: search, filters and rows share a reading width, so
+      // a row's actions stay near its title in a wide main panel.
+      { style: { width: '100%', maxWidth: READ_WIDTH, marginInline: 'auto' } },
       h(LibraryFilters, {
         t,
         filter,

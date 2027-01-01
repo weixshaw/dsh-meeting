@@ -598,6 +598,8 @@
       playbackPosition: '播放位置',
       backToPlayback: '回到播放位置',
       backToPlaybackHint: '你已滚动查看其他文字；点击回到当前播放的句子并继续跟随',
+      backToLatest: '回到最新',
+      backToLatestHint: '你已滚动查看之前的文字，新字幕不会再拉动列表；点击回到最新一句并继续跟随',
       playbackSeekHint: '拖动或使用方向键定位；播放中松开后从该位置继续',
       play: '播放',
       pause: '暂停',
@@ -1089,6 +1091,9 @@
       playbackPosition: 'Playback position',
       backToPlayback: 'Back to playback',
       backToPlaybackHint: 'You scrolled away; return to the playing sentence and resume following',
+      backToLatest: 'Back to latest',
+      backToLatestHint:
+        'You scrolled back and new captions no longer pull the list; return to the newest sentence and resume following',
       playbackSeekHint: 'Drag or use the arrow keys to seek. During playback, release to continue from that point.',
       play: 'Play',
       pause: 'Pause',
@@ -1592,6 +1597,8 @@
       playbackPosition: '再生位置',
       backToPlayback: '再生位置に戻る',
       backToPlaybackHint: 'スクロールして離れています。再生中の文へ戻り、追従を再開します',
+      backToLatest: '最新へ戻る',
+      backToLatestHint: '前へスクロールしたため、新しい字幕はリストを動かしません。最新の文へ戻り、追従を再開します',
       playbackSeekHint: 'ドラッグまたは矢印キーで移動。再生中は離した位置から続行します。',
       play: '再生',
       pause: '一時停止',
@@ -2260,6 +2267,7 @@
     CSS: () => CSS,
     PAGE_CLASS: () => PAGE_CLASS,
     PULSE_ID: () => PULSE_ID,
+    READ_WIDTH: () => READ_WIDTH,
     SERIF: () => SERIF,
     T: () => T,
     btnGhost: () => btnGhost,
@@ -2340,6 +2348,7 @@
   var mono = Object.freeze({ fontVariantNumeric: 'tabular-nums' })
   var space = Object.freeze({ xs: 4, sm: 8, md: 12, lg: 16, xl: 24 })
   var radius = Object.freeze({ sm: 6, md: 10, lg: 12 })
+  var READ_WIDTH = 1040
   var PULSE_ID = 'dsh-meeting-pulse'
   var PAGE_CLASS = 'dsh-meeting-page'
   var CSS = `
@@ -6336,6 +6345,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       if (typeof event.preventDefault === 'function') event.preventDefault()
       play()
     }
+    const TIME_GUTTER = 48
     function DialogueTurn({ t, turn, playingId, highlight, query, onPlay, onPlayText, speakerNumbers, captionsById }) {
       const paragraphs = turnParagraphs(turn, captionsById)
       const playText = onPlayText ?? onPlay
@@ -6346,6 +6356,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       const translations = Object.entries(turn.translations ?? {}).filter(
         ([, line]) => typeof line === 'string' && line.trim(),
       )
+      const timeOf = para => (para.first && para.captionId && para.t0 != null ? para : null)
+      const timed = paragraphs.some((para, index) => index > 0 && timeOf(para))
       return h(
         'div',
         {
@@ -6389,8 +6401,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             ? h('span', { style: { fontSize: type.xs, color: T.label2 } }, t('turnCount', { n: turn.count }))
             : null,
         ),
-        ...paragraphs.map((para, index) =>
-          h(
+        ...paragraphs.map((para, index) => {
+          const time = index > 0 ? timeOf(para) : null
+          return h(
             'p',
             {
               key: `${para.captionId ?? 'p'}${index}`,
@@ -6405,26 +6418,32 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 boxShadow: para.captionId === playingId ? `inset 2px 0 0 ${ACCENT}` : void 0,
                 borderRadius: radius.sm,
                 scrollMarginBlock: 48,
+                ...(timed ? { display: 'flex', alignItems: 'baseline', columnGap: space.xs } : {}),
               },
             },
-            index > 0 && para.first && para.captionId && para.t0 != null
+            timed
               ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    onClick: () => onPlay({ id: para.captionId, t0: para.t0, t1: para.t1, source: para.source }),
-                    title: `${playingId === para.captionId ? t('stopClip') : t('playClip')} · ${para.captionId}`,
-                    'aria-label': `${t('playClip')} ${fmtTime(para.t0)}`,
-                    style: {
-                      ...textButton(),
-                      ...mono,
-                      color: playingId === para.captionId ? ACCENT : T.label2,
-                      padding: 0,
-                      marginRight: space.xs,
-                      fontSize: type.xs,
-                    },
-                  },
-                  fmtTime(para.t0),
+                  'span',
+                  { style: { flex: `0 0 ${TIME_GUTTER}px`, whiteSpace: 'nowrap' } },
+                  time
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          onClick: () => onPlay({ id: time.captionId, t0: time.t0, t1: time.t1, source: time.source }),
+                          title: `${playingId === time.captionId ? t('stopClip') : t('playClip')} · ${time.captionId}`,
+                          'aria-label': `${t('playClip')} ${fmtTime(time.t0)}`,
+                          style: {
+                            ...textButton(),
+                            ...mono,
+                            color: playingId === time.captionId ? ACCENT : T.label2,
+                            padding: 0,
+                            fontSize: type.xs,
+                          },
+                        },
+                        fmtTime(time.t0),
+                      )
+                    : null,
                 )
               : null,
             h(
@@ -6451,12 +6470,17 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                   }),
                 ),
                 className: 'dshm-hover-soft',
-                style: { cursor: 'pointer', borderRadius: radius.sm, outlineOffset: 2 },
+                style: {
+                  cursor: 'pointer',
+                  borderRadius: radius.sm,
+                  outlineOffset: 2,
+                  ...(timed ? { flex: '1 1 auto', minWidth: 0 } : {}),
+                },
               },
               markText(para.text, query),
             ),
-          ),
-        ),
+          )
+        }),
         translations.length > 0
           ? h(
               'div',
@@ -6469,6 +6493,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 className: 'dshm-hover-soft',
                 style: {
                   marginTop: space.xs,
+                  // Under the text column, past the gutter.
+                  paddingLeft: timed ? TIME_GUTTER + space.xs : 0,
                   fontSize: type.sm,
                   lineHeight: 1.6,
                   color: T.label2,
@@ -6681,8 +6707,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       if (!when || typeof when === 'string') return String(when ?? '')
       return when.fallback ? String(when.date ?? '') : [when.date, when.time].filter(Boolean).join(' ')
     }
-    function BackToPlayback({ t, view }) {
-      if (!view.playbackAway || !view.playingId) return null
+    function ReturnBar({ label, hint: hint2, marker, onReturn }) {
       return h(
         'div',
         {
@@ -6700,9 +6725,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           {
             type: 'button',
             className: 'dshm-btn',
-            'data-back-to-playback': 'true',
-            title: t('backToPlaybackHint'),
-            onClick: view.returnToPlayback,
+            [marker]: 'true',
+            title: hint2,
+            onClick: onReturn,
             style: {
               ...btnSecondary(),
               height: 26,
@@ -6714,9 +6739,26 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               whiteSpace: 'nowrap',
             },
           },
-          `↓ ${t('backToPlayback')}`,
+          `↓ ${label}`,
         ),
       )
+    }
+    function BackToPlayback({ t, view }) {
+      if (!view.playbackAway || !view.playingId) return null
+      return h(ReturnBar, {
+        label: t('backToPlayback'),
+        hint: t('backToPlaybackHint'),
+        marker: 'data-back-to-playback',
+        onReturn: view.returnToPlayback,
+      })
+    }
+    function BackToLatest({ t, onReturn }) {
+      return h(ReturnBar, {
+        label: t('backToLatest'),
+        hint: t('backToLatestHint'),
+        marker: 'data-back-to-latest',
+        onReturn,
+      })
     }
     function TranscriptSplitPane({
       t,
@@ -6735,6 +6777,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
       onCopyTranscript,
       listRef,
       onListScroll,
+      // The follow was lost while captions keep arriving; the bar is the way back.
+      away,
+      onReturnLatest,
     }) {
       const total = durationSeconds ?? (captions.length > 0 ? captions[captions.length - 1].t1 : 0)
       const transcriptTags = Array.isArray(tags) ? tags.filter(tag => tag !== null && tag !== void 0 && tag !== '') : []
@@ -6906,11 +6951,22 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                 onToggleRefined: view.toggleRefined,
               }),
         ),
+        // Playback is the stronger claim on the reader's place: while audio plays,
+        // the way back is to the playing sentence, not to the tail.
+        away && !view.playingId ? h(BackToLatest, { t, onReturn: onReturnLatest }) : null,
         h(BackToPlayback, { t, view }),
         h(PlayerBar, { t, player, total }),
       )
     }
-    return { BackToPlayback, DialogueView, PlayerBar, TranscriptSplitPane, TranscriptView, dateLabelText }
+    return {
+      BackToLatest,
+      BackToPlayback,
+      DialogueView,
+      PlayerBar,
+      TranscriptSplitPane,
+      TranscriptView,
+      dateLabelText,
+    }
   }
 
   // src/client/minutes-view.js
@@ -8146,7 +8202,9 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         )
       return h(
         'div',
-        null,
+        // One centred sheet: search, filters and rows share a reading width, so
+        // a row's actions stay near its title in a wide main panel.
+        { style: { width: '100%', maxWidth: READ_WIDTH, marginInline: 'auto' } },
         h(LibraryFilters, {
           t,
           filter,
@@ -8705,20 +8763,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         h('rect', { x: 6, y: 21, width: 12, height: 1.6, rx: 0.8, fill: 'currentColor' }),
       )
     }
-    function MeetingActionBar({ context, actions, search }) {
-      return h(
-        'div',
-        {
-          style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: space.xs + 2,
-            flexWrap: 'wrap',
-            padding: `${space.xs + 2}px ${space.lg}px`,
-            borderBottom: `1px solid ${T.border1}`,
-            minWidth: 0,
-          },
-        },
+    function MeetingActionBar({ context, actions, search, sheet = false }) {
+      const row = [
         ...context,
         // `actions` is one element (a tab's action component) or an array (the
         // library batch), so it is rendered as a child rather than spread.
@@ -8743,6 +8789,18 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
               search,
             )
           : null,
+      ]
+      const line = {
+        display: 'flex',
+        alignItems: 'center',
+        gap: space.xs + 2,
+        flexWrap: 'wrap',
+        minWidth: 0,
+      }
+      return h(
+        'div',
+        { style: { ...line, padding: `${space.xs + 2}px ${space.lg}px`, borderBottom: `1px solid ${T.border1}` } },
+        sheet ? h('div', { style: { ...line, flex: 1, maxWidth: READ_WIDTH, marginInline: 'auto' } }, ...row) : row,
       )
     }
     function MeetingSearchBox({ t, search, query, occurrences, safeMatchIndex, onSearch, onStep }) {
@@ -10658,7 +10716,15 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         useTranscriptView,
         writeClipboard,
       } = hooks
-      const { BackToPlayback, DialogueView, PlayerBar, TranscriptSplitPane, TranscriptView, dateLabelText } = transcript
+      const {
+        BackToLatest,
+        BackToPlayback,
+        DialogueView,
+        PlayerBar,
+        TranscriptSplitPane,
+        TranscriptView,
+        dateLabelText,
+      } = transcript
       const { MinutesPane } = minutesView
       const { NotesQaPane } = notesQa
       const { EDITOR_ID, LibraryPane } = library
@@ -11359,6 +11425,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const listRef = React.useRef(null)
         const settingsButtonRef = React.useRef(null)
         const pinnedRef = React.useRef(true)
+        const [atTail, setAtTail] = React.useState(true)
         const [exportMenuId, setExportMenuId] = React.useState(null)
         React.useEffect(() => {
           if (typeof document === 'undefined' || !document.head) return void 0
@@ -11374,7 +11441,14 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         const onListScroll = event => {
           const node = event.currentTarget
           pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
+          setAtTail(pinnedRef.current)
           view.onTranscriptScroll(node)
+        }
+        const returnToLatest = () => {
+          pinnedRef.current = true
+          setAtTail(true)
+          const node = listRef.current
+          if (node) node.scrollTop = node.scrollHeight
         }
         const meetingKey = book.viewing ? book.viewing.id : state.dir
         const columnPreference = React.useRef(50)
@@ -11385,6 +11459,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
           if (lastAnchor.current.tab !== displayTab || lastAnchor.current.meetingKey !== meetingKey) {
             lastAnchor.current = { tab: displayTab, meetingKey }
             pinnedRef.current = true
+            setAtTail(true)
           }
           if (view.query || !pinnedRef.current) return
           node.scrollTop = node.scrollHeight
@@ -11409,6 +11484,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
         }
         const rowVisible =
           tab === 'library' ? (library2.rows?.length ?? 0) > 0 : Boolean(book.viewing) || captions.length > 0
+        const lostFollow = tab === 'transcript' && !atTail && (recording || Boolean(importProgress)) && !view.query
         const pickedCount = Object.keys(book.selected).filter(id => book.selected[id]).length
         const historyCount = library2.rows?.length ?? 0
         const context = []
@@ -11593,7 +11669,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
             : null,
           // Context actions and transcript search.
           rowVisible && !viewingLoading && (context.length || actions2 || search)
-            ? h(MeetingActionBar, { context, actions: actions2, search })
+            ? h(MeetingActionBar, { context, actions: actions2, search, sheet: tab === 'library' })
             : null,
           h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
           missingModelBanner
@@ -11684,6 +11760,8 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                       onCopyTranscript: copyTranscript,
                       listRef,
                       onListScroll,
+                      away: lostFollow,
+                      onReturnLatest: returnToLatest,
                     }),
                     h(MeetingRightPane, {
                       t,
@@ -11804,6 +11882,7 @@ registerProcessor('dsh-meeting-capture', CaptureProcessor)
                         }),
           ),
           !split && tab === 'transcript' && view.playbackAway && view.playingId ? h(BackToPlayback, { t, view }) : null,
+          !split && lostFollow && !view.playingId ? h(BackToLatest, { t, onReturn: returnToLatest }) : null,
           !split && tab === 'transcript' && player.available && !viewingLoading
             ? h(PlayerBar, { t, player, total: titleSource?.durationSeconds ?? captions.at(-1)?.t1 ?? 0 })
             : null,

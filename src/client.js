@@ -165,7 +165,15 @@ window.__ModuleLoader__.load({
       useTranscriptView,
       writeClipboard,
     } = hooks
-    const { BackToPlayback, DialogueView, PlayerBar, TranscriptSplitPane, TranscriptView, dateLabelText } = transcript
+    const {
+      BackToLatest,
+      BackToPlayback,
+      DialogueView,
+      PlayerBar,
+      TranscriptSplitPane,
+      TranscriptView,
+      dateLabelText,
+    } = transcript
     const { MinutesPane } = minutesView
     const { NotesQaPane } = notesQa
     const { EDITOR_ID, LibraryPane } = library
@@ -869,6 +877,9 @@ window.__ModuleLoader__.load({
       const listRef = React.useRef(null)
       const settingsButtonRef = React.useRef(null)
       const pinnedRef = React.useRef(true)
+      // The same fact as state, so the way back can be shown: while captions
+      // keep arriving, a reader who scrolled up has lost the follow.
+      const [atTail, setAtTail] = React.useState(true)
       const [exportMenuId, setExportMenuId] = React.useState(null)
       React.useEffect(() => {
         if (typeof document === 'undefined' || !document.head) return undefined
@@ -884,7 +895,14 @@ window.__ModuleLoader__.load({
       const onListScroll = event => {
         const node = event.currentTarget
         pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
+        setAtTail(pinnedRef.current)
         view.onTranscriptScroll(node)
+      }
+      const returnToLatest = () => {
+        pinnedRef.current = true
+        setAtTail(true)
+        const node = listRef.current
+        if (node) node.scrollTop = node.scrollHeight
       }
       const meetingKey = book.viewing ? book.viewing.id : state.dir
       const columnPreference = React.useRef(50)
@@ -895,6 +913,7 @@ window.__ModuleLoader__.load({
         if (lastAnchor.current.tab !== displayTab || lastAnchor.current.meetingKey !== meetingKey) {
           lastAnchor.current = { tab: displayTab, meetingKey }
           pinnedRef.current = true
+          setAtTail(true)
         }
         if (view.query || !pinnedRef.current) return
         node.scrollTop = node.scrollHeight
@@ -919,6 +938,9 @@ window.__ModuleLoader__.load({
       }
       const rowVisible =
         tab === 'library' ? (library.rows?.length ?? 0) > 0 : Boolean(book.viewing) || captions.length > 0
+      // Captions still arrive while recording or importing; a search navigates
+      // the list itself, so the bar stays out of its way.
+      const lostFollow = tab === 'transcript' && !atTail && (recording || Boolean(importProgress)) && !view.query
       const pickedCount = Object.keys(book.selected).filter(id => book.selected[id]).length
       const historyCount = library.rows?.length ?? 0
       const context = []
@@ -1099,7 +1121,7 @@ window.__ModuleLoader__.load({
           : null,
         // Context actions and transcript search.
         rowVisible && !viewingLoading && (context.length || actions || search)
-          ? h(MeetingActionBar, { context, actions, search })
+          ? h(MeetingActionBar, { context, actions, search, sheet: tab === 'library' })
           : null,
         h(StatusStrip, { t, notices, onDismiss: dismissNotice }),
         missingModelBanner
@@ -1190,6 +1212,8 @@ window.__ModuleLoader__.load({
                     onCopyTranscript: copyTranscript,
                     listRef,
                     onListScroll,
+                    away: lostFollow,
+                    onReturnLatest: returnToLatest,
                   }),
                   h(MeetingRightPane, {
                     t,
@@ -1310,6 +1334,7 @@ window.__ModuleLoader__.load({
                       }),
         ),
         !split && tab === 'transcript' && view.playbackAway && view.playingId ? h(BackToPlayback, { t, view }) : null,
+        !split && lostFollow && !view.playingId ? h(BackToLatest, { t, onReturn: returnToLatest }) : null,
         !split && tab === 'transcript' && player.available && !viewingLoading
           ? h(PlayerBar, { t, player, total: titleSource?.durationSeconds ?? captions.at(-1)?.t1 ?? 0 })
           : null,
