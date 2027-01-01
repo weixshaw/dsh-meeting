@@ -91,20 +91,28 @@ export function createCapture(runtime) {
   let tracked = null
   let warnedTrackMismatch = false
   /**
-   * The caption queue. Every segment is transcribed after the previous one has
-   * been appended, so captions land in the order the VAD produced them, the
-   * recogniser is never asked for two segments at once, and `state.seq` and
-   * `transcript.jsonl` share one order. A recogniser slower than the audio
-   * arrives would let the chain grow without end, so the audio waiting in it
-   * is kept under `MAX_PENDING_SECONDS` (see `keepBounded`).
+   * The caption queue. A live recording transcribes one segment at a time:
+   * captions land in the order the VAD produced them, and the recogniser is
+   * never asked for two segments at once. An import may ask a recogniser that
+   * can take several requests for up to its `concurrency` segments at once,
+   * and commits them in VAD order all the same, so captions, `state.seq` and
+   * `transcript.jsonl` share one order however the server answers. A
+   * recogniser slower than the audio arrives would let the queue grow without
+   * end, so the audio waiting in it is kept under `MAX_PENDING_SECONDS` (see
+   * `keepBounded`).
    */
   let queue = Promise.resolve()
+  /** An import's entries in VAD order, recognised as the recogniser allows and committed from the front. */
+  const pipeline = []
+  /** The import's commit loop; one runs at a time. */
+  let driver = Promise.resolve()
+  let committing = false
   /** Segments queued but not yet handed to the recogniser, oldest first. */
   const waiting = new Set()
   /** Seconds of audio in `waiting`. */
   let waitingSeconds = 0
-  /** The entry being transcribed, if any. */
-  let active = null
+  /** The entries being transcribed: one for a live recording, up to the recogniser's concurrency for an import. */
+  const inFlight = new Set()
   /** The meeting the queue accepts captions for; null once that meeting is sealed. */
   let accepting = null
   /** The in-flight `stop()`, so a second request joins it instead of racing. */
@@ -138,6 +146,14 @@ export function createCapture(runtime) {
     return true
   }
 
+  /** Give up on an entry the recogniser already holds or has answered; its result is never committed. */
+  function giveUp(entry) {
+    if (entry.dropped) return false
+    entry.dropped = true
+    runtime.state.droppedCaptions = (runtime.state.droppedCaptions ?? 0) + 1
+    return true
+  }
+
   /** Tell an import whether to keep sending; only its own socket is asked. */
   function sendFlow(running) {
     const socket = importSocket
@@ -149,14 +165,18 @@ export function createCapture(runtime) {
     }
   }
 
+  /** The audio the recogniser has not finished with: waiting for it, or in a request. */
+  const pendingSeconds = () => [...inFlight].reduce((sum, entry) => sum + entry.seconds, waitingSeconds)
+
   /** Pause an import while more than the bound waits; let it continue once half caught up. */
   function updateFlow() {
     if (!importSocket) return
-    if (!importPaused && waitingSeconds > MAX_PENDING_SECONDS) {
+    const pending = pendingSeconds()
+    if (!importPaused && pending > MAX_PENDING_SECONDS) {
       importPaused = true
       sendFlow(false)
-      console.log(`[engine] import asked to wait: ${Math.round(waitingSeconds)}s of audio queued for the recogniser`)
-    } else if (importPaused && waitingSeconds <= MAX_PENDING_SECONDS / 2) {
+      console.log(`[engine] import asked to wait: ${Math.round(pending)}s of audio queued for the recogniser`)
+    } else if (importPaused && pending <= MAX_PENDING_SECONDS / 2) {
       importPaused = false
       sendFlow(true)
     }
@@ -189,11 +209,11 @@ export function createCapture(runtime) {
     if (close) accepting = null
     let count = 0
     for (const entry of waiting) if (drop(entry)) count++
-    // Its request may still come back; `emit` checks the flag before committing.
-    if (close && active && !active.dropped) {
-      active.dropped = true
-      runtime.state.droppedCaptions = (runtime.state.droppedCaptions ?? 0) + 1
-      count++
+    if (close) {
+      // Requests still out may come back, and an import's answer may be waiting
+      // its turn; `recognize` and `commit` both check the flag before committing.
+      for (const entry of inFlight) if (giveUp(entry)) count++
+      for (const item of pipeline) if (giveUp(item.entry)) count++
     }
     if (count > 0) console.error(`[engine] ${count} caption(s) not transcribed: ${reason}`)
     failures = 0
@@ -206,6 +226,106 @@ export function createCapture(runtime) {
     return isCurrent(entry)
   }
 
+  /** Count a recogniser failure; the limit gives up on what waits, not on the meeting. */
+  function failed(error) {
+    console.error('[engine] caption failed:', error?.message ?? error)
+    if (++failures >= FAILURE_LIMIT) abandon(`the recogniser failed ${FAILURE_LIMIT} times in a row`, { close: false })
+  }
+
+  /** A live recording's turn: one segment at a time, committed as soon as it is answered. */
+  async function runSerial(entry) {
+    if (!takeTurn(entry)) return
+    inFlight.add(entry)
+    try {
+      const recognized = await recognize(entry.segment, entry)
+      if (recognized) commit(recognized)
+      failures = 0
+    } catch (error) {
+      failed(error)
+    } finally {
+      inFlight.delete(entry)
+    }
+  }
+
+  /** How many segments the recogniser may be asked for at once; only an import uses more than one. */
+  const parallelism = () => Math.max(1, Number(runtime.recognizer?.concurrency) || 1)
+
+  /** Hand the recogniser as many of an import's segments as it takes at once. */
+  function pump() {
+    const limit = parallelism()
+    for (const item of pipeline) {
+      if (inFlight.size >= limit) break
+      if (item.recognized) continue
+      item.recognized = recognizeItem(item).finally(pump)
+    }
+  }
+
+  /**
+   * Recognise one entry of an import. Never rejects: the outcome is judged
+   * when its turn comes. A failure is counted as it happens, so the limit
+   * stops the recogniser being asked for more before the next batch starts.
+   */
+  async function recognizeItem(item) {
+    const { entry } = item
+    if (!takeTurn(entry)) return {}
+    inFlight.add(entry)
+    try {
+      const recognized = await recognize(entry.segment, entry)
+      failures = 0
+      return { recognized }
+    } catch (error) {
+      failed(error)
+      return { failed: true }
+    } finally {
+      inFlight.delete(entry)
+      updateFlow()
+    }
+  }
+
+  /** Commit an import's captions in VAD order, from the front, until nothing is left. */
+  async function commitPipeline() {
+    try {
+      while (pipeline.length > 0) {
+        const item = pipeline[0]
+        // The front item is always the first one started; this is only a guard.
+        item.recognized ??= recognizeItem(item)
+        const { recognized, failed: failure } = await item.recognized
+        pipeline.shift()
+        if (!failure && recognized) {
+          try {
+            commit(recognized)
+          } catch (error) {
+            failed(error)
+          }
+        }
+        item.resolve()
+      }
+    } catch (error) {
+      // Nothing here is expected to throw; a queue that stalled would hold an import's `stop` forever.
+      console.error('[engine] caption queue failed:', error?.stack ?? error)
+      abandon('the caption queue failed')
+      for (const item of pipeline.splice(0)) item.resolve()
+    }
+  }
+
+  /** Queue one segment of an import: recognised in parallel, committed in its turn. */
+  function submitPipelined(entry) {
+    const item = { entry, recognized: null, resolve: null }
+    const done = new Promise(resolve => {
+      item.resolve = resolve
+    })
+    pipeline.push(item)
+    pump()
+    queue = queue.then(() => done)
+    if (!committing) {
+      committing = true
+      driver = driver.then(commitPipeline).finally(() => {
+        committing = false
+      })
+    }
+    return queue
+  }
+
   /** Queue one segment; captions land in the order the VAD produced them. */
   function submit(segment) {
     const entry = { segment, dir: accepting, seconds: segment.samples.length / SAMPLE_RATE }
@@ -216,22 +336,8 @@ export function createCapture(runtime) {
     } else if (segment.samples.length > 0) {
       runtime.state.droppedCaptions = (runtime.state.droppedCaptions ?? 0) + 1
     }
-    queue = queue
-      .then(async () => {
-        if (!takeTurn(entry)) return
-        active = entry
-        try {
-          await service.emit(segment, entry)
-          failures = 0
-        } finally {
-          active = null
-        }
-      })
-      .catch(error => {
-        console.error('[engine] caption failed:', error?.message ?? error)
-        if (++failures >= FAILURE_LIMIT)
-          abandon(`the recogniser failed ${FAILURE_LIMIT} times in a row`, { close: false })
-      })
+    if (importSocket && !entry.dropped) return submitPipelined(entry)
+    queue = queue.then(() => runSerial(entry))
     return queue
   }
   service.submit = submit
@@ -514,8 +620,46 @@ export function createCapture(runtime) {
   }
 
   /**
-   * Transcribe one VAD segment and, if it survives the noise and level gates,
-   * append it to the meeting: memory, transcript.jsonl, and the page.
+   * Recognise one VAD segment and apply the gates that need no meeting state:
+   * a request that comes back after its meeting was sealed, a caption with no
+   * words, or one that sits near silence, is dropped here.
+   *
+   * @param {{samples: Float32Array, t0: number, t1: number, source?: string}} segment
+   * @param {{dir: string|null, dropped: boolean}} [entry] the queue's record of
+   *   this segment
+   * @returns {Promise<{segment: object, entry: object|null, text: string, lang: string}|null>}
+   *   what there is to commit, or null when the segment is not a caption
+   */
+  async function recognize(segment, entry = null) {
+    const { state, settings } = runtime
+    if (!state.dir) return null
+    const lockedLanguage = lockedMeetingLanguage(settings)
+    let recognizer
+    try {
+      recognizer = ensureRecognizer()
+    } catch (error) {
+      console.error(`[engine] caption dropped: ${error.message}`)
+      return null
+    }
+    const result = await recognizer.transcribe(segment.samples, lockedLanguage ?? runtime.language)
+    if (entry && !isCurrent(entry)) return null
+    if (!result.text) return null
+    // The VAD can pass a noise burst; drop captions that carry no words or sit near silence.
+    if (!isMeaningfulText(result.text)) {
+      console.log(`[engine] dropped noise caption: ${JSON.stringify(result.text)}`)
+      return null
+    }
+    const rms = segmentRms(segment.samples)
+    if (rms < Number(settings.minRms ?? 0.002)) {
+      console.log(`[engine] dropped quiet caption (rms=${rms.toFixed(5)}): ${JSON.stringify(result.text)}`)
+      return null
+    }
+    return { segment, entry, text: result.text, lang: lockedLanguage ?? normalizeLang(result.lang) ?? runtime.language }
+  }
+
+  /**
+   * Append one recognised segment to the meeting: memory, transcript.jsonl, and
+   * the page. Only the queue calls this, in VAD order.
    *
    * Memory keeps the newest `caps.maxCaptions` captions; every line still goes to
    * transcript.jsonl, so a long meeting stays complete on disk while the live
@@ -525,35 +669,12 @@ export function createCapture(runtime) {
    * never re-queued for translation — it is already on disk and only a manual
    * retranslation of the saved meeting will see it.
    *
-   * @param {{samples: Float32Array, t0: number, t1: number}} segment
-   * @param {{dir: string|null, dropped: boolean}} [entry] the queue's record of
-   *   this segment; a request that comes back after its meeting was sealed, or
-   *   for a meeting that has moved on, is not committed
+   * @param {{segment: object, entry: object|null, text: string, lang: string}} recognized
    */
-  service.emit = async (segment, entry = null) => {
-    const { state, settings } = runtime
-    if (!state.dir) return
-    const lockedLanguage = lockedMeetingLanguage(settings)
-    let recognizer
-    try {
-      recognizer = ensureRecognizer()
-    } catch (error) {
-      console.error(`[engine] caption dropped: ${error.message}`)
-      return
-    }
-    const result = await recognizer.transcribe(segment.samples, lockedLanguage ?? runtime.language)
+  function commit({ segment, entry, text, lang }) {
+    const { state } = runtime
+    // An import's answer may wait its turn while its meeting is sealed.
     if (entry && !isCurrent(entry)) return
-    if (!result.text) return
-    // The VAD can pass a noise burst; drop captions that carry no words or sit near silence.
-    if (!isMeaningfulText(result.text)) {
-      console.log(`[engine] dropped noise caption: ${JSON.stringify(result.text)}`)
-      return
-    }
-    const rms = segmentRms(segment.samples)
-    if (rms < Number(settings.minRms ?? 0.002)) {
-      console.log(`[engine] dropped quiet caption (rms=${rms.toFixed(5)}): ${JSON.stringify(result.text)}`)
-      return
-    }
     // Two tracks capture the same room: the microphone also hears what the
     // computer plays. Keep one copy — the remote one. A microphone caption
     // that echoes an existing remote caption is dropped; a remote caption that
@@ -565,11 +686,11 @@ export function createCapture(runtime) {
           source: segment.source,
           t0: roundToHundredths(segment.t0),
           t1: roundToHundredths(segment.t1),
-          text: result.text,
+          text,
         }
         if (segment.source === 'mic') {
           if (state.captions.some(caption => caption.source === 'remote' && isEchoDuplicate(caption, candidate))) {
-            console.log(`[engine] dropped echo caption: ${JSON.stringify(result.text)}`)
+            console.log(`[engine] dropped echo caption: ${JSON.stringify(text)}`)
             return
           }
         } else if (segment.source === 'remote') {
@@ -589,8 +710,8 @@ export function createCapture(runtime) {
       id: captionId(state.seq),
       t0: roundToHundredths(segment.t0),
       t1: roundToHundredths(segment.t1),
-      text: result.text,
-      lang: lockedLanguage ?? normalizeLang(result.lang) ?? runtime.language,
+      text,
+      lang,
       at: Date.now(),
       ...(segment.source ? { source: segment.source } : {}),
     }
@@ -600,6 +721,12 @@ export function createCapture(runtime) {
     runtime.broadcast({ type: 'caption', caption })
     runtime.voiceprints?.offerLive(caption, segment.samples)
     console.log(`[caption ${caption.id}] ${formatTimestamp(caption.t0)} ${caption.text}`)
+  }
+
+  /** Recognise one segment and append it when it survives the gates; the queue's one step. */
+  service.emit = async (segment, entry = null) => {
+    const recognized = await recognize(segment, entry)
+    if (recognized) commit(recognized)
   }
 
   /**

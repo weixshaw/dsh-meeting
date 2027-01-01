@@ -188,6 +188,9 @@ const TRANSIENT_STATUS = [502, 503, 504]
 /** The pause before that one repeat. */
 const TRANSIENT_RETRY_MS = 500
 
+/** Requests the HTTP recogniser may be asked for at once; see `createHttpRecognizer`. */
+export const HTTP_CONCURRENCY = 4
+
 /**
  * Recogniser backed by an OpenAI-compatible `POST /v1/audio/transcriptions`
  * server (omlx, LM Studio, vLLM, ...), selected with `asrEngine: 'openai-http'`.
@@ -197,8 +200,11 @@ const TRANSIENT_RETRY_MS = 500
  * that lists its speech model at `/v1/models`; a successful lookup is
  * remembered for the recogniser's life, a failed one is tried again later.
  * The interface matches the SenseVoice recogniser except that `transcribe`
- * is async, so the capture pipeline serialises its calls to keep captions in
- * segment order however long the server takes.
+ * is async. The capture pipeline keeps captions in segment order when it
+ * commits them, whatever order the server answers in, and asks this
+ * recogniser for up to `concurrency` segments at once during an import: an
+ * OpenAI-compatible server batches, and a small one that serves one request
+ * at a time only queues the rest, well inside the minute a request may take.
  *
  * @param {{baseUrl: string, model?: string, language?: string, timeoutMs?: number,
  *          prompt?: string, fetchImpl?: typeof fetch, discoveryRetryMs?: number,
@@ -266,6 +272,8 @@ export function createHttpRecognizer({
     get endpoint() {
       return endpoint
     },
+    /** The capture queue may ask for this many segments at once during an import. */
+    concurrency: HTTP_CONCURRENCY,
     /**
      * @param {Float32Array} samples 16 kHz mono
      * @param {string} [lang] `auto` sends no language hint

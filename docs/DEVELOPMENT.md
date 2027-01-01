@@ -41,7 +41,7 @@ Test locations/roles:
 | `tools/test-docs.mjs` | README tone guardrails, macOS-only wording, release-reference link and local Markdown targets/headings |
 | `tools/test-asr-settings.mjs` | recognition-engine settings defaults and normalisation, engine-aware readiness, WAV encoding and language-tag mapping without a model or server |
 | `tools/test-http-recognizer.mjs` | the HTTP recogniser against a loopback stub server: multipart request shape, model discovery and its retry, error and hang handling |
-| `tools/test-caption-queue.mjs` | the caption queue: the bound on waiting audio, drop-oldest for a live microphone, flow control for an import, sealing with captions still queued |
+| `tools/test-caption-queue.mjs` | the caption queue: the bound on waiting audio, drop-oldest for a live microphone, flow control for an import, an import's parallel recognition with in-order commit, sealing with captions still queued |
 | `tools/test-clock.mjs` | the host's time scale: delays shrink with their ratios and never grow |
 | `tools/test-stale-sidecars.mjs` | the stale-sidecar sweep matches leftover helpers but never the engine's own command line |
 | `tools/test-runtime-state.mjs` | per-runtime state independence, service-owned re-cut/separation state, `/state` field contract, bounded captions and fallback settings |
