@@ -58,11 +58,12 @@ assert.deepEqual(
 
 /**
  * Drive readJsonBody with a complete request. The handler decides the response
- * just like a real route; transport failures are answered by the helper.
+ * just like a real route; transport failures are answered by the helper. `text`
+ * is the whole body, or the chunks it arrives in.
  */
 const body = (text, handler, maxBytes) =>
   new Promise(resolve => {
-    const req = Readable.from([Buffer.from(text)])
+    const req = Readable.from(Array.isArray(text) ? text : [Buffer.from(text)])
     req.headers = {}
     const res = {
       statusCode: 0,
@@ -75,6 +76,11 @@ const body = (text, handler, maxBytes) =>
     }
     readJsonBody(req, res, payload => handler(payload, res), maxBytes)
   })
+
+const echo = (payload, response) => {
+  response.writeHead(200)
+  response.end(JSON.stringify(payload))
+}
 
 assert.deepEqual(
   await body('{"x":1}', (payload, response) => {
@@ -95,11 +101,40 @@ assert.deepEqual(
   'an empty body is accepted as an empty object, matching the original route contract',
 )
 assert.deepEqual(await body('{}', () => {}, 0), { status: 413, body: { error: 'body-too-large' } })
+// The cap is in bytes, which is what memory holds: é is one character and two.
+assert.deepEqual(await body('{"a":"é"}', echo, 9), { status: 413, body: { error: 'body-too-large' } })
+assert.deepEqual(await body('{"a":"é"}', echo, 10), { status: 200, body: { a: 'é' } })
+// A multi-byte character split across two chunks must survive the decode. Decoding
+// each chunk on its own — which is what the body used to do — reads 会 as U+FFFD.
+const split = Buffer.from('{"a":"会"}')
+const at = split.indexOf(0xe4) + 2
+assert.deepEqual(await body([split.subarray(0, at), split.subarray(at)], echo), {
+  status: 200,
+  body: { a: '会' },
+})
 assert.deepEqual(
   await body('{"a":1}', () => {
     throw new Error('boom')
   }),
   { status: 500, body: { error: 'internal' } },
+)
+// A handler that fails after an await used to only log the error, leaving the
+// caller waiting for a response that never came.
+assert.deepEqual(
+  await body('{"a":1}', async () => {
+    throw new Error('boom later')
+  }),
+  { status: 500, body: { error: 'internal' } },
+  'an async handler that fails before answering is a 500',
+)
+assert.deepEqual(
+  await body('{"a":1}', async (payload, response) => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+    response.writeHead(202)
+    response.end(JSON.stringify(payload))
+  }),
+  { status: 202, body: { a: 1 } },
+  'an async handler that answers itself is left alone',
 )
 
 console.log('http contract: origin, routing, paging and body limits passed')

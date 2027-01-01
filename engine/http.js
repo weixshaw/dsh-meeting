@@ -93,7 +93,10 @@ export const MAX_BODY_BYTES = 1024 * 1024
  * A malformed body is a 400 and an oversized one a 413, answered here so that no
  * route repeats either. The body is capped so a bad client cannot grow the
  * engine's heap, and a handler that throws still answers instead of leaving the
- * caller waiting.
+ * caller waiting. The cap counts bytes, which is what memory holds, and the
+ * chunks are decoded once at the end: a CJK character straddles two chunks
+ * more often than not in a long Chinese text, and decoding each chunk on its
+ * own would turn that one character into U+FFFD.
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
@@ -101,14 +104,17 @@ export const MAX_BODY_BYTES = 1024 * 1024
  * @param {number} [maxBytes]
  */
 export function readJsonBody(req, res, handler, maxBytes = MAX_BODY_BYTES) {
-  let body = ''
+  const chunks = []
+  let received = 0
   let answered = false
   req.on('data', chunk => {
     if (answered) return
-    body += chunk
-    if (body.length > maxBytes) {
+    const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    chunks.push(part)
+    received += part.length
+    if (received > maxBytes) {
       answered = true
-      body = ''
+      chunks.length = 0
       req.resume()
       sendJson(req, res, 413, { error: 'body-too-large' })
     }
@@ -121,6 +127,8 @@ export function readJsonBody(req, res, handler, maxBytes = MAX_BODY_BYTES) {
   })
   req.on('end', () => {
     if (answered) return
+    const body = Buffer.concat(chunks).toString('utf8')
+    chunks.length = 0
     let payload
     try {
       payload = JSON.parse(body || '{}')
@@ -133,7 +141,12 @@ export function readJsonBody(req, res, handler, maxBytes = MAX_BODY_BYTES) {
     try {
       const result = handler(payload)
       if (result && typeof result.then === 'function') {
-        result.catch(error => console.error('[engine] request handler failed:', error))
+        result.catch(error => {
+          console.error('[engine] request handler failed:', error?.stack ?? error)
+          // An async handler that fails before answering must not leave the
+          // caller waiting for a response that never comes.
+          if (!res.headersSent) sendJson(req, res, 500, { error: 'internal' })
+        })
       }
     } catch (error) {
       console.error('[engine] request handler failed:', error?.stack ?? error)
