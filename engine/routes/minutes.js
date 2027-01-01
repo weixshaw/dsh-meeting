@@ -101,14 +101,17 @@ export const minuteRoutes = [
     pattern: '/minutes/generated',
     handler: (ctx, req, res) => {
       readJsonBody(req, res, payload => {
+        const cancelled = payload.cancelled === true
         ctx.minutes.recordGenerated({
           dir: payload.dir ?? null,
           error: payload.error ?? null,
+          cancelled,
           currentDir: ctx.state.dir,
         })
         ctx.broadcast({ type: 'minutes', ...ctx.minutes.view() })
-        // Fresh minutes go to the notes folder at once when one is set.
-        if (!payload.error && payload.dir) {
+        // Fresh minutes go to the notes folder at once when one is set. A
+        // cancelled or failed run wrote nothing, so there is nothing to copy.
+        if (!payload.error && !cancelled && payload.dir) {
           const id = ctx.store.idOf(payload.dir)
           if (id) ctx.store.exportOneMinutes(id)
         }
