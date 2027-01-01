@@ -15,6 +15,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createEngineProcess } from '../host/engine-process.js'
 import { createLlm } from '../host/llm.js'
+import { scaled } from '../host/clock.js'
+
+// The host's restart delays run twenty times faster here (see host/clock.js);
+// the engine processes themselves are real, so the health checks keep their budgets.
+process.env.DSH_MEETING_TIME_SCALE = '0.05'
+/** Longer than a restart delay: a negative assertion has to outlast it. */
+const SETTLE_MS = 300
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PORT = 41996
@@ -84,6 +91,8 @@ const checkRouteLatch = async () => {
 }
 
 const engineLog = []
+/** Resolved from inside the logger the moment a restart is armed; see the stop() race below. */
+let onRestartArmed = null
 /** Every child the supervisor spawns, oldest first. */
 const spawned = []
 /** Supervised restarts the supervisor reported, not first spawns or `stop()`. */
@@ -100,7 +109,10 @@ const engine = createEngineProcess({
   overlay: join(ROOT, 'sidecar', 'MeetingOverlay.exe'),
   systemAudio: join(ROOT, 'sidecar', 'SystemAudio.exe'),
   port: PORT,
-  writeLog: line => engineLog.push(line),
+  writeLog: line => {
+    engineLog.push(line)
+    if (line.includes('restart #') && onRestartArmed) onRestartArmed(line)
+  },
   onSpawn: child => {
     spawned.push(child)
     current = child
@@ -123,7 +135,7 @@ try {
   check('a crashed engine is restarted and answers /health again', recovered, `spawns=${spawned.length}`)
   check(
     'the restart is logged with its attempt number',
-    engineLog.some(line => line.includes('restart #1 in 1000ms')),
+    engineLog.some(line => line.includes(`restart #1 in ${scaled(1000)}ms`)),
   )
   check('the supervised restart reports exactly once', restartCalls === 1, `calls=${restartCalls}`)
 
@@ -131,7 +143,7 @@ try {
   // child itself, so this also proves that exit is not mistaken for a crash.
   const beforeStop = spawned.length
   engine.stop()
-  await sleep(2500)
+  await sleep(SETTLE_MS)
   check('no restart after stop()', spawned.length === beforeStop, `spawns=${spawned.length}`)
   check('the port stays closed after stop()', !(await healthy()))
   check('stop() does not report a restart', restartCalls === 1, `calls=${restartCalls}`)
@@ -141,11 +153,19 @@ try {
   check('a stopped supervisor can be started again', await waitFor(healthy, 20000))
   check('a manual start does not report a restart', restartCalls === 1, `calls=${restartCalls}`)
   current.kill()
-  // Give the exit handler time to arm the 1 s restart before the unload arrives.
-  await sleep(150)
+  // The unload has to land after the exit handler has armed the restart and
+  // before it fires. The log line is written in the same turn as the timer is
+  // set, so answering it from inside the logger puts stop() there too — before
+  // any delay, however short the time scale makes it. (A fixed sleep lost this
+  // race as soon as the restart delay dropped below it.)
+  const armed = new Promise(resolve => {
+    onRestartArmed = resolve
+  })
+  await Promise.race([armed, sleep(20000)])
+  onRestartArmed = null
   const beforeCancel = spawned.length
   engine.stop()
-  await sleep(2500)
+  await sleep(SETTLE_MS)
   check('stop() cancels an armed restart', spawned.length === beforeCancel, `spawns=${spawned.length}`)
   check('the cancelled restart is never reported', restartCalls === 1, `calls=${restartCalls}`)
 } finally {

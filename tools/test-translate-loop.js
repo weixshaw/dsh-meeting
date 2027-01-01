@@ -18,8 +18,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { captionId } from '../engine/lib/caption.js'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-// The host clamps the timeout to 2s, so the test uses the smallest value that sticks.
-const LLM_TIMEOUT_MS = 2500
+// The host's timers run twenty times faster here (see host/clock.js): a retry
+// ladder that takes half a minute in production is over in a second, with the
+// same ordering. The host clamps the model timeout to 2 s at that scale, so
+// the test uses the smallest value that sticks.
+process.env.DSH_MEETING_TIME_SCALE = '0.05'
+const LLM_TIMEOUT_MS = 300
+/** Two polls of the queue: a negative assertion has to outlast them. */
+const SETTLE_MS = 300
 const THINK = 'think|think-model'
 const THINK_MODEL = 'think-model'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -423,7 +429,7 @@ try {
   // B. the gate: `off` hands the host nothing, and it must not invent work
   world.mode = 'off'
   const gated = world.add('gated line')
-  await sleep(2600)
+  await sleep(SETTLE_MS)
   assert.equal(world.callsFor('gated line'), 0, 'a finished meeting outside its window is not translated')
   assert.equal(world.translated(gated.id), false)
   world.mode = 'backfill'
@@ -435,7 +441,7 @@ try {
   await waitFor(() => hostLog().includes(`giving up on ${poison.id} after 3 attempts`), 45000, 'the give-up')
   await waitFor(() => world.failedIds().includes(poison.id), 5000, 'the failure report')
   const callsBefore = world.callsFor('POISON line')
-  await sleep(2500)
+  await sleep(SETTLE_MS)
   assert.equal(world.callsFor('POISON line'), callsBefore, 'a caption that was given up on is not retried')
   assert.equal(world.translated(poison.id), false)
 
@@ -474,7 +480,7 @@ try {
   // G. retranslation: its own model, batches sized by the token budget, and a
   // truncated reply that must be split instead of losing the whole batch.
   world.mode = 'off'
-  await sleep(2600)
+  await sleep(SETTLE_MS)
   const retranslated = []
   for (let index = 1; index <= 8; index++) retranslated.push(world.add(`rt line ${index}`))
   world.calls.length = 0

@@ -2,6 +2,10 @@
 import assert from 'node:assert/strict'
 import { createTranslateLoop } from '../host/translate-loop.js'
 
+// The host's retry backoff runs twenty times faster (see host/clock.js), so
+// the three attempts and the silence after them fit in a second.
+process.env.DSH_MEETING_TIME_SCALE = '0.05'
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const OriginalWebSocket = globalThis.WebSocket
 globalThis.WebSocket = class {
@@ -72,7 +76,8 @@ loop.start()
 try {
   for (let i = 0; i < 250 && world.prompts < 3; i++) await sleep(100)
   assert.equal(world.prompts, 3, 'the correction budget is three attempts')
-  await sleep(1000)
+  // A retry would be scheduled within the scaled backoff; none may arrive.
+  await sleep(300)
   assert.equal(world.prompts, 3, 'after giving up, a fully translated caption gets no more model calls')
   assert.equal(world.translations, 0, 'refresh targets are not treated as missing translations')
   console.log('AI correction give-up: refresh work stops with the failed correction')

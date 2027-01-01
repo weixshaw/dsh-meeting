@@ -13,6 +13,9 @@
  *   node tools/run-tests.mjs --models models    # plus the checks that need a model
  *   node tools/run-tests.mjs --no-models        # deterministic CI run, never load local models
  *   node tools/run-tests.mjs --only diarize-align  # one test, while iterating
+ *
+ * Tests of the host's loops set DSH_MEETING_TIME_SCALE (see host/clock.js) so
+ * their retry ladders and polls finish in seconds instead of minutes.
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -38,6 +41,8 @@ const TESTS = [
   { name: 'minutes-state', file: 'test-minutes-state.mjs' },
   { name: 'refine-state', file: 'test-refine-state.mjs' },
   { name: 'refine-pass', file: 'test-refine-pass.mjs' },
+  { name: 'caption-queue', file: 'test-caption-queue.mjs' },
+  { name: 'clock', file: 'test-clock.mjs' },
   { name: 'download-state', file: 'test-download-state.mjs' },
   { name: 'client-modules', file: 'test-client-modules.mjs' },
   { name: 'client-bundle', file: 'test-client-bundle.mjs' },

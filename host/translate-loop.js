@@ -10,6 +10,7 @@
 import { LANG_NAME } from './llm.js'
 import { buildCorrectionPrompt, parseCorrectionReply } from './ai-correct.js'
 import { backoff } from './util.js'
+import { scaled } from './clock.js'
 import { ENGINE_HOST } from '../lib/contracts.js'
 
 /** Attempts allowed per caption before it is reported as failed. */
@@ -551,9 +552,9 @@ export function createTranslateLoop({ port, token = '', client, llm, lifecycle, 
     try {
       socket = new SocketImpl(`ws://${ENGINE_HOST}:${port}/ingest${token ? `?token=${encodeURIComponent(token)}` : ''}`)
     } catch {
-      // Best-effort: the 2s poll still translates, so a failed handshake only costs
+      // Best-effort: the poll still translates, so a failed handshake only costs
       // latency. Retry once the engine is up.
-      setTimeout(connectEvents, 2000)
+      setTimeout(connectEvents, scaled(2000))
       return
     }
     eventSocket = socket
@@ -574,7 +575,7 @@ export function createTranslateLoop({ port, token = '', client, llm, lifecycle, 
     })
     socket.addEventListener('close', () => {
       if (eventSocket === socket) eventSocket = null
-      if (!eventClosed) setTimeout(connectEvents, 2000)
+      if (!eventClosed) setTimeout(connectEvents, scaled(2000))
     })
   }
 
@@ -585,7 +586,7 @@ export function createTranslateLoop({ port, token = '', client, llm, lifecycle, 
     connectEvents()
     timer = setInterval(() => {
       void translationTick()
-    }, 2000)
+    }, scaled(2000))
   }
 
   const stopEvents = () => {

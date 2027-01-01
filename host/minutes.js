@@ -18,6 +18,7 @@ import {
 import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { LANG_NAME } from './llm.js'
 import { backoff } from './util.js'
+import { scaled } from './clock.js'
 
 /** A cancellation stop requested from the page; never mistaken for a model failure. */
 const cancelledError = () => {
@@ -763,7 +764,7 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
             if (live.minutesCancelling === true) controller.abort()
           })
           .catch(() => {})
-      }, 750)
+      }, scaled(750))
       if (typeof cancelPoll.unref === 'function') cancelPoll.unref()
       let written = false
       let failure = ''
@@ -822,7 +823,7 @@ export function createMinutes({ client, llm, lifecycle, log, logThrottled, paths
   const start = () => {
     timer = setInterval(() => {
       void minutesTick()
-    }, 4000)
+    }, scaled(4000))
   }
 
   const stop = () => {

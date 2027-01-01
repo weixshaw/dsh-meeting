@@ -5,6 +5,7 @@
  */
 import { speakerOrdinals } from '../lib/speaker-labels.js'
 import { formatCaption } from './minutes.js'
+import { scaled } from './clock.js'
 
 export const QA_TIMEOUT_MS = Math.max(15000, Number(process.env.DSH_MEETING_QA_TIMEOUT_MS) || 120000)
 
@@ -84,7 +85,7 @@ export function createQuestionAnswering({ client, llm, lifecycle, log, logThrott
   const start = () => {
     timer = setInterval(() => {
       void answerTick()
-    }, 2000)
+    }, scaled(2000))
   }
 
   const stop = () => {

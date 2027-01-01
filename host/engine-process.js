@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { scaled } from './clock.js'
 
 /** Delay before each consecutive restart attempt; the last value is also the cap. */
 const RESTART_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
@@ -153,7 +154,7 @@ export function createEngineProcess({
     upTimer = setTimeout(() => {
       upTimer = null
       restartAttempts = 0
-    }, RESTART_RESET_MS)
+    }, scaled(RESTART_RESET_MS))
     spawned.on('exit', code => {
       // A child that was already replaced, or killed by `stop()`, must not drive the
       // supervisor: match it against the child this factory is currently tracking.
@@ -170,7 +171,7 @@ export function createEngineProcess({
         writeLog(`engine exited (${code}); giving up; restart DSH`)
         return
       }
-      const delay = RESTART_DELAYS_MS[restartAttempts - 1]
+      const delay = scaled(RESTART_DELAYS_MS[restartAttempts - 1])
       writeLog(`engine exited (${code}); restart #${restartAttempts} in ${delay}ms`)
       // The loops need no signal from here. They re-read `/state` (4s) and
       // `/translate/queue` (2s) on their own timers, so they rediscover the new

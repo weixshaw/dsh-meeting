@@ -14,6 +14,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMinutes } from '../host/minutes.js'
 
+// The host's timers run twenty times faster here (see host/clock.js), so a
+// wait for its 4 s tick is a quarter of a second.
+process.env.DSH_MEETING_TIME_SCALE = '0.05'
+/** Two ticks: a negative assertion has to outlast them. */
+const SETTLE_MS = 500
+
 const originalId = '20260101-000000'
 const recutId = `${originalId}/recut`
 const root = mkdtempSync(join(tmpdir(), 'dsh-meeting-minutes-'))
@@ -145,7 +151,7 @@ const service = createMinutes({
 let failure = null
 try {
   service.start()
-  await sleep(4500)
+  await sleep(SETTLE_MS)
   assert.equal(
     existsSync(join(recutDir, 'minutes.md')),
     false,
@@ -203,7 +209,7 @@ try {
   rmSync(join(recutDir, 'minutes.md'), { force: true })
   state.minutesRequest += 1
   state.minutesRequestDir = null
-  await sleep(4600)
+  await sleep(SETTLE_MS)
   assert.ok(!existsSync(join(originalDir, 'minutes.md')), 'a targetless request writes nothing')
   assert.ok(
     generated.some(body => body.error === 'no-target'),

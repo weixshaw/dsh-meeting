@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict'
 import { createTranslateLoop } from '../host/translate-loop.js'
 
+// The host's poll runs twenty times faster here (see host/clock.js).
+process.env.DSH_MEETING_TIME_SCALE = '0.05'
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const OriginalWebSocket = globalThis.WebSocket
 globalThis.WebSocket = class {

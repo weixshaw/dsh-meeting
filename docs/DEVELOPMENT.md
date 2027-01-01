@@ -26,6 +26,8 @@ node tools/run-tests.mjs --only contracts
 
 Checks needing models declare `needs: ['models']`. Tests that spawn the engine pass `--no-auto-models` (or set `DSH_MEETING_NO_AUTO_MODELS=1`) so the startup model download never writes into a throwaway models directory. Rehearsal scripts are intentionally outside the asserting runner: `tools/test-diarize.js` prints what a model heard from a recording and a model directory, and `tools/test-refine.js` rehearses the second-pass refinement against a running HTTP engine without writing anything (`ASR_BASE_URL=http://127.0.0.1:8000 node tools/test-refine.js <meeting-dir> [prompt]`; `ASR_MODEL` and `ASR_TIMEOUT_MS` are optional).
 
+The host's fixed delays — poll intervals, retry backoffs, the model-timeout floor, restart delays — go through `scaled()` in `host/clock.js`. A test of those loops sets `DSH_MEETING_TIME_SCALE=0.05` before it starts the loop, and every delay shrinks twentyfold with its ratios intact, so a retry ladder that takes half a minute in production is over in a second. Production leaves the variable unset; a value above 1 is ignored. A test that asserts something does *not* happen waits a fixed two polls at that scale rather than a wall-clock second.
+
 Test locations/roles:
 
 | File or pattern | Role |
@@ -38,7 +40,9 @@ Test locations/roles:
 | `tools/test-meeting-work.mjs`, `tools/test-persistence-merge.js` | exclusive meeting leases, complete transcript/translation merges and atomic replacement |
 | `tools/test-docs.mjs` | README tone guardrails, macOS-only wording, release-reference link and local Markdown targets/headings |
 | `tools/test-asr-settings.mjs` | recognition-engine settings defaults and normalisation, engine-aware readiness, WAV encoding and language-tag mapping without a model or server |
-| `tools/test-http-recognizer.mjs` | the HTTP recogniser against a loopback stub server: multipart request shape, model discovery, error and hang handling |
+| `tools/test-http-recognizer.mjs` | the HTTP recogniser against a loopback stub server: multipart request shape, model discovery and its retry, error and hang handling |
+| `tools/test-caption-queue.mjs` | the caption queue: the bound on waiting audio, drop-oldest for a live microphone, flow control for an import, sealing with captions still queued |
+| `tools/test-clock.mjs` | the host's time scale: delays shrink with their ratios and never grow |
 | `tools/test-stale-sidecars.mjs` | the stale-sidecar sweep matches leftover helpers but never the engine's own command line |
 | `tools/test-runtime-state.mjs` | per-runtime state independence, service-owned re-cut/separation state, `/state` field contract, bounded captions and fallback settings |
 | `tools/test-translate-state.mjs` | retry/progress/backfill bookkeeping and manual retranslation job lifecycle without an engine or model |

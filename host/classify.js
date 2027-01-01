@@ -8,6 +8,8 @@
  * meeting gets a few attempts; one that keeps failing is left unclassified
  * rather than retried forever.
  */
+import { scaled } from './clock.js'
+
 const TICK_MS = 5000
 const MAX_ATTEMPTS = 3
 /** How much of the dialogue the model sees: the opening turns name a meeting. */
@@ -124,10 +126,10 @@ export function createClassifier({ client, llm, lifecycle, log }) {
       if (lifecycle.disposed) return
       await tick()
       if (lifecycle.disposed) return
-      timer = setTimeout(loop, TICK_MS)
+      timer = setTimeout(loop, scaled(TICK_MS))
       if (typeof timer.unref === 'function') timer.unref()
     }
-    timer = setTimeout(loop, TICK_MS)
+    timer = setTimeout(loop, scaled(TICK_MS))
     if (typeof timer.unref === 'function') timer.unref()
   }
 

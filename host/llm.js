@@ -5,6 +5,7 @@
  */
 import { jsonrepair } from 'jsonrepair'
 import { TIMED_OUT, withDeadline } from './engine-client.js'
+import { scaled } from './clock.js'
 
 /** Display names for every language a caption can be translated into. */
 export const LANG_NAME = { zh: 'Simplified Chinese', ja: 'Japanese', en: 'English' }
@@ -123,7 +124,7 @@ export function createLlm({ ctx, client, lifecycle, log, logThrottled }) {
   /** Only slower-than-usual calls keep a timing line; the rest stay quiet. */
   const SLOW_LLM_MS = 1500
   /** Upper bound for one model call; `ctx.llm.stream` has no timeout of its own. */
-  const LLM_TIMEOUT_MS = Math.max(2000, Number(process.env.DSH_MEETING_TRANSLATE_TIMEOUT_MS) || 30000)
+  const LLM_TIMEOUT_MS = Math.max(scaled(2000), Number(process.env.DSH_MEETING_TRANSLATE_TIMEOUT_MS) || scaled(30000))
 
   /** Publish the provider/model catalogue to the engine so the page can offer a picker. */
   const publishRoutes = async () => {

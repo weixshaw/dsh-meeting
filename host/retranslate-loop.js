@@ -8,6 +8,7 @@
  */
 import { isCjkChar } from '../lib/cjk.js'
 import { LANG_NAME } from './llm.js'
+import { scaled } from './clock.js'
 
 const RETRANSLATE_FETCH_LIMIT = 200
 const RETRANSLATE_TICK_MS = 1200
@@ -214,7 +215,7 @@ export function createRetranslateLoop({ client, llm, lifecycle, log, logThrottle
   const start = () => {
     timer = setInterval(() => {
       void retranslateTick()
-    }, RETRANSLATE_TICK_MS)
+    }, scaled(RETRANSLATE_TICK_MS))
   }
 
   const stop = () => {
