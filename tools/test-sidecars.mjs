@@ -172,10 +172,16 @@ try {
   assert.equal(env.spawned[0].path, overlayFile)
   assert.deepEqual(
     env.spawned[0].args,
-    ['--port', '41871', '--token', 'test-token', '--scale', '1.25', '--drag', '1', '--lines', '4'],
-    'the overlay receives the engine handshake and the current geometry flags',
+    ['--port', '41871', '--scale', '1.25', '--drag', '1', '--lines', '4'],
+    'the overlay receives the engine port and the current geometry flags, but not the capability as an argument',
   )
-  assert.deepEqual(env.spawned[0].options, { stdio: 'ignore', detached: false })
+  assert.equal(env.spawned[0].options.stdio, 'ignore')
+  assert.equal(env.spawned[0].options.detached, false)
+  assert.equal(
+    env.spawned[0].options.env.DSH_MEETING_TOKEN,
+    'test-token',
+    'the capability is handed to the overlay in its environment, where no ps prints it',
+  )
   assert.equal(env.runtime.overlayProcess, env.spawned[0].child)
   assert.deepEqual(env.sidecars.overlayView(), { status: 'starting', pid: 52000 })
   assert.equal(env.broadcasts.at(-1).type, 'status', 'a state change wakes polling readers with a status event')

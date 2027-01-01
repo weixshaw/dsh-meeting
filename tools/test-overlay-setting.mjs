@@ -18,13 +18,13 @@ const overlayPath = join(mkdtempSync(join(tmpdir(), 'dsh-meeting-overlay-setting
 writeFileSync(overlayPath, '')
 
 const spawned = []
-const spawnProcess = (path, args) => {
+const spawnProcess = (path, args, options) => {
   const child = new EventEmitter()
   child.killed = 0
   child.kill = () => {
     child.killed += 1
   }
-  spawned.push({ path, args, child })
+  spawned.push({ path, args, options, child })
   return child
 }
 
@@ -84,7 +84,13 @@ assert.equal(state.status, 'recording', 'the meeting itself keeps recording')
 assert.equal((await patch({ overlayEnabled: true })).status, 200)
 assert.equal(spawned.length, 2, 'turning the setting on starts the overlay during a recording')
 assert.equal(spawned[1].path, overlayPath)
-assert.ok(spawned[1].args.includes('--port') && spawned[1].args.includes('--token'))
+assert.ok(spawned[1].args.includes('--port'), 'the overlay learns the engine port')
+assert.equal(
+  spawned[1].options.env.DSH_MEETING_TOKEN,
+  runtime.token,
+  'and the capability travels in its environment, not on the command line',
+)
+assert.equal(spawned[1].args.includes('--token'), false)
 
 // Geometry changes while it is visible still restart the sidecar.
 assert.equal((await patch({ overlayScale: 1.2 })).status, 200)

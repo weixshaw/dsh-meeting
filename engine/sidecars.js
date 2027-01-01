@@ -199,8 +199,6 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
         [
           '--port',
           String(runtime.port),
-          '--token',
-          runtime.token,
           '--scale',
           String(Number(settings.overlayScale ?? 1) || 1),
           '--drag',
@@ -208,7 +206,10 @@ export function createSidecars(runtime, { spawnProcess = spawn } = {}) {
           '--lines',
           String(runtime.overlayLineCount()),
         ],
-        { stdio: 'ignore', detached: false },
+        // The capability travels in the environment, which no `ps` prints;
+        // the overlay reads `DSH_MEETING_TOKEN`. (Its `--token` argument is
+        // only a fallback for an engine that predates this.)
+        { stdio: 'ignore', detached: false, env: { ...process.env, DSH_MEETING_TOKEN: runtime.token } },
       )
     } catch (error) {
       const message = error?.message ?? String(error)

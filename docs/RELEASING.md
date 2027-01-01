@@ -39,6 +39,8 @@ When an existing workflow run or artifact is reused, the release script checks t
 
 The macOS helper handshake is manifest `protocol: 2`. Bundles with a lower protocol are disabled by the host until rebuilt by the `macos-sidecars` workflow.
 
+The overlay reads its engine capability from the `DSH_MEETING_TOKEN` environment variable; the engine passes it there and never on the command line, so no `ps` listing shows it. (`--token` remains accepted by the overlay only as a fallback for an engine that predates this.) `scripts/build-macos-sidecars.sh` refreshes `macos-manifest.json` the same way the workflow does; `MACOS_SIDECAR_ONLY=MeetingOverlay` rebuilds one helper, which keeps the other's signature — and so its Audio Recording permission — intact.
+
 ## Other release helpers
 
 - `tools/fix-pack-modes.mjs`: repairs executable modes in an already packed tarball; `tools/test-pack-modes.mjs` covers the rewrite.

@@ -671,6 +671,9 @@ struct OverlayOptions {
 
 func parseOptions() -> OverlayOptions {
     var options = OverlayOptions()
+    // The engine passes its capability in the environment; `--token` is the
+    // older spelling, kept as a fallback, since every `ps` prints an argument.
+    options.token = ProcessInfo.processInfo.environment["DSH_MEETING_TOKEN"] ?? ""
     let args = CommandLine.arguments
     var index = 1
     while index < args.count {
@@ -679,7 +682,7 @@ func parseOptions() -> OverlayOptions {
             if index + 1 < args.count { options.port = Int(args[index + 1]) ?? options.port }
             index += 1
         case "--token":
-            if index + 1 < args.count { options.token = args[index + 1] }
+            if index + 1 < args.count, options.token.isEmpty { options.token = args[index + 1] }
             index += 1
         case "--scale":
             if index + 1 < args.count { options.scale = Double(args[index + 1]) ?? options.scale }
