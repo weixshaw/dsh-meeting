@@ -13,9 +13,15 @@ import { createHttpRecognizer, discoverTranscriptionModel } from '../engine/lib/
 
 /**
  * `mode` shapes the transcription answer: `ok` returns fixed text, `error`
- * answers 500, `hang` never answers. Every upload is kept for inspection.
+ * answers 500, `html` answers 200 with a page instead of JSON, `hang` never
+ * answers. Every upload is kept for inspection. `modelFailures` is how many
+ * further `/v1/models` requests answer 500 before the list is served, and
+ * `busyAnswers` how many further uploads answer 503 before they are served.
  */
 let mode = 'ok'
+let modelFailures = 0
+let modelRequests = 0
+let busyAnswers = 0
 /** @type {{contentType: string, body: Buffer}[]} */
 const uploads = []
 const server = http.createServer((req, res) => {
@@ -24,6 +30,12 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     const body = Buffer.concat(chunks)
     if (req.method === 'GET' && req.url === '/v1/models') {
+      modelRequests++
+      if (modelFailures > 0) {
+        modelFailures--
+        res.statusCode = 500
+        return res.end('model still loading')
+      }
       res.setHeader('content-type', 'application/json')
       return res.end(
         JSON.stringify({
@@ -40,6 +52,15 @@ const server = http.createServer((req, res) => {
       if (mode === 'error') {
         res.statusCode = 500
         return res.end('model not loaded')
+      }
+      if (busyAnswers > 0) {
+        busyAnswers--
+        res.statusCode = 503
+        return res.end('model loading')
+      }
+      if (mode === 'html') {
+        res.setHeader('content-type', 'text/html')
+        return res.end('<html><body>Service is starting…</body></html>')
       }
       res.setHeader('content-type', 'application/json')
       return res.end(
@@ -125,15 +146,59 @@ try {
 
   // ── failures are errors with the server's words in them ──
   mode = 'error'
+  const uploadsBefore = uploads.length
   await assert.rejects(recognizer.transcribe(samples), /answered 500: model not loaded/)
+  assert.equal(uploads.length, uploadsBefore + 1, 'a 500 is a verdict on the request and is not retried')
   mode = 'hang'
   await assert.rejects(
     createHttpRecognizer({ baseUrl, model: 'm', timeoutMs: 300 }).transcribe(samples),
     /unreachable at .*\/v1\/audio\/transcriptions: no answer within 0s/,
   )
+  mode = 'html'
+  await assert.rejects(
+    recognizer.transcribe(samples),
+    /answered 200 with non-JSON: <html><body>Service is starting/,
+    'a page served with a 200 is reported as what it is, not as a JSON parse error',
+  )
   mode = 'ok'
   const after = await recognizer.transcribe(samples)
   assert.equal(after.text, '大家好，今天开会。', 'a failed request does not poison the recogniser')
+
+  // ── "not now" is asked again once; a verdict is not ──
+  const settled = uploads.length
+  busyAnswers = 1
+  const recovered503 = await recognizer.transcribe(samples)
+  assert.equal(recovered503.text, '大家好，今天开会。', 'a 503 while the model loads is retried once and recovers')
+  assert.equal(uploads.length, settled + 2, 'the repeat is exactly one more request')
+  busyAnswers = 2
+  await assert.rejects(recognizer.transcribe(samples), /answered 503: model loading/, 'a second "not now" is final')
+  assert.equal(uploads.length, settled + 4)
+
+  // ── a failed lookup is tried again, not remembered ──
+  // The server that was not ready for the first caption is asked again on a
+  // later one; it used to be asked once, so every caption after a slow start
+  // failed with "set asrModel" until the engine restarted.
+  modelFailures = 1
+  const before = modelRequests
+  const recovering = createHttpRecognizer({ baseUrl, timeoutMs: 5000, discoveryRetryMs: 200 })
+  const first = await recovering.transcribe(samples).catch(error => error)
+  assert.match(first.message, /cannot read the model list at .*\/v1\/models: HTTP 500/)
+  const second = await recovering.transcribe(samples).catch(error => error)
+  assert.equal(second, first, 'inside the retry window the last failure is repeated without a request')
+  assert.equal(modelRequests, before + 1)
+  await new Promise(resolve => setTimeout(resolve, 250))
+  const recovered = await recovering.transcribe(samples)
+  assert.equal(recovered.text, '大家好，今天开会。', 'the next lookup finds the model')
+  assert.equal(field(uploads.at(-1).body, 'model'), 'Qwen3-ASR-1.7B-8bit')
+  await recovering.transcribe(samples)
+  assert.equal(modelRequests, before + 2, 'a successful lookup is remembered for the recogniser’s life')
+
+  // A server that lists no speech model is a configuration problem, and says so.
+  const none = createHttpRecognizer({
+    baseUrl,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ data: [{ id: 'x', model_type: 'llm' }] }) }),
+  })
+  await assert.rejects(none.transcribe(samples), /no speech model listed by .*\/v1\/models; set asrModel/)
 
   // A trailing slash on the address joins into one path.
   assert.equal(

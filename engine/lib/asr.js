@@ -101,7 +101,6 @@ export function mapLanguageTag(value) {
   return LANGUAGE_NAMES[base] ?? (/^[a-z]{2,3}$/.test(base) ? base : null)
 }
 
-/** Strip a trailing slash so `baseUrl` joins cleanly whichever way it was typed. */
 /** Normalize a service root, `/v1`, or a full endpoint; keep query parameters. */
 export function recognitionEndpoints(baseUrl) {
   const input = String(baseUrl ?? '').trim()
@@ -111,6 +110,8 @@ export function recognitionEndpoints(baseUrl) {
     const full = /\/audio\/transcriptions$/i.test(path)
     if (full) path = path.slice(0, -'/audio/transcriptions'.length)
     else if (/\/models$/i.test(path)) path = path.slice(0, -'/models'.length)
+    // The version segment is appended when absent and lower-cased when present,
+    // so `/V1` and `/v1` join into the same endpoints.
     if (!full && !/\/v1$/i.test(path)) path += '/v1'
     path = path.replace(/\/v1$/i, '/v1')
     const root = url.origin + path
@@ -178,19 +179,30 @@ export async function discoverTranscriptionModel(baseUrl, options = {}) {
   return (await listTranscriptionModels(baseUrl, options)).picked
 }
 
+/** Listing `/v1/models` is a small request; it never gets the whole transcription budget. */
+const DISCOVERY_TIMEOUT_MS = 5_000
+/** How long a failed lookup is remembered before the server is asked again. */
+const DISCOVERY_RETRY_MS = 10_000
+/** Statuses that mean "ask again", not "this request is wrong". */
+const TRANSIENT_STATUS = [502, 503, 504]
+/** The pause before that one repeat. */
+const TRANSIENT_RETRY_MS = 500
+
 /**
  * Recogniser backed by an OpenAI-compatible `POST /v1/audio/transcriptions`
  * server (omlx, LM Studio, vLLM, ...), selected with `asrEngine: 'openai-http'`.
  *
  * Each VAD segment goes out as a 16 kHz WAV in one multipart request; the
  * server answers `{text, language}`. `model` may be left empty for a server
- * that lists its speech model at `/v1/models`; the answer is looked up once.
+ * that lists its speech model at `/v1/models`; a successful lookup is
+ * remembered for the recogniser's life, a failed one is tried again later.
  * The interface matches the SenseVoice recogniser except that `transcribe`
  * is async, so the capture pipeline serialises its calls to keep captions in
  * segment order however long the server takes.
  *
  * @param {{baseUrl: string, model?: string, language?: string, timeoutMs?: number,
- *          fetchImpl?: typeof fetch}} options
+ *          prompt?: string, fetchImpl?: typeof fetch, discoveryRetryMs?: number,
+ *          transientRetryMs?: number}} options
  */
 export function createHttpRecognizer({
   baseUrl,
@@ -199,17 +211,52 @@ export function createHttpRecognizer({
   timeoutMs = 60_000,
   prompt = '',
   fetchImpl = fetch,
+  discoveryRetryMs = DISCOVERY_RETRY_MS,
+  transientRetryMs = TRANSIENT_RETRY_MS,
 }) {
   if (!/^https?:\/\//i.test(String(baseUrl ?? ''))) throw new Error(`invalid transcription server address: ${baseUrl}`)
-  const endpoint = recognitionEndpoints(baseUrl).transcriptions
-  /** undefined = not looked up yet, null = the server lists none. */
+  const endpoints = recognitionEndpoints(baseUrl)
+  const endpoint = endpoints.transcriptions
+  /** The model the server listed, once it has; `undefined` until then. */
   let discovered = undefined
+  /** The lookup in flight, shared by every caller of the moment. */
+  let lookup = null
+  /** A failed lookup is not repeated before this instant. */
+  let retryAt = 0
+  /** Why the last lookup failed, handed to callers inside the retry window. */
+  let lastFailure = null
 
+  /**
+   * The model to send. Only a successful lookup is remembered: a server that
+   * is still starting, or lists its speech model only once it has loaded, is
+   * asked again on a later caption instead of failing every one of them until
+   * the engine restarts. The repeat is spaced, so a server that stays silent
+   * costs one short request per window rather than one per segment.
+   */
   async function resolveModel() {
     if (model) return model
-    if (discovered === undefined) discovered = await discoverTranscriptionModel(baseUrl, { fetchImpl, timeoutMs })
-    if (!discovered) throw new Error(`no speech model listed by ${recognitionApiBase(baseUrl)}/models; set asrModel`)
-    return discovered
+    if (discovered) return discovered
+    if (!lookup) {
+      if (Date.now() < retryAt) throw lastFailure
+      lookup = listTranscriptionModels(baseUrl, {
+        fetchImpl,
+        timeoutMs: Math.min(timeoutMs, DISCOVERY_TIMEOUT_MS),
+      }).then(listing => {
+        lookup = null
+        if (listing.picked) {
+          discovered = listing.picked
+          return discovered
+        }
+        retryAt = Date.now() + discoveryRetryMs
+        lastFailure = new Error(
+          listing.ok
+            ? `no speech model listed by ${recognitionApiBase(baseUrl)}/models; set asrModel`
+            : `cannot read the model list at ${endpoints.models}: ${listing.error}`,
+        )
+        throw lastFailure
+      })
+    }
+    return lookup
   }
 
   return {
@@ -237,24 +284,42 @@ export function createHttpRecognizer({
       const hint = [prompt.trim(), context.trim()].filter(Boolean).join('\n')
       if (hint) form.append('prompt', hint)
       form.append('response_format', 'json')
-      let response
-      try {
-        response = await fetchImpl(endpoint, {
-          method: 'POST',
-          body: form,
-          signal: AbortSignal.timeout(timeoutMs),
-        })
-      } catch (error) {
-        const reason =
-          error?.name === 'TimeoutError'
-            ? `no answer within ${Math.round(timeoutMs / 1000)}s`
-            : (error?.message ?? String(error))
-        throw new Error(`transcription server unreachable at ${endpoint}: ${reason}`, { cause: error })
+      const post = async () => {
+        try {
+          return await fetchImpl(endpoint, {
+            method: 'POST',
+            body: form,
+            signal: AbortSignal.timeout(timeoutMs),
+          })
+        } catch (error) {
+          const reason =
+            error?.name === 'TimeoutError'
+              ? `no answer within ${Math.round(timeoutMs / 1000)}s`
+              : (error?.message ?? String(error))
+          throw new Error(`transcription server unreachable at ${endpoint}: ${reason}`, { cause: error })
+        }
+      }
+      let response = await post()
+      // "Not now": an overloaded gateway, or a server that answers 503 while it
+      // loads the model, is asked once more right away. Anything else — a 4xx,
+      // a 500, a timeout — is the server's verdict on this request and is
+      // reported as it is.
+      if (TRANSIENT_STATUS.includes(response.status)) {
+        await new Promise(resolve => setTimeout(resolve, transientRetryMs))
+        response = await post()
       }
       if (!response.ok) {
         throw new Error(`transcription server answered ${response.status}: ${(await response.text()).slice(0, 200)}`)
       }
-      const json = await response.json()
+      // A proxy or a loading page answers 200 with HTML; a bare JSON parse error
+      // would say "Unexpected token <" and nothing about where it came from.
+      const text = await response.text()
+      let json
+      try {
+        json = JSON.parse(text)
+      } catch {
+        throw new Error(`transcription server answered ${response.status} with non-JSON: ${text.slice(0, 200)}`)
+      }
       return { text: String(json?.text ?? '').trim(), lang: mapLanguageTag(json?.language), raw: json }
     },
   }
