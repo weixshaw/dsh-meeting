@@ -46,6 +46,7 @@ const TESTS = [
   { name: 'download-state', file: 'test-download-state.mjs' },
   { name: 'client-modules', file: 'test-client-modules.mjs' },
   { name: 'client-bundle', file: 'test-client-bundle.mjs' },
+  { name: 'client-wiring', file: 'test-client-wiring.mjs' },
   { name: 'filter', file: 'test-filter.js' },
   { name: 'recut-lang', file: 'test-recut-lang.js' },
   { name: 'recut-segments', file: 'test-recut-segments.js' },

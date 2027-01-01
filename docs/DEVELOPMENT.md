@@ -56,6 +56,7 @@ Test locations/roles:
 | `tools/test-workflows.mjs` | workflow guardrails: Linux pull-request gate, scheduled macOS coverage and standard hosted runners only |
 | `tools/test-client-modules.mjs` | browser-free i18n, formatting, speaker-key and HTTP-boundary contracts |
 | `tools/test-client-bundle.mjs` | checked-in `client.js` equals a fresh build from `src/client.js` |
+| `tools/test-client-wiring.mjs` | the feature modules under `src/client/` reference only declared or imported names, and the page hands each factory what it destructures |
 | `tools/test-client.cjs`, `tools/test-client-render.js` | loader/wiring and offline rendered page regression |
 | `tools/test-notices.mjs`, `tools/test-resampler.mjs`, `tools/test-remote-mixer.mjs` | extracted client behaviour tested directly |
 | `tools/test-settings-version.mjs`, `tools/test-mic-settings.mjs`, `tools/test-overlay-setting.mjs` | settings migrations/defaults/patches |
@@ -84,7 +85,7 @@ For a UI bug, first see whether a pure helper can cover the rule; otherwise exte
 
 ## Client source layout
 
-`src/client.js` is the DSH loader entry and the remaining page assembly. Pure modules are in `src/client/`, including `text-view.js` whose React element factory and theme values are injected. New pure logic belongs in its own module with a direct unit test. Component view extraction should preserve the single-argument `require('react')` factory contract and the top-level loader registration; do not introduce native ESM/import maps into the shipped browser bundle.
+`src/client.js` is the DSH loader entry: the page's own state hook and layout, the module wiring and the slot registration. Under `src/client/`, pure modules import freely, while the feature factories (`transport.js`, `hooks.js`, `transcript.js`, `settings.js`, …) take React and the engine API as parameters and are wired in the page entry. `tools/test-client-wiring.mjs` checks that wiring and that every referenced name is declared or imported. New pure logic belongs in its own module with a direct unit test. Component view extraction should preserve the single-argument `require('react')` factory contract and the top-level loader registration; do not introduce native ESM/import maps into the shipped browser bundle.
 
 The generated bundle is intentionally unminified so stack traces and the existing structural checks remain meaningful.
 

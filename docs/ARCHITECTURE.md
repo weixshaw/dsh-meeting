@@ -102,7 +102,9 @@ Every timer, socket and child process is registered through `ctx.effect`. The di
 
 ## Client responsibilities
 
-`src/client.js` is still the assembly point for the React page, hooks and audio capture. Pure pieces have been extracted under `src/client/`:
+`src/client.js` is the DSH loader entry: the page's own state hook and layout, the module wiring and the slot registration. Everything else lives under `src/client/`, in two kinds of modules.
+
+Pure modules, which import freely:
 
 - `i18n.js`: three dictionaries and translator fallback;
 - `format.js`, `speakers.js`: display and speaker-key helpers;
@@ -111,6 +113,15 @@ Every timer, socket and child process is registered through `ctx.effect`. The di
 - `resampler.js`, `capture-worklet.js`: audio resampling and the worklet source;
 - `text-view.js`: transcript highlights, translation lines, minutes markdown and skip-reason rendering with injected React/theme dependencies;
 - `initial-settings.js`: the subset shown before `/settings` answers, derived from shared defaults.
+
+Feature factories, which take what they cannot import (React, the engine API, the modules before them) and are wired in order in the page entry:
+
+- `transport.js` (`/state` store, poller, socket), `microphone.js` (capture for voiceprint matching);
+- `primitives.js` (buttons, tabs, chips, field rows), `hooks.js` (one hook per concern);
+- `transcript.js` (dialogue view, player bar), `minutes-view.js` (minutes and outline), `notes-qa.js`, `library.js`;
+- `actions.js` (status strip, quick controls, speaker menu), `masthead.js` (title bar, tabs, search, footer), `settings.js`, `layout.js`.
+
+A factory destructures only what the page hands it; `tools/test-client-wiring.mjs` checks both directions, because nothing else does (ESLint's `no-undef` is off and the render test does not reach every line).
 
 The page receives React from the DSH loader factory through `require('react')`. Extracted modules must not add their own bare runtime imports. The root bundle must remain a self-contained non-module script.
 
